@@ -271,7 +271,10 @@ def hash_matches(reported, expect: str) -> bool:
 
 def wait_info(host: str, uid: str, expect_git_hash: str | None, timeout: float, client_factory=_client,
               sleep=None, clock=None, products=PRODUCTS) -> dict:
-    """Poll /v1/info until it answers with the bound unique_id (and the expected hash, if given)."""
+    """Poll /v1/info until it answers with the bound unique_id (and the expected hash, if given).
+
+    The "network" error on timeout carries ``last_info``: None when nothing answered during the wait, else the last
+    answer (the bound device, on another hash), so a caller can tell a silent board from a running one."""
     sleep, clock = sleep or time.sleep, clock or time.monotonic
     expect = check_git_hash(expect_git_hash) if expect_git_hash is not None else None
     end = clock() + timeout
@@ -284,7 +287,9 @@ def wait_info(host: str, uid: str, expect_git_hash: str | None, timeout: float, 
             if expect is None or hash_matches(info.get("git_commit_hash"), expect):
                 return info
         sleep(2.0)
-    raise JtagLoadError("network", f"no /v1/info with the expected identity within {timeout:.0f} s; last {last!r}")
+    err = JtagLoadError("network", f"no /v1/info with the expected identity within {timeout:.0f} s; last {last!r}")
+    err.last_info = last
+    raise err
 
 
 def _open(esp, adapter: dict, tck: int = 1_000_000, timeout_ms: int = 10_000):
