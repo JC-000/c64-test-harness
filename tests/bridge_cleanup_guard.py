@@ -39,7 +39,13 @@ silently returns nothing would make every foreign VICE look idle: the macOS
 probe first confirms it can see a throwaway listener of this process on an
 OS-assigned ephemeral port, and the cleanup re-check requires every VICE
 this test registered to appear in the reading (on its port, or by PID where
-ports cannot be read).  If either fails the script is not run.
+ports cannot be read).  If either fails the script is not run.  With stock
+VICE the bridge VICEs are root children whose ports ``lsof`` cannot read, so
+there the only proof that ``lsof`` works is the self-listener check, which
+shows it can read this process, not another one; the patched build, which
+runs as this user, gets the cross-process proof.  The range reading has a
+control of the same kind: the cleanup re-check refuses unless every port
+this test started a VICE on lies inside the ranges read from the script.
 
 Residuals, which this cannot close from the test side:
 
@@ -134,6 +140,7 @@ class BenchProbes:
 # --------------------------------------------------------------------------- #
 
 _RANGES_LINE = re.compile(r'^HARNESS_PORT_RANGES="([^"]*)"\s*$', re.MULTILINE)
+_FOR_LINE = re.compile(r"^\s*for\s+\w+\s+in\b.*$", re.MULTILINE)
 _SEQ_CALL = re.compile(r"\bseq\s+(\d+)\s+(\d+)\b")
 
 
@@ -144,9 +151,15 @@ def port_ranges_from_script(text: str) -> list[tuple[int, int]]:
     the guard covers what that copy would signal.  Two spellings are
     understood and their union is returned: the repo scripts'
     ``HARNESS_PORT_RANGES="LO:HI,..."`` assignment, and ``seq LO HI`` calls
-    (the repo scripts' fallback loop, and the only form in the hardened
-    copies installed under ``/usr/local/libexec``).  Raises ``ValueError``
-    when neither is found or one is malformed.
+    on a ``for <var> in`` line (the repo scripts' fallback loop, and the
+    only form in the hardened copies installed under
+    ``/usr/local/libexec``).  Raises ``ValueError`` when neither is found
+    or one is malformed.
+
+    This is a reading of shell source, so it can still be too narrow for a
+    copy that spells its port loop some other way next to an unrelated
+    ``for ... seq`` loop.  The cleanup re-check therefore also requires
+    this test's own VICE ports to lie inside what was read here.
     """
     ranges: list[tuple[int, int]] = []
 
@@ -163,12 +176,13 @@ def port_ranges_from_script(text: str) -> list[tuple[int, int]]:
             if not sep or not lo_s.isdigit() or not hi_s.isdigit():
                 raise ValueError(f"malformed port range {chunk!r}")
             add(int(lo_s), int(hi_s), chunk)
-    for seq in _SEQ_CALL.finditer(text):
-        add(int(seq.group(1)), int(seq.group(2)), seq.group(0))
+    for line in _FOR_LINE.finditer(text):
+        for seq in _SEQ_CALL.finditer(line.group(0)):
+            add(int(seq.group(1)), int(seq.group(2)), seq.group(0))
     if not ranges:
         raise ValueError(
             'the script names no port ranges (no HARNESS_PORT_RANGES="..." '
-            "assignment and no `seq LO HI`)"
+            "assignment and no `for <var> in ... seq LO HI`)"
         )
     return ranges
 
@@ -282,6 +296,17 @@ def bench_blockers(
     else:
         reasons.extend(f"rig process: {holder}" for holder in holders)
     owned = list(owned)
+    if expect_owned:
+        # The cleanup is expected to signal our VICEs, so their ports must
+        # be in the ranges read from it; if not, that reading is wrong and
+        # a foreign VICE in the real ranges would go unseen.
+        for port, pid in sorted(owned):
+            if not _in_ranges(port, port_ranges):
+                reasons.append(
+                    f"this test's own VICE port {port} is outside the port ranges "
+                    f"read from the cleanup script ({list(port_ranges)}), so that "
+                    "reading cannot be trusted"
+                )
     try:
         reading = list(probes.listeners())
         foreign = foreign_listeners(reading, port_ranges, owned)

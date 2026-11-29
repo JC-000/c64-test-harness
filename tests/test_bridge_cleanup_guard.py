@@ -201,6 +201,35 @@ def test_cleanup_refused_when_our_own_vice_is_missing_from_the_reading(reading):
     assert calls == []
 
 
+# A copy that spells its port loop in a way the reader does not know, and
+# has an unrelated ``seq`` in a ``for`` loop: the reading is too narrow.
+_NARROW_READING = """\
+#!/bin/bash
+for attempt in $(seq 1 3); do :; done
+for port in {6511..6531} {6560..6580}; do
+\tkill_listener "$port"
+done
+"""
+
+
+def test_cleanup_refused_when_our_own_port_is_outside_the_ranges_read():
+    # The test's premise is that the cleanup signals its bridge VICEs, so
+    # their ports must lie in the ranges read from the script.  If they do
+    # not, the reading is wrong, and a foreign VICE in the real ranges
+    # would go unseen.
+    ranges = port_ranges_from_script(_NARROW_READING)
+    assert ranges == [(1, 3)]
+    bench = Bench()
+    g = SharedBenchGuard(bench.probes(), interfaces=IFACES, port_ranges=ranges)
+    g.setup(lambda: bench.interfaces.update(IFACES))
+    g.own_listener(6560, 100)
+    bench.listeners = [Listener(6560, 100), Listener(6511, 555)]   # 555 is foreign
+    calls, run = _recorder()
+    with pytest.raises(ForeignActivityError, match="outside the port ranges"):
+        g.cleanup(run("cleanup"))
+    assert calls == []
+
+
 def test_teardown_does_not_expect_our_stopped_vices_to_listen():
     bench = Bench()
     g = _started(bench)
@@ -413,7 +442,10 @@ def test_lsof_probe_reads_this_process_s_own_listener():
 @_darwin
 def test_real_macos_probes_run_and_see_this_process():
     probes = guard_mod.macos_probes()
-    assert isinstance(list(probes.listeners()), list)   # both positive controls passed
+    # The listener reading is the checked one, and it runs here: its
+    # self-listener and process-table controls pass or it raises.
+    assert probes.listeners is guard_mod.macos_listeners
+    assert isinstance(probes.listeners(), list)
     assert "lo0" in probes.interfaces()
     assert guard_mod._macos_pid_alive(os.getpid())
     assert not guard_mod._macos_pid_alive(2 ** 22 + 12345)
@@ -464,6 +496,17 @@ def test_an_unlistable_pid_directory_is_a_probe_failure_not_no_rig(tmp_path):
     finally:
         pid_dir.chmod(0o700)
     assert len(reasons) == 1 and "could not establish" in reasons[0]
+
+
+def test_linux_listeners_refuse_a_missing_proc_net_tcp():
+    with pytest.raises(RuntimeError, match="/proc/net/tcp"):
+        guard_mod.linux_listeners(
+            read_tcp=lambda: None, read_tcp6=lambda: None, pid_of=lambda port: None
+        )
+
+
+def test_linux_probes_use_the_checked_listener_reading():
+    assert guard_mod.linux_probes().listeners is guard_mod.linux_listeners
 
 
 def test_linux_probes_report_a_dnsmasq_on_the_test_interfaces():
@@ -567,6 +610,12 @@ def test_port_ranges_come_from_a_script_that_only_has_the_seq_form():
 def test_port_ranges_come_from_a_script_that_only_has_the_assignment():
     text = 'HARNESS_PORT_RANGES="6511:6531,6560:6580"\npython3 helper.py --range "$HARNESS_PORT_RANGES"\n'
     assert port_ranges_from_script(text) == RANGES
+
+
+def test_a_seq_call_outside_a_for_loop_is_not_a_port_range():
+    text = "sleep $(seq 1 3)\nfor port in {6511..6531}; do :; done\n"
+    with pytest.raises(ValueError):
+        port_ranges_from_script(text)
 
 
 def test_port_ranges_are_the_union_of_both_forms():
@@ -832,6 +881,22 @@ def test_live_body_reads_the_ranges_of_an_installed_form_cleanup_script(live_mac
     with pytest.raises(pytest.skip.Exception, match="port 6570"):
         body()
     assert world.scripts == []
+
+
+def test_live_body_refuses_the_cleanup_when_the_ranges_read_miss_its_own_ports(
+    live_macos, tmp_path
+):
+    world, body = live_macos
+    for name in (world.spec.setup, world.spec.teardown):
+        (tmp_path / name).write_text("#!/bin/bash\n")
+    (tmp_path / world.spec.cleanup).write_text(_NARROW_READING)
+    world.module._helper = lambda name: tmp_path / name
+    world.listeners[6511] = 555     # foreign, invisible to a (1, 3) reading
+    world.alive.add(555)
+    with pytest.raises(ForeignActivityError, match="outside the port ranges"):
+        body()
+    assert world.scripts == [world.spec.setup]
+    assert 555 in world.alive
 
 
 def test_live_body_skips_when_the_cleanup_script_names_no_ports(live_macos, tmp_path):
