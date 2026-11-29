@@ -32,7 +32,9 @@ title on an Ultimate 64 Elite and on an Ultimate 64-II (products as
 menu there listed a capture item (`Capture save to TAP` or
 `Finish Rec. to TAP`; which, and the full label list, were not recorded): the
 recorder is offered on those two products at that firmware. Nothing was
-chosen. Not measured there: a capture itself, the name prompt, Finish, and the
+chosen. On the Ultimate 64-II the Remote Menu opened on a "SID changed. Please
+review settings" popup, which the driver answered with Ok before browsing, as
+it does for that message. Not measured there: a capture itself, the name prompt, Finish, and the
 TAP player (a `.tap` file's menu items, playback).
 
 A device that offers neither part raises `TapeUnsupportedError`, which names

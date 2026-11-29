@@ -22,7 +22,9 @@ Ultimate 64-II (products as ``/v1/info`` reports them; both firmware 3.15a,
 core 1.50). So the Tape task menu there listed a capture item ("Capture
 save to TAP" or "Finish Rec. to TAP"; which, and the full label list, were
 not recorded): the recorder is offered on those two products at that
-firmware. Nothing was chosen. Not measured there: a capture itself, the
+firmware. Nothing was chosen. On the Ultimate 64-II the Remote Menu opened
+on a "SID changed. Please review settings" popup, which the driver answered
+with Ok before browsing, as it does for that message. Not measured there: a capture itself, the
 name prompt, Finish, and the TAP player (a ``.tap`` file's menu items,
 playback). Other Ultimate 64 family products and firmware are unknown.
 

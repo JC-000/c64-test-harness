@@ -154,7 +154,8 @@ def rig():
                 ])
 
             # The .tap lets the check ask the player too, so a directory the
-            # firmware will not write to is not taken for "no tape hardware".
+            # firmware will not write to is not taken for a device that offers
+            # no tape items at all.
             try:
                 storage_put_file(_HOST, tap_path, build_tap_from_prg(tape_test_program()),
                                  overwrite=True)

@@ -53,6 +53,10 @@ _NAV_KEYS = {"UP", "DOWN", "RIGHT", "LEFT", "PAGEUP", "PAGEDOWN", "ENTER", "o", 
 _TEXT = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 CAPTURE = "Capture save to TAP"
+#: The screen title for the fakes that offer no tape items at all: not a
+#: real product, so no test implies that a real one lacks tape.
+NO_TAPE_TITLE = "*** Tapeless Test Device 1.0 *** Remote ***"
+NO_TAPE_PRODUCT = "Tapeless Test Device 1.0"
 FINISH = "Finish Rec. to TAP"
 
 
@@ -711,13 +715,13 @@ def test_a_forged_lock_shell_is_refused_before_any_connection(make, monkeypatch,
     assert fake.connect_attempts == 0 and storage.calls == []
 
 
-# -- a device without tape hardware -------------------------------------------
+# -- a device whose menus offer no tape items ----------------------------------
 
 def test_a_device_without_a_recorder_is_unsupported_not_idle(make, held):
-    fake, menu, storage = make(tape=False)
-    with pytest.raises(ut.TapeUnsupportedError, match="Ultimate 64 Elite") as err:
+    fake, menu, storage = make(tape=False, title=NO_TAPE_TITLE)
+    with pytest.raises(ut.TapeUnsupportedError, match=NO_TAPE_PRODUCT) as err:
         ut.tape_require_supported(HOST, "/USB1/Backups", menu=menu)
-    assert "Ultimate 64 Elite" in err.value.product
+    assert err.value.product == NO_TAPE_PRODUCT
     assert _enters(fake) == 0 and _typed(fake) == ""
     with pytest.raises(ut.TapeUnsupportedError):
         ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
@@ -743,15 +747,15 @@ def test_require_supported_refuses_temp_and_needs_the_lock(make, held):
 
 
 def test_a_tap_file_without_tape_actions_is_unsupported(make, held):
-    fake, menu, storage = make(tape=False)
+    fake, menu, storage = make(tape=False, title=NO_TAPE_TITLE)
     _, path = _put_tap(fake)
-    with pytest.raises(ut.TapeUnsupportedError, match="Ultimate 64 Elite"):
+    with pytest.raises(ut.TapeUnsupportedError, match=NO_TAPE_PRODUCT):
         ut.tape_play(HOST, path, menu=menu)
     assert fake.all_commits() == []
 
 
 def test_load_and_verify_on_an_unsupported_device_types_nothing(make, held):
-    fake, menu, storage = make(tape=False)
+    fake, menu, storage = make(tape=False, title=NO_TAPE_TITLE)
     prg, path = _put_tap(fake)
     t = _Transport()
     with pytest.raises(ut.TapeUnsupportedError):
@@ -887,7 +891,7 @@ def test_a_wait_that_could_end_early_is_refused_before_any_contact(make, held, k
 
 
 # ---------------------------------------------------------------------------
-# Round 3 (PR #589 review): "no tape hardware" against "directory not writable"
+# Round 3 (PR #589 review): "no tape items offered" against "directory not writable"
 # ---------------------------------------------------------------------------
 
 def test_a_player_without_a_capture_item_means_the_directory_is_not_writable(make, held):
@@ -901,7 +905,7 @@ def test_a_player_without_a_capture_item_means_the_directory_is_not_writable(mak
 
 
 def test_no_capture_item_and_no_player_is_unsupported(make, held):
-    fake, menu, storage = make(tape=False)
+    fake, menu, storage = make(tape=False, title=NO_TAPE_TITLE)
     _, path = _put_tap(fake)
     with pytest.raises(ut.TapeUnsupportedError):
         ut.tape_require_supported(HOST, "/USB1/Backups", tap_path=path, menu=menu)
