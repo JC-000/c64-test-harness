@@ -159,9 +159,9 @@ Compared with `v0.13.1`. No public name was removed or renamed.
   - *What to do:* handle `Ultimate64ProtocolError`.
 - **Storage paths refuse wildcards and trailing dots or spaces** (PR #551,
   e0fd441).
-  - *What changed:* every `storage_*` call refuses a path containing `*`
-    or `?`. Writes also refuse a path component that ends in `.` or a
-    space.
+  - *What changed:* a storage path containing `*` or `?` is refused (the
+    PR's device check records the refusal for put, get and delete). Writes
+    also refuse a path component that ends in `.` or a space.
   - *Who is affected:* callers of the 0.13.0 `storage_*` functions that
     passed such names.
   - *What to do:* use literal names.
