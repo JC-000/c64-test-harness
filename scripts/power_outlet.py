@@ -20,11 +20,33 @@ DeviceLock (allow_nested, so a driver that holds it can call this):
   4. wait for /v1/info with the bound unique_id (and the expected hash, if given).
 The outlet is never left OFF by this code: any error after step 2 switches it back ON before raising.
 
+Power back at the outlet is not the machine back on. What step 4 can expect depends on the product:
+  * "Ultimate 64", "Ultimate 64 Elite": the board is expected to STAY OFF until its power button is pressed, with
+    or without the poweroff. By the repo owner's statements about the U64E hardware (2026-11-28): a software
+    poweroff is simply off and a power cut after it does not change that, and after a plain cut with no poweroff
+    the board does not power on when power returns either. Those are statements, not measurements on this bench
+    (#576's paired runs were not made), and they cover the non-Elite "Ultimate 64" only through the shared power
+    register read from the source (below). So the run says this before it sends or switches anything and again
+    once the outlet is back on, sets "expect_off_until_button" in the record, and still waits up_timeout for
+    /v1/info: press the button within that time and the cycle ends "ok" (with --expect-hash, only if it answers
+    with that hash). If nothing at all answers during the wait, that is the expected outcome and not a fault of
+    the cycle: OutletStaysOffError (an OutletError, so no caller takes the board for up) carries the record with
+    result "off-awaiting-button", and the command prints that record and exits 3.
+  * the C64U class: its ESP32 module decides, by its power-on mode (below).
+  * anything else: nothing is known; a board that does not answer is an OutletError with a hint to check. That
+    includes a board that did not answer before the cut, whose product was never read.
+A board of any product that does answer after the cycle, but with another hash than --expect-hash, is running: that
+is a failed cycle naming both hashes, never the stay-off outcome, and it gets no power-up advice (pressing the
+power button of a running U64 switches it off).
+Exit codes of cycle: 0 the board answered again, 3 a U64-line board stayed off as expected (power is on at the
+outlet, the button is needed), 2 refused or failed. In this script 3 means only that: a DeviceLock timeout exits 2
+here, unlike the scripts that exit 3 (_u64_host.NO_LOCK_EXIT) when they could not take the lock.
+
 The poweroff decision is made from the /v1/info product read in step 1, under the lock, never from a device id:
   * "Ultimate 64", "Ultimate 64 Elite": the poweroff is sent unless --no-graceful is given, as before this
     decision moved to the product (the #1042 sequence). Basis, by source only: both are U64 == 1 builds that switch
-    off through the same power register, and the board revision picks which name it reports. That such a board
-    powers up again after a poweroff and an outlet cycle has NOT been measured here. --c64u-poweroff is refused.
+    off through the same power register, and the board revision picks which name it reports. The poweroff costs no
+    power-up: the board is expected to stay off after the cycle either way (above). --c64u-poweroff is refused.
   * "C64 Ultimate", "Ultimate 64-II" (the C64U class): poweroff() is unreachable on the C64U (CLAUDE.md,
     hardware-safety rule 7), so the outlet is just cut. After AC returns, its ESP32 module decides whether the
     machine powers up, by its power-on mode (software/u64ctrl/main/power_state.c:130-158: ON, LAST_STATE, else
@@ -34,11 +56,11 @@ The poweroff decision is made from the /v1/info product read in step 1, under th
   * any other product, or none, or REST not answering: the outlet is just cut. An explicit graceful=True or
     --c64u-poweroff is refused, since the poweroff it asks for cannot be sent safely. "C64 Ultimate (MK1)" is in
     this group on purpose: it is a COMMODORE build on the same U64 == 1 hardware, but nothing about its power-up
-    after a poweroff is known either way.
+    after a poweroff or a cut is known either way.
 Every refusal comes before the outlet is switched. The record keeps "graceful" (poweroff sent or not) and
 "c64u_poweroff" (sent to a C64U-class product) as the resolved decision, adds "poweroff" (same as "graceful") and
-"product", and puts the arguments under "requested". A dry run reads the plug only, never the Ultimate, so it
-cannot make the decision: its resolved keys are null.
+"product", adds "expect_off_until_button" (true for the U64 line), and puts the arguments under "requested". A
+dry run reads the plug only, never the Ultimate, so it cannot make the decision: its resolved keys are null.
 """
 from __future__ import annotations
 
@@ -58,16 +80,34 @@ from _u64_host import require_device_lock  # noqa: E402
 from _bench_bindings import BenchBindingError, bench_file_path, bench_table  # noqa: E402
 
 MIN_OFF_S = 10.0
-#: Products that get the poweroff by default: U64 == 1 builds sharing one power register, by source. Their power-up
-#: after a poweroff and an outlet cycle is NOT measured. "C64 Ultimate (MK1)" (same hardware) is left out on purpose.
+#: Products that get the poweroff by default: U64 == 1 builds sharing one power register, by source. These are also
+#: the products expected to stay off after a cycle until the power button is pressed, poweroff or not (the owner's
+#: statements about the U64E, 2026-11-28, not measured here). "C64 Ultimate (MK1)" (same hardware) is left out on
+#: purpose.
 GRACEFUL_PRODUCTS = frozenset({"Ultimate 64", "Ultimate 64 Elite"})
 #: The C64U class (U64 == 2 builds; ultimate64_firmware_flash._PRODUCT_FAMILY "c64u"): an ESP32 power controller
 #: stores last-state OFF on a poweroff.
 C64U_PRODUCTS = frozenset(jl.PRODUCTS)
+#: Said before the cut, after the outlet is back on, and in the outcome when a U64-line board does not answer.
+STAYS_OFF_NOTICE = ("a U64-line board is expected to stay off after the outlet cycle, with or without a poweroff, "
+                    "until its power button is pressed (the owner's statements about the U64E hardware, 2026-11-28; "
+                    "not measured on this bench, #576)")
+#: The record's result when a U64-line board did not answer after the cycle: expected, and not "ok".
+RESULT_STAYS_OFF = "off-awaiting-button"
+EXIT_STAYS_OFF = 3
 
 
 class OutletError(RuntimeError):
     pass
+
+
+class OutletStaysOffError(OutletError):
+    """A U64-line board did not answer after the cycle: the expected outcome, with the outlet back on. Raised so
+    that no caller takes the board for up; ``record`` is the cycle's record, result RESULT_STAYS_OFF."""
+
+    def __init__(self, message: str, record: dict):
+        super().__init__(message)
+        self.record = record
 
 
 def _is_status_url(url: str) -> bool:
@@ -193,10 +233,10 @@ def _decide_poweroff(uid: str, product: str | None, *, rest_up: bool, graceful: 
             log(f"{uid} is a {product!r} (C64U class): no poweroff (rule 7), cutting the outlet")
         return c64u_poweroff
     if graceful or c64u_poweroff:
-        raise OutletError(f"{uid} reports product {product!r}, which is not known to power up again after a "
-                          "poweroff and an outlet cycle; refusing the explicit poweroff request. Without it the "
-                          "outlet alone is cut.")
-    log(f"{uid} reports product {product!r}, not known to come back after a poweroff: no poweroff, cutting the outlet")
+        raise OutletError(f"{uid} reports product {product!r}, for which nothing is known about a poweroff before "
+                          "an outlet cycle; refusing the explicit poweroff request. Without it the outlet alone "
+                          "is cut.")
+    log(f"{uid} reports product {product!r}, nothing known about a poweroff there: no poweroff, cutting the outlet")
     return False
 
 
@@ -220,7 +260,9 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
            "outlet": b["outlet"], "off_s": off_s,
            "requested": {"graceful": graceful, "c64u_poweroff": c64u_poweroff},
            # the resolved decision, made under the lock from the /v1/info product (lane scripts read these keys)
-           "graceful": None, "c64u_poweroff": None, "poweroff": None, "product": None}
+           "graceful": None, "c64u_poweroff": None, "poweroff": None, "product": None,
+           # the board is a U64-line product: not expected to answer again until its power button is pressed
+           "expect_off_until_button": None}
     if dry_run:
         rec["outlet_on"] = outlet.is_on()             # reads the plug only, never the Ultimate: undecided
         rec["result"] = "dry-run ok"
@@ -236,6 +278,9 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
                                     c64u_poweroff=c64u_poweroff, log=log)
         rec["poweroff"] = rec["graceful"] = poweroff
         rec["c64u_poweroff"] = poweroff and product in C64U_PRODUCTS
+        stays_off = rec["expect_off_until_button"] = isinstance(product, str) and product in GRACEFUL_PRODUCTS
+        if stays_off:                                  # said before anything is sent or switched
+            log(f"NOTE: {uid} is a {product!r}: {STAYS_OFF_NOTICE}")
         if poweroff:
             try:
                 client_factory(host).poweroff(confirm_irrecoverable=True)
@@ -260,6 +305,10 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
                     outlet.set(True)
                 except Exception as e:
                     log(f"COULD NOT SWITCH THE OUTLET BACK ON: {e}")
+        # power is back at the outlet; whatever a product needs before it can answer belongs here, before the wait
+        if stays_off:
+            log(f"power is back at the outlet: {STAYS_OFF_NOTICE}. Waiting up to {up_timeout:.0f} s for "
+                "/v1/info; press the button now.")
         try:
             products = tuple(C64U_PRODUCTS | GRACEFUL_PRODUCTS) + ((product,) if isinstance(product, str) else ())
             rec["info"] = jl.wait_info(host, uid, expect_git_hash, up_timeout, client_factory, sleep, clock,
@@ -267,9 +316,21 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
         except jl.JtagLoadError as e:
             if e.stage != "network":                   # it answered, as the wrong board: no power-up question
                 raise OutletError(str(e)) from e
+            answered = getattr(e, "last_info", None)
+            if answered is not None:                   # it is up, on another build: no power-up question either
+                raise OutletError(f"{uid} answers after the cycle with git hash "
+                                  f"{answered.get('git_commit_hash')!r}, expected {expect_git_hash!r}: the board "
+                                  f"is running, on another build. ({e})") from e
+            if stays_off:
+                rec["result"] = RESULT_STAYS_OFF
+                raise OutletStaysOffError(f"{e}. This is the expected outcome, not a failed cycle: "
+                                          f"{STAYS_OFF_NOTICE}. The outlet is on; press the button.", rec) from e
             hint = (" The C64U powers up after AC restore by its power-on mode (power_state.c:130-158)"
                     + ("; the poweroff stored last-state OFF, so only mode ON brings it back." if poweroff else ".")
                     if isinstance(product, str) and product in C64U_PRODUCTS else
+                    " Its product could not be read before the cut, so which of these applies is unknown: "
+                    f"{STAYS_OFF_NOTICE}; a C64U-class board powers up by itself only as its power-on mode says."
+                    if pre is None else
                     " Check whether this device powers up by itself when AC returns.")
             raise OutletError(f"{e}.{hint}") from e
         rec["result"] = "ok"
@@ -301,6 +362,10 @@ def main(argv=None) -> int:
         else:
             out = outlet_cycle(a.host, off_s=a.off_s, graceful=False if a.no_graceful else None,
                                c64u_poweroff=a.c64u_poweroff, expect_git_hash=a.expect_hash, dry_run=a.dry_run)
+    except OutletStaysOffError as e:                   # expected for the U64 line: the record, and its own code
+        print(json.dumps(e.record, indent=1, default=str))
+        print(f"OFF, AWAITING THE POWER BUTTON: {e}", file=sys.stderr)
+        return EXIT_STAYS_OFF
     except Exception as e:
         print(f"FAIL {type(e).__name__}: {e}", file=sys.stderr)
         return 2
