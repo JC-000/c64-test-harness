@@ -33,8 +33,8 @@ with ViceInstanceManager(config=config) as mgr:
         sys.exit(1)
 
     # Safety loop for jsr() (prevents crash when BASIC ROM is banked out;
-    # only reachable now with preserve_state=False, or on a transport
-    # without read_registers -- the default restore parks PC elsewhere)
+    # only reachable now with preserve_state=False -- the default restore
+    # parks PC elsewhere)
     write_bytes(transport, 0x0339, bytes([0x4C, 0x39, 0x03]))
 
     # ... run tests using transport ...
@@ -1611,8 +1611,8 @@ img.write_file("myfile.seq", c64_name="myfile", file_type=FileType.SEQ)
 ### 3. Program State After jsr()
 After `jsr()` returns the CPU is paused and the breakpoint is deleted, but **where** it is paused depends on `preserve_state`:
 
-- **Default (`preserve_state=True`)** — `PC`/`SP`/`FL` have been written back to their pre-call values, so the CPU is parked wherever the monitor originally halted it, not on the trampoline. `resume()` carries on with the interrupted program, interrupt handler included. This is what stops a mid-IRQ call from abandoning the handler's frame and masking interrupts for the rest of the run.
-- **`preserve_state=False`** — nothing is put back and the CPU sits on the NOP after the trampoline's JSR, which is the pre-0.13 behaviour.
+- **Default (`preserve_state=True`)** — `PC`/`SP`/`FL`/`A`/`X`/`Y` have been written back to their pre-call values in one register command, so the CPU is parked wherever the monitor originally halted it, not on the trampoline, holding the registers it had there. `resume()` carries on with the interrupted program, interrupt handler included. This is what stops a mid-IRQ call from abandoning the handler's frame and masking interrupts for the rest of the run, and a call that landed mid-loop from resuming an `STA $02,X` with the routine's `X` (#556).
+- **`preserve_state=False`** — nothing is put back and the CPU sits on the NOP after the trampoline's JSR with the routine's registers, which is the pre-0.13 behaviour. Use it when the code that runs next must receive what the routine left in `A`/`X`/`Y`.
 
 Either way the returned dict holds the *routine's* registers. Read the return value, not the machine. To return to the running program:
 ```python

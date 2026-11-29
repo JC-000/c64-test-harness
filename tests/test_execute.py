@@ -899,9 +899,10 @@ def test_jsr_recover_on_timeout_with_a_routine_that_returns_is_a_plain_call():
     """The opt-in must cost nothing when the routine behaves: one trampoline
     write, one resume, no *recovery*, the normal return value.
 
-    ``preserve_state`` (default) does put PC/SP/FL back afterwards -- that
-    is a plain call's behaviour now, not recovery's -- so the assertion is
-    that no *probe* ran, not that no register was written.
+    ``preserve_state`` (default) does put the register file back
+    afterwards -- that is a plain call's behaviour now, not recovery's --
+    so the assertion is that no *probe* ran, not that no register was
+    written.
     """
     t = PollBinaryMockTransport(stop_pc=0x0337)
     t._registers.update(_PRE_CALL_REGS)
@@ -911,9 +912,11 @@ def test_jsr_recover_on_timeout_with_a_routine_that_returns_is_a_plain_call():
     assert regs["PC"] == 0x0337
     assert t.written_memory == [(0x0334, [0x20, 0x00, 0xC1, 0xEA, 0xEA])]
     # The only SP-bearing write is preserve_state's restore of the
-    # pre-call file; recovery's restore would also carry A/X/Y.
+    # pre-call file, which carries PC; recovery's restore never does
+    # (the probe sets it).
     assert _restore_calls(t) == [
-        {"PC": _PRE_CALL_REGS.get("PC", 0x0800), "SP": 0xF7, "FL": 0x24},
+        {"PC": _PRE_CALL_REGS.get("PC", 0x0800), "SP": 0xF7, "FL": 0x24,
+         "A": 0xA0, "X": 0xB0, "Y": 0xC0},
     ]
     assert t._set_registers_calls[0] == {"PC": 0x0334}
     assert t._resume_count == 1
@@ -1036,7 +1039,9 @@ def test_jsr_restores_the_interrupted_pc_sp_and_flags():
 
     jsr(t, 0xC000, timeout=1.0)
 
-    assert t._set_registers_calls[-1] == {"PC": 0xEA7B, "SP": 0xF2, "FL": 0x24}
+    last = t._set_registers_calls[-1]
+    assert {k: last[k] for k in ("PC", "SP", "FL")} == {
+        "PC": 0xEA7B, "SP": 0xF2, "FL": 0x24}
     # And the live register file agrees: resume() would re-enter the
     # handler at $EA7B with its frame intact and I still set.
     assert t._registers["PC"] == 0xEA7B
@@ -1075,13 +1080,15 @@ def test_jsr_preserve_state_false_keeps_the_old_behaviour():
 
 
 def test_jsr_restores_only_registers_the_transport_reports():
-    """A transport without FL still gets PC and SP back."""
-    t = PollBinaryMockTransport(stop_pc=0x0337)   # no FL in _registers
-    t._registers.update({"PC": 0xEA7B, "SP": 0xF2})
+    """A transport without FL still gets the rest of the file back --
+    the pre-call values, not the ones the routine left."""
+    t = MidLoopMockTransport()
+    del t._registers["FL"]      # the pre-call file reports no FL
 
     jsr(t, 0xC000, timeout=1.0)
 
-    assert t._set_registers_calls[-1] == {"PC": 0xEA7B, "SP": 0xF2}
+    assert t._set_registers_calls[-1] == {
+        k: v for k, v in _LOOP_REGS.items() if k != "FL"}
 
 
 class WalkingStackMockTransport(FlagBinaryMockTransport):
@@ -1123,3 +1130,173 @@ def test_jsr_over_many_calls_does_not_walk_the_stack_pointer_down():
         jsr(t, 0xC000, timeout=1.0)
         assert t._registers["SP"] == 0xF2, f"SP walked at iteration {i}"
         assert t._registers["FL"] & 0x04, f"I flag lost at iteration {i}"
+
+
+# -- jsr() must hand back the registers of the loop it interrupted (#556) -----
+#
+# The monitor's halt can land inside a loop that holds a live index.  Put
+# back at the right PC with the called routine's X, ``STA $02,X`` stores
+# through that X instead: X=$FF reaches $0001, the 6510 port.
+
+
+#: What the interrupted program held: mid-way through an X-indexed loop.
+_LOOP_REGS = {"PC": 0x1005, "SP": 0xF6, "FL": 0x21,
+              "A": 0x5A, "X": 0x07, "Y": 0x3C}
+#: What the called routine leaves behind -- every value differs from the
+#: loop's, so a register that was not put back cannot pass by coincidence.
+_ROUTINE_REGS = {"SP": 0xF4, "FL": 0xB0, "A": 0x42, "X": 0xFF, "Y": 0x99}
+
+
+class MidLoopMockTransport(PollBinaryMockTransport):
+    """A machine halted mid-loop; the called routine clobbers every register.
+
+    The register file also carries the read-only extras a real
+    ``BinaryViceTransport`` reports (raster line and cycle), which the
+    routine's run moves on.
+    """
+
+    def __init__(self, stop_pc: int = 0x0337, **kwargs):
+        super().__init__(stop_pc=stop_pc, **kwargs)
+        self._registers.update(_LOOP_REGS)
+        self._registers.update({"LIN": 0x0C, "CYC": 0x05})
+        #: Every transport call that matters to ordering, in order.
+        self.ops: list[str] = []
+
+    def read_registers(self) -> dict[str, int]:
+        self.ops.append("read")
+        return super().read_registers()
+
+    def set_registers(self, regs: dict[str, int]) -> None:
+        self.ops.append("set:" + ",".join(sorted(regs)))
+        super().set_registers(regs)
+
+    def wait_for_stopped(self, timeout: float | None = None) -> int:
+        pc = super().wait_for_stopped(timeout=timeout)
+        self._registers.update(_ROUTINE_REGS)
+        self._registers.update({"LIN": 0x80, "CYC": 0x21})
+        return pc
+
+
+class HungMidLoopMockTransport(MidLoopMockTransport):
+    """As above, but the routine never returns."""
+
+    def wait_for_stopped(self, timeout: float | None = None) -> int:
+        self._registers.update(_ROUTINE_REGS)
+        raise TimeoutError("No stopped event")
+
+
+def test_jsr_puts_the_interrupted_loops_a_x_y_back_on_the_machine():
+    t = MidLoopMockTransport()
+
+    jsr(t, 0xC000, timeout=1.0)
+
+    live = {k: t._registers[k] for k in _LOOP_REGS}
+    assert live == _LOOP_REGS
+
+
+def test_jsr_restores_the_whole_file_in_one_register_command():
+    """No instant at which the machine holds the loop's PC and the
+    routine's X: one hijack write, then one restore carrying all six."""
+    t = MidLoopMockTransport()
+
+    jsr(t, 0xC000, timeout=1.0)
+
+    assert t._set_registers_calls == [{"PC": 0x0334}, _LOOP_REGS]
+
+
+def test_jsr_writes_back_only_the_six_cpu_registers():
+    """The raster position the transport also reports is not written."""
+    t = MidLoopMockTransport()
+
+    jsr(t, 0xC000, timeout=1.0)
+
+    assert set(t._set_registers_calls[-1]) == {"PC", "SP", "FL", "A", "X", "Y"}
+    assert t._registers["LIN"] == 0x80 and t._registers["CYC"] == 0x21
+
+
+def test_jsr_returned_dict_holds_the_routines_a_x_y_not_the_restored_ones():
+    t = MidLoopMockTransport()
+
+    regs = jsr(t, 0xC000, timeout=1.0)
+
+    assert {k: regs[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS
+    assert regs["PC"] == 0x0337
+    # Divergence is what proves the dict was read before the restore.
+    for name in ("A", "X", "Y"):
+        assert regs[name] != t._registers[name], name
+
+
+def test_jsr_captures_before_the_hijack_and_restores_after_the_result_read():
+    t = MidLoopMockTransport()
+
+    jsr(t, 0xC000, timeout=1.0)
+
+    assert t.ops == ["read", "set:PC", "read", "set:A,FL,PC,SP,X,Y"]
+
+
+def test_jsr_recover_on_timeout_normal_return_restores_a_x_y_too():
+    t = MidLoopMockTransport()
+
+    regs = jsr(t, 0xC000, timeout=1.0, recover_on_timeout=True)
+
+    assert {k: t._registers[k] for k in _LOOP_REGS} == _LOOP_REGS
+    assert regs["X"] == 0xFF
+    assert t._set_registers_calls == [{"PC": 0x0334}, _LOOP_REGS]
+
+
+def test_jsr_preserve_state_false_leaves_the_routines_registers_on_the_machine():
+    t = MidLoopMockTransport()
+
+    regs = jsr(t, 0xC000, timeout=1.0, preserve_state=False)
+
+    assert t._set_registers_calls == [{"PC": 0x0334}]
+    assert {k: t._registers[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS
+    assert t._registers["PC"] == 0x0337
+    assert {k: regs[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS
+    # And no register read is spent capturing a file nobody will restore.
+    assert t.ops == ["set:PC", "read"]
+
+
+def test_jsr_timeout_puts_nothing_back():
+    """A hung routine is not silently unwound: the machine keeps the
+    routine's registers and no restore is written."""
+    t = HungMidLoopMockTransport()
+
+    with pytest.raises(TimeoutError):
+        jsr(t, 0xC000, timeout=0.1)
+
+    assert t._set_registers_calls == [{"PC": 0x0334}]
+    assert {k: t._registers[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS
+    assert len(t._checkpoints) == 0
+
+
+def test_jsr_on_a_transport_without_x_restores_the_registers_it_has():
+    t = MidLoopMockTransport()
+    del t._registers["X"]
+
+    jsr(t, 0xC000, timeout=1.0)
+
+    want = {k: v for k, v in _LOOP_REGS.items() if k != "X"}
+    assert t._set_registers_calls[-1] == want
+
+
+def test_run_subroutine_on_vice_leaves_the_interrupted_registers_in_place():
+    t = MidLoopMockTransport(stop_pc=0x0363)
+
+    run_subroutine(_ViceLikeTarget(t), 0xC000, timeout=1.0)
+
+    assert {k: t._registers[k] for k in _LOOP_REGS} == _LOOP_REGS
+
+
+def test_jsr_recover_on_timeout_with_preserve_state_false_restores_nothing():
+    """Opting in to hang recovery does not opt back in to the restore: a
+    routine that returns leaves its registers on the machine."""
+    t = MidLoopMockTransport()
+
+    regs = jsr(t, 0xC000, timeout=1.0, recover_on_timeout=True,
+               preserve_state=False)
+
+    assert t._set_registers_calls == [{"PC": 0x0334}]
+    assert {k: t._registers[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS
+    assert t._registers["PC"] == 0x0337
+    assert {k: regs[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS

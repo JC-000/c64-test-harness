@@ -25,6 +25,25 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`jsr()` restores `A`/`X`/`Y` by default** (PR #598, 52f299e; issue
+  #556).
+  - *What changed:* `jsr(preserve_state=True)`, the default since 0.13.0,
+    now writes the pre-call `A`, `X` and `Y` back together with `PC`, `SP`
+    and the status register once the routine returns, so the interrupted
+    program resumes with the CPU register file it was halted with.
+    `run_subroutine()` on VICE inherits this. Only the register file is
+    put back. Not undone: the trampoline bytes, memory the routine wrote,
+    the two stack bytes the trampoline's `JSR` pushed below `SP`, the time
+    that passed while the routine ran, and any interrupt serviced
+    meanwhile. Nothing is restored on a timeout. The returned dict is
+    still the routine's registers.
+  - *Who is affected:* code that reads a routine's result off the machine
+    after a default `jsr()` (for example `transport.read_registers()["A"]`)
+    and not from the returned dict, and code that relies on the routine's
+    `A`/`X`/`Y` reaching whatever runs next, a second `jsr()` that takes
+    its argument from the first one's registers included.
+  - *What to do:* read results from the dict `jsr()` returns, or pass
+    `preserve_state=False` where the routine's registers must carry over.
 - **`scripts/ram_run_u64.py` and the `flash_esp` CLI honour a lock shell**
   (PR #587, 9548e9c).
   - *What changed:* a process whose ancestor holds the device's `DeviceLock`
@@ -293,8 +312,9 @@ lists was not shown to be safe.
     trampoline, and a later `resume()` ran on into the bytes after it
     (per the comment in `sid_player.py`: a BRK into the KERNAL's BRK
     handler, which calls RESTOR and so resets the IRQ vector; not
-    reproduced for this file). The returned dict is unchanged. `A`/`X`/`Y` are not
-    restored, nothing is restored on a timeout, and a transport without
+    reproduced for this file). The returned dict is unchanged. In this
+    release `A`/`X`/`Y` are not restored (a later change restores them;
+    see Unreleased), nothing is restored on a timeout, and a transport without
     `read_registers` is left as before.
   - *Who is affected:* tests that call `jsr()` into a running program and
     then expect the machine to be somewhere else, for example at the BASIC
