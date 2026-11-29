@@ -1,4 +1,5 @@
 """Device-free tests of scripts/power_outlet.py: switched-outlet cold power cycle (mock plug, mock REST, mock lock)."""
+import json
 import os
 import sys
 
@@ -62,6 +63,8 @@ def info(h, uid="ABC123", product="Ultimate 64-II"):
     return {"unique_id": uid, "product": product, "git_commit_hash": h}
 
 
+STAYS_OFF = "until its power button is pressed"      # the U64-line notice before the cut, and its outcome after
+
 BIND = {"outlet": "http://plug", "outlet_kind": "shelly-gen2"}
 
 
@@ -96,6 +99,98 @@ def test_u64e_sequence_graceful_off_wait_on_back(env):
     assert rec["graceful"] is True and rec["c64u_poweroff"] is False
     assert rec["requested"] == {"graceful": None, "c64u_poweroff": False}
     assert 10.0 in sleeps and plug.on
+
+
+def _notices(ev):
+    """A log sink that records, in the event order, each message carrying the U64-line stay-off notice."""
+    return lambda m: ev.append(("notice",)) if STAYS_OFF in m else None
+
+
+@pytest.mark.parametrize("product", ["Ultimate 64", "Ultimate 64 Elite"])
+@pytest.mark.parametrize("graceful", [None, False])
+def test_a_u64_line_cycle_says_before_the_cut_that_the_board_will_stay_off(env, product, graceful):
+    """With or without the poweroff, a U64-line board is expected to stay off after the cycle. The run says so
+    before anything is sent or switched, repeats it once power is back (when the button is needed), and flags it
+    in the record, also when the board does answer again (someone pressed the button)."""
+    ev = env
+    plug = Plug(ev)
+    i = info("f1a5bed00", uid="DEF456", product=product)
+    rec, _ = cycle(ev, plug, Client(ev, plug, i, i), host="u64e", graceful=graceful, log=_notices(ev))
+    sent = [("poweroff",)] if graceful is None else []
+    assert ev == [("acquire",), ("notice",)] + sent + [("outlet", "OFF"), ("outlet", "ON"), ("notice",), ("release",)]
+    assert rec["result"] == "ok" and rec["expect_off_until_button"] is True and plug.on
+
+
+@pytest.mark.parametrize("product, kw", [("Ultimate 64-II", {}), ("Ultimate 64-II", {"c64u_poweroff": True}),
+                                         ("C64 Ultimate", {}), ("C64 Ultimate (MK1)", {}), ("Ultimate 99", {})])
+def test_the_stay_off_notice_is_the_u64_lines_only(env, product, kw):
+    """Nothing is claimed about a product the statement does not cover: no notice, and the record says False."""
+    ev = env
+    plug = Plug(ev)
+    i = info("f1a5bed00", product=product)
+    rec, _ = cycle(ev, plug, Client(ev, plug, i, i), log=_notices(ev), **kw)
+    assert ("notice",) not in ev and ("outlet", "OFF") in ev
+    assert rec["result"] == "ok" and rec["expect_off_until_button"] is False
+
+
+@pytest.mark.parametrize("graceful", [None, False])
+def test_a_u64_line_board_that_stays_off_is_its_own_outcome_with_the_record(env, graceful):
+    """Nothing answers after power is back: for the U64 line that is the expected end of a cycle, not an unexplained
+    failure. It is still raised (a caller must not take the board for up), as its own OutletError subclass that
+    carries the record with a distinct result, the decision made and the outlet back on."""
+    ev = env
+    plug = Plug(ev)
+    with pytest.raises(po.OutletStaysOffError) as e:
+        cycle(ev, plug, Client(ev, plug, u64e("f1a5bed00"), None), host="u64e", graceful=graceful, up_timeout=0)
+    assert isinstance(e.value, po.OutletError)
+    rec = e.value.record
+    assert rec["result"] == po.RESULT_STAYS_OFF != "ok" and "info" not in rec
+    assert rec["expect_off_until_button"] is True and rec["poweroff"] is (graceful is None)
+    assert rec["product"] == "Ultimate 64 Elite" and rec["uid"] == "DEF456"
+    assert plug.on and ev[-1] == ("release",)
+
+
+@pytest.mark.parametrize("host, before, after, kw", [
+    ("c64u", info("f1a5bed00"), None, {}),                                    # C64U: its power-on mode decides
+    ("c64u", info("f1a5bed00"), None, {"c64u_poweroff": True}),
+    ("c64u", info("f1a5bed00", product="C64 Ultimate (MK1)"), None, {}),      # nothing known either way
+    ("u64e", u64e("f1a5bed00"), info("f1a5bed00", uid="FED789", product="Ultimate 64 Elite"), {}),  # wrong board
+], ids=["c64u", "c64u-after-poweroff", "mk1", "u64e-wrong-board-answers"])
+def test_only_a_silent_u64_line_board_gets_the_stay_off_outcome(env, host, before, after, kw):
+    ev = env
+    plug = Plug(ev)
+    with pytest.raises(po.OutletError) as e:
+        cycle(ev, plug, Client(ev, plug, before, after), host=host, up_timeout=0 if after is None else 5, **kw)
+    assert not isinstance(e.value, po.OutletStaysOffError) and plug.on
+
+
+def test_a_u64e_that_did_not_answer_before_the_cycle_is_not_called_a_u64e(env):
+    """REST down before the cut: the product was never read, so the stay-off outcome is not claimed for it."""
+    ev = env
+    plug = Plug(ev)
+    with pytest.raises(po.OutletError) as e:
+        cycle(ev, plug, Down(ev, plug, None, None), host="u64e", up_timeout=0, log=_notices(ev))
+    assert not isinstance(e.value, po.OutletStaysOffError) and ("notice",) not in ev and plug.on
+
+
+def test_cli_reports_the_stay_off_outcome_with_its_record_and_its_own_exit_code(monkeypatch, capsys):
+    """Exit 3, not 0 (the board is not up) and not 2 (nothing went wrong); the record still reaches stdout."""
+    rec = {"result": po.RESULT_STAYS_OFF, "uid": "DEF456", "expect_off_until_button": True}
+
+    def stays_off(host, **kw):
+        raise po.OutletStaysOffError("nothing answered", rec)
+
+    monkeypatch.setattr(po, "outlet_cycle", stays_off)
+    assert po.main(["cycle", "u64e"]) == 3
+    out = capsys.readouterr()
+    assert json.loads(out.out) == rec and "nothing answered" in out.err
+
+    def failed(host, **kw):
+        raise po.OutletError("outlet does not read back OFF")
+
+    monkeypatch.setattr(po, "outlet_cycle", failed)
+    assert po.main(["cycle", "u64e"]) == 2
+    assert capsys.readouterr().out == ""
 
 
 def test_c64u_is_never_powered_off_by_default(env):
@@ -257,18 +352,23 @@ def test_dead_app_still_gets_cut(env):
 
 
 C64U_HINT, POWEROFF_CLAUSE, GENERIC_HINT = "power-on mode", "last-state OFF", "powers up by itself"
+HINTS = (C64U_HINT, POWEROFF_CLAUSE, GENERIC_HINT, STAYS_OFF)
 
 
 @pytest.mark.parametrize("host,before,stage,kw,want", [
     ("c64u", info("f1a5bed00"), "network", {}, [C64U_HINT]),
     ("c64u", info("f1a5bed00"), "network", {"c64u_poweroff": True}, [C64U_HINT, POWEROFF_CLAUSE]),
     ("c64u", info("f1a5bed00"), "identity", {}, []),
-    ("u64e", u64e("f1a5bed00"), "network", {}, [GENERIC_HINT]),
+    ("c64u", info("f1a5bed00", product="C64 Ultimate (MK1)"), "network", {}, [GENERIC_HINT]),
+    ("u64e", u64e("f1a5bed00"), "network", {}, [STAYS_OFF]),
+    ("u64e", u64e("f1a5bed00"), "network", {"graceful": False}, [STAYS_OFF]),
     ("u64e", u64e("f1a5bed00"), "identity", {}, []),
-], ids=["c64u-network", "c64u-network-after-poweroff", "c64u-identity", "u64e-network", "u64e-identity"])
+], ids=["c64u-network", "c64u-network-after-poweroff", "c64u-identity", "mk1-network", "u64e-network",
+        "u64e-network-no-poweroff", "u64e-identity"])
 def test_the_power_up_hint_follows_only_a_device_that_did_not_come_back(env, host, before, stage, kw, want):
     """A board that never answered again gets the AC power-up hint for its product (the C64U's power-on mode, and
-    the stored last-state OFF after a poweroff; otherwise the generic one); a wrong board answering gets none."""
+    the stored last-state OFF after a poweroff; the U64 line's button, with or without a poweroff; otherwise the
+    generic one); a wrong board answering gets none."""
     ev = env
     plug = Plug(ev)
     after = None if stage == "network" else info("f1a5bed00", uid="FED789", product=before["product"])
@@ -276,7 +376,7 @@ def test_the_power_up_hint_follows_only_a_device_that_did_not_come_back(env, hos
         cycle(ev, plug, Client(ev, plug, before, after), host=host, up_timeout=0 if stage == "network" else 5, **kw)
     msg = str(e.value)
     assert f"[{stage}]" in msg
-    assert [h for h in (C64U_HINT, POWEROFF_CLAUSE, GENERIC_HINT) if h in msg] == want, msg
+    assert [h for h in HINTS if h in msg] == want, msg
     assert plug.on and ev[-1] == ("release",)
 
 
