@@ -24,24 +24,37 @@ whoever owns them, so every script this test runs goes through
 ``bridge_cleanup_guard.SharedBenchGuard``:
 
   * setup runs only when none of the three interfaces exists, no pid file
-    under ``/var/run/c64-harness`` names a live process, and no ``x64sc``
-    listens in the port ranges (read from the cleanup script about to be
-    run) or runs as another user, whose ports cannot be read; otherwise the
-    test skips with the reason and has run nothing;
+    under ``/var/run/c64-harness`` names a live process (any ``*.pid``
+    there, including a rig that is not on the feth pair), and no ``x64sc``
+    listens in the port ranges or runs as another user, whose ports cannot
+    be read; otherwise the test skips with the reason and has run nothing.
+    The ranges are read from the cleanup script about to be run, in either
+    spelling (``HARNESS_PORT_RANGES="..."`` or ``seq LO HI``);
   * the cleanup under test runs only after a re-check finds no rig process
     and no such ``x64sc`` other than the bridge VICEs this test started
-    (by PID); otherwise the test fails and leaves everything in place;
+    (by PID), and does find those two (the positive control of the
+    listener reading); otherwise the test fails and leaves everything in
+    place;
   * the ``finally`` stops this test's own VICEs by handle and, only if
     setup started and one of the interfaces still exists, runs the
-    *teardown* script (interfaces only, signals nothing) after the same
-    re-check.  It never runs the cleanup script.
+    *teardown* script after the same re-check.  It never runs the cleanup
+    script.  The teardown script signals no process and removes the three
+    interfaces; the repo copy also runs ``rm -f /tmp/vice_eth_*.rc`` for
+    every owner (so does the repo cleanup), while the hardened copy under
+    ``/usr/local/libexec`` does not.  The harness writes its own rc files
+    under ``$TMPDIR`` on macOS, not ``/tmp``.
 
-Residual race: a check and the script run it guards are two steps.  A
-foreign ``x64sc`` that starts listening in the ranges between the re-check
-and the cleanup script's own scan is still signalled, and a rig that comes
-up in that gap, or that adopts the feth pair without leaving a pid file,
+Residual race: a check and the script run it guards are two steps.  The
+window runs from shortly before the re-check (a foreign ``x64sc`` already
+launched but not listening yet is invisible to it) until the cleanup
+script's own port-by-port scan reaches that port; a foreign ``x64sc`` that
+starts listening in the ranges inside it is still signalled, and a rig that
+comes up in it, or that adopts the feth pair without leaving a pid file,
 still loses its interfaces.  Run this only when no other lane is about to
 start VICE and no rig is being brought up.
+
+With stock VICE the bridge VICEs are root children of ``sudo``; they are
+registered by the resolved ``x64sc`` PID, never the wrapper's.
 
 Probe shape vs. the Linux test:
   * /sys/class/net/<name>            -> ``ifconfig <name>`` returncode
@@ -550,10 +563,11 @@ class TestBridgeCleanupScopingMacos:
                 except Exception:
                     pass
 
-            # Take down what this test created and nothing else: the
-            # teardown script (interfaces only, signals no process), only if
-            # setup started and an interface is still there, and only after
-            # the guard's re-check.  Never the cleanup script.
+            # Take down what this test created: the teardown script (signals
+            # no process; see the module docstring for what the repo copy
+            # also deletes), only if setup started and an interface is still
+            # there, and only after the guard's re-check.  Never the cleanup
+            # script.
             teardown_failures = attempt_steps([
                 (
                     "bridge teardown",

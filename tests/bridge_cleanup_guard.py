@@ -34,14 +34,34 @@ started a VICE on; a process whose ports cannot be read (macOS, another
 user's ``x64sc``) is ours only by PID.  A probe that fails counts as a
 blocker (fail closed).
 
-Residual race, which this cannot close from the test side: each check and
-the script run it guards are separate steps.  A foreign ``x64sc`` that
-starts listening in the ranges after the re-check and before the script's
-own scan is still signalled, and a rig that comes up in that window, or
-that adopts the interfaces without leaving a pid file, still loses them.
-The re-check narrows the window from the whole test to the gap between two
-consecutive subprocess calls; it does not remove it.  On macOS a foreign
-``x64sc`` that has started but is not listening yet is not seen either.
+The listener reading has two positive controls, because a reader that
+silently returns nothing would make every foreign VICE look idle: the macOS
+probe first confirms it can see a throwaway listener of this process on an
+OS-assigned ephemeral port, and the cleanup re-check requires every VICE
+this test registered to appear in the reading (on its port, or by PID where
+ports cannot be read).  If either fails the script is not run.
+
+Residuals, which this cannot close from the test side:
+
+* Race.  A check and the script run it guards are separate steps.  The
+  window runs from shortly before the re-check (a foreign ``x64sc`` that
+  has been launched but is not listening yet is invisible to it; VICE takes
+  seconds to start) until the cleanup script's own scan reaches that port
+  (the scan is some forty sequential ``lsof``/``ps`` calls).  A foreign
+  ``x64sc`` that starts listening in the ranges inside that window is still
+  signalled.  A rig that comes up in it, or that adopts the interfaces
+  without leaving a pid file, still loses them.  The re-check shortens the
+  window from the whole test to those few seconds; it does not remove it.
+* ``/tmp/vice_eth_*.rc``.  The repo copies of both teardown scripts and of
+  both cleanup scripts ``rm -f /tmp/vice_eth_*.rc`` for every owner, and no
+  probe here looks at those files.  On Linux ``ViceProcess`` writes its rc
+  file under ``/tmp``, so another lane that has written one but whose
+  ``x64sc`` has not read it yet loses its ethernet configuration.  On macOS
+  the harness writes them under ``$TMPDIR``, and the hardened copies some
+  benches install under ``/usr/local/libexec`` dropped the ``rm``.
+* Linux ``hidepid``.  ``_linux_processes`` skips ``/proc`` entries it
+  cannot read, so with ``hidepid`` another user's ``dnsmasq`` is invisible
+  here but not to the root script.
 
 Everything takes injectable probes (:class:`BenchProbes`), so the logic is
 tested on fakes in ``test_bridge_cleanup_guard.py``.  The macOS probes were
@@ -59,9 +79,9 @@ runs as another user (which ``lsof`` cannot read) is reported with no port.
 """
 from __future__ import annotations
 
-import glob
 import os
 import re
+import socket
 import subprocess
 from dataclasses import dataclass
 from typing import Callable, Iterable, Sequence
@@ -114,29 +134,42 @@ class BenchProbes:
 # --------------------------------------------------------------------------- #
 
 _RANGES_LINE = re.compile(r'^HARNESS_PORT_RANGES="([^"]*)"\s*$', re.MULTILINE)
+_SEQ_CALL = re.compile(r"\bseq\s+(\d+)\s+(\d+)\b")
 
 
 def port_ranges_from_script(text: str) -> list[tuple[int, int]]:
     """The port ranges a cleanup script scans, read from its own source.
 
     Read from the copy about to be run rather than from a literal here, so
-    the guard covers exactly what that copy would signal.  Raises
-    ``ValueError`` when the assignment is missing or malformed.
+    the guard covers what that copy would signal.  Two spellings are
+    understood and their union is returned: the repo scripts'
+    ``HARNESS_PORT_RANGES="LO:HI,..."`` assignment, and ``seq LO HI`` calls
+    (the repo scripts' fallback loop, and the only form in the hardened
+    copies installed under ``/usr/local/libexec``).  Raises ``ValueError``
+    when neither is found or one is malformed.
     """
-    match = _RANGES_LINE.search(text)
-    if match is None:
-        raise ValueError("no HARNESS_PORT_RANGES=\"...\" assignment in the script")
     ranges: list[tuple[int, int]] = []
-    for chunk in match.group(1).split(","):
-        lo_s, sep, hi_s = chunk.strip().partition(":")
-        if not sep or not lo_s.isdigit() or not hi_s.isdigit():
-            raise ValueError(f"malformed port range {chunk!r}")
-        lo, hi = int(lo_s), int(hi_s)
+
+    def add(lo: int, hi: int, source: str) -> None:
         if not 0 < lo <= hi <= 65535:
-            raise ValueError(f"port range {chunk!r} out of order or out of bounds")
-        ranges.append((lo, hi))
+            raise ValueError(f"port range {source!r} out of order or out of bounds")
+        if (lo, hi) not in ranges:
+            ranges.append((lo, hi))
+
+    match = _RANGES_LINE.search(text)
+    if match is not None:
+        for chunk in match.group(1).split(","):
+            lo_s, sep, hi_s = chunk.strip().partition(":")
+            if not sep or not lo_s.isdigit() or not hi_s.isdigit():
+                raise ValueError(f"malformed port range {chunk!r}")
+            add(int(lo_s), int(hi_s), chunk)
+    for seq in _SEQ_CALL.finditer(text):
+        add(int(seq.group(1)), int(seq.group(2)), seq.group(0))
     if not ranges:
-        raise ValueError("HARNESS_PORT_RANGES is empty")
+        raise ValueError(
+            'the script names no port ranges (no HARNESS_PORT_RANGES="..." '
+            "assignment and no `seq LO HI`)"
+        )
     return ranges
 
 
@@ -171,6 +204,26 @@ def foreign_listeners(
     return foreign
 
 
+def unseen_owned(
+    listeners: Iterable[Listener], owned: Iterable[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """The ``(port, pid)`` of this test's VICEs that the reading does not show.
+
+    A VICE of ours counts as seen on its own port with its own PID, on its
+    port with no PID (Linux, PID unreadable), or by PID with no port
+    (macOS, a root child behind sudo).  Anything else means the reading
+    cannot be trusted to show anybody else's VICE either.
+    """
+    seen = set()
+    for entry in listeners:
+        seen.add((entry.port, entry.pid))
+    return [
+        (port, pid)
+        for port, pid in sorted(owned)
+        if not {(port, pid), (port, None), (None, pid)} & seen
+    ]
+
+
 def pid_file_holders(
     entries: Iterable[tuple[str, str | None]], pid_alive: Callable[[int], bool]
 ) -> list[str]:
@@ -201,11 +254,14 @@ def bench_blockers(
     port_ranges: PortRanges,
     owned: Iterable[tuple[int, int]] = (),
     check_interfaces: bool,
+    expect_owned: bool = False,
 ) -> list[str]:
     """Why a script must not run now; empty when nothing stands in the way.
 
     *check_interfaces* is true before setup (an existing interface is
     someone else's) and false afterwards (they exist because we made them).
+    *expect_owned* is true when this test's VICEs are running: each must
+    then appear in the listener reading, or the reading is not trusted.
     """
     reasons: list[str] = []
     if check_interfaces:
@@ -225,11 +281,20 @@ def bench_blockers(
         reasons.append(f"could not establish whether a rig process is alive: {exc!r}")
     else:
         reasons.extend(f"rig process: {holder}" for holder in holders)
+    owned = list(owned)
     try:
-        foreign = foreign_listeners(probes.listeners(), port_ranges, owned)
+        reading = list(probes.listeners())
+        foreign = foreign_listeners(reading, port_ranges, owned)
     except Exception as exc:  # noqa: BLE001 -- fail closed
         reasons.append(f"could not list TCP listeners: {exc!r}")
     else:
+        if expect_owned:
+            for port, pid in unseen_owned(reading, owned):
+                reasons.append(
+                    f"this test's own VICE (port {port}, PID {pid}) is missing from "
+                    "the listener reading, so the reading cannot be trusted to show "
+                    "anybody else's"
+                )
         for entry in foreign:
             if entry.port is None:
                 reasons.append(
@@ -284,7 +349,7 @@ class SharedBenchGuard:
         self.setup_started = True
         run()
 
-    def _recheck(self, what: str) -> None:
+    def _recheck(self, what: str, *, expect_owned: bool) -> None:
         if self.refused is None:
             reasons = bench_blockers(
                 self._probes,
@@ -292,13 +357,14 @@ class SharedBenchGuard:
                 port_ranges=self._port_ranges,
                 owned=self._owned,
                 check_interfaces=False,
+                expect_owned=expect_owned,
             )
             if not reasons:
                 return
             self.refused = reasons
         raise ForeignActivityError(
             f"{what} was NOT run and the bridge was left in place, because "
-            "something this test did not start appeared after setup: "
+            "the bench could not be shown to be free of other users: "
             + "; ".join(self.refused)
         )
 
@@ -309,7 +375,8 @@ class SharedBenchGuard:
         """
         if not self.setup_started:
             return False
-        self._recheck("the cleanup script")
+        # Our VICEs are running now: they must show up in the reading.
+        self._recheck("the cleanup script", expect_owned=True)
         run()
         return True
 
@@ -325,7 +392,8 @@ class SharedBenchGuard:
             present = set(self._probes.interfaces())
             if not any(name in present for name in self._interfaces):
                 return False
-        self._recheck("the teardown script")
+        # Our VICEs were stopped by handle before this: not expected.
+        self._recheck("the teardown script", expect_owned=False)
         run()
         return True
 
@@ -436,19 +504,51 @@ def _lsof_listen_ports(pid: int) -> list[int]:
         ["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
         capture_output=True, text=True, timeout=20, check=False,
     )
-    # lsof exits 1 both when nothing matches and when the process is gone.
+    # lsof exits 1 both when nothing matches and when the process is gone,
+    # so an empty answer proves nothing by itself: see sees_own_listener.
     return parse_lsof_listen_ports(out.stdout)
 
 
-def _macos_listeners() -> list[Listener]:
+def _ps_text() -> str:
     out = subprocess.run(
         ["ps", "-axo", "pid=,uid=,stat=,ucomm="],
         capture_output=True, text=True, timeout=20, check=True,
     )
-    processes = parse_ps_processes(out.stdout)
-    if not processes:
-        raise ValueError("ps listed no processes")
-    return x64sc_listeners(processes, my_uid=os.getuid(), ports_of=_lsof_listen_ports)
+    return out.stdout
+
+
+def sees_own_listener(ports_of: Callable[[int], Iterable[int]]) -> bool:
+    """Positive control: can *ports_of* see a listener this process opens?
+
+    Opens a throwaway listener on a loopback port the OS assigns (port 0,
+    so never one in the harness ranges by choice), asks *ports_of* about
+    this process, and closes it.
+    """
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        return server.getsockname()[1] in set(ports_of(os.getpid()))
+    finally:
+        server.close()
+
+
+def macos_listeners(
+    *,
+    read_ps: Callable[[], str] = _ps_text,
+    ports_of: Callable[[int], Iterable[int]] = _lsof_listen_ports,
+    sees_own_listener: Callable[[Callable[[int], Iterable[int]]], bool] = sees_own_listener,
+) -> list[Listener]:
+    """The ``x64sc`` listeners on a macOS host; raises if a reader is blind."""
+    if not sees_own_listener(ports_of):
+        raise RuntimeError(
+            "the port reader cannot see this process's own listener, so an "
+            "empty answer about another process means nothing"
+        )
+    processes = parse_ps_processes(read_ps())
+    if os.getpid() not in {pid for pid, _uid, _stat, _comm in processes}:
+        raise RuntimeError("the process table does not list this process")
+    return x64sc_listeners(processes, my_uid=os.getuid(), ports_of=ports_of)
 
 
 def _macos_pid_alive(pid: int) -> bool:
@@ -459,9 +559,21 @@ def _macos_pid_alive(pid: int) -> bool:
     return ps_stat_is_live(out.returncode, out.stdout)
 
 
-def _read_pid_files(directory: str = RIG_PID_DIR) -> list[tuple[str, str | None]]:
+def _read_pid_files(directory: str) -> list[tuple[str, str | None]]:
+    """``(path, content)`` per ``*.pid`` in *directory*; content ``None`` if unreadable.
+
+    A missing directory is no pid files.  A directory that exists but
+    cannot be listed raises: it cannot be shown to be empty.
+    """
+    try:
+        names = sorted(entry.name for entry in os.scandir(directory))
+    except FileNotFoundError:
+        return []
     entries: list[tuple[str, str | None]] = []
-    for path in sorted(glob.glob(os.path.join(directory, "*.pid"))):
+    for name in names:
+        if not name.endswith(".pid"):
+            continue
+        path = os.path.join(directory, name)
         try:
             with open(path) as handle:
                 entries.append((path, handle.read()))
@@ -472,28 +584,49 @@ def _read_pid_files(directory: str = RIG_PID_DIR) -> list[tuple[str, str | None]
     return entries
 
 
-def macos_probes() -> BenchProbes:
+def macos_probes(
+    *,
+    pid_dir: str = RIG_PID_DIR,
+    pid_alive: Callable[[int], bool] = _macos_pid_alive,
+) -> BenchProbes:
     return BenchProbes(
         interfaces=_macos_interfaces,
-        listeners=_macos_listeners,
-        rig_holders=lambda: pid_file_holders(_read_pid_files(), _macos_pid_alive),
+        listeners=macos_listeners,
+        rig_holders=lambda: pid_file_holders(_read_pid_files(pid_dir), pid_alive),
     )
 
 
-def _linux_listeners() -> list[Listener]:
+def _read_text(path: str) -> str | None:
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def _pid_of_port(port: int) -> int | None:
     from c64_test_harness.backends.vice_lifecycle import ViceProcess
 
-    ports: set[int] = set()
-    with open("/proc/net/tcp") as handle:
-        ports.update(parse_proc_net_tcp(handle.read()))
-    try:
-        with open("/proc/net/tcp6") as handle:
-            ports.update(parse_proc_net_tcp(handle.read()))
-    except FileNotFoundError:
-        pass
-    # get_listener_pid walks /proc/*/fd, which shows only this user's
-    # processes: another user's listener comes back None, hence foreign.
-    return [Listener(port, ViceProcess.get_listener_pid(port)) for port in sorted(ports)]
+    # Walks /proc/*/fd, which shows only processes this user may inspect:
+    # anybody else's listener comes back None, hence foreign.
+    return ViceProcess.get_listener_pid(port)
+
+
+def linux_listeners(
+    *,
+    read_tcp: Callable[[], str | None] = lambda: _read_text("/proc/net/tcp"),
+    read_tcp6: Callable[[], str | None] = lambda: _read_text("/proc/net/tcp6"),
+    pid_of: Callable[[int], int | None] = _pid_of_port,
+) -> list[Listener]:
+    """Every TCP listener on a Linux host, any owner, IPv4 and IPv6."""
+    v4 = read_tcp()
+    if v4 is None:
+        raise RuntimeError("/proc/net/tcp is missing")
+    ports = set(parse_proc_net_tcp(v4))
+    v6 = read_tcp6()   # absent when IPv6 is disabled
+    if v6 is not None:
+        ports.update(parse_proc_net_tcp(v6))
+    return [Listener(port, pid_of(port)) for port in sorted(ports)]
 
 
 def _linux_processes() -> list[tuple[int, str, str]]:
@@ -512,9 +645,12 @@ def _linux_processes() -> list[tuple[int, str, str]]:
     return found
 
 
-def linux_probes() -> BenchProbes:
+def linux_probes(
+    *,
+    read_processes: Callable[[], Iterable[tuple[int, str, str]]] = _linux_processes,
+) -> BenchProbes:
     return BenchProbes(
         interfaces=lambda: os.listdir("/sys/class/net"),
-        listeners=_linux_listeners,
-        rig_holders=lambda: dnsmasq_holders(_linux_processes(), LINUX_DNSMASQ_NEEDLES),
+        listeners=linux_listeners,
+        rig_holders=lambda: dnsmasq_holders(read_processes(), LINUX_DNSMASQ_NEEDLES),
     )

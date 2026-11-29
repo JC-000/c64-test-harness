@@ -22,15 +22,28 @@ macOS twin: setup only when none of the interfaces exists, no such
 ``dnsmasq`` is alive and nothing listens in the port ranges (else the test
 skips, having run nothing); the cleanup under test only after a re-check
 finds no such ``dnsmasq`` and no in-range listener other than the bridge
-VICEs this test started (else the test fails and leaves everything in
-place); and the ``finally`` kills its own VICEs by handle and runs the
-*teardown* script (interfaces and FORWARD rules, signals nothing) only if
-setup started and an interface remains.  It never runs the cleanup script.
+VICEs this test started, and does find those (else the test fails and
+leaves everything in place); and the ``finally`` kills its own VICEs by
+handle and runs the *teardown* script only if setup started and an
+interface remains.  It never runs the cleanup script.
 
-Residual race: a check and the script run it guards are two steps, so a
-foreign ``x64sc`` or ``dnsmasq`` that appears between the re-check and the
-script's own scan is still signalled.  The guard's Linux probes have not
-been run on a Linux host yet; they are exercised on fakes only.
+What the guard does not cover:
+
+* Both the cleanup and the teardown script run ``rm -f /tmp/vice_eth_*.rc``
+  for every owner, and on Linux that is where ``ViceProcess`` writes its rc
+  file.  Another lane that has written one but whose ``x64sc`` has not read
+  it yet loses its ethernet configuration, and the guard cannot see that
+  lane because it is not listening yet.  The teardown script otherwise
+  removes the interfaces and FORWARD rules and signals no process.
+* Race: a check and the script run it guards are two steps.  The window
+  runs from shortly before the re-check (a foreign ``x64sc`` launched but
+  not listening yet is invisible) until the script's own scan reaches that
+  port; a foreign ``x64sc`` or ``dnsmasq`` that appears inside it is still
+  signalled.
+* With ``hidepid`` on ``/proc``, another user's ``dnsmasq`` is invisible to
+  the guard but not to the root script.
+* The guard's Linux probes have not been run on a Linux host yet; they are
+  exercised on fakes only.
 """
 from __future__ import annotations
 
@@ -369,11 +382,11 @@ class TestBridgeCleanupScoping:
                 except Exception:
                     pass
 
-            # Take down what this test created and nothing else: the
-            # teardown script (interfaces and FORWARD rules, signals no
-            # process), only if setup started and an interface is still
-            # there, and only after the guard's re-check.  Never the
-            # cleanup script.
+            # Take down what this test created: the teardown script
+            # (interfaces and FORWARD rules, signals no process; it also
+            # deletes every /tmp/vice_eth_*.rc, see the module docstring),
+            # only if setup started and an interface is still there, and
+            # only after the guard's re-check.  Never the cleanup script.
             teardown_failures = attempt_steps([
                 (
                     "bridge teardown",

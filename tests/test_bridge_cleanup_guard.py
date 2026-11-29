@@ -180,6 +180,37 @@ def test_cleanup_runs_with_only_our_own_listeners():
 
 
 @pytest.mark.parametrize(
+    "reading",
+    [
+        [],                                        # the port reader went blind
+        [Listener(6561, 101)],                     # one of ours is missing
+        [Listener(6560, 100), Listener(6599, 101)],  # ours, but not on its port
+    ],
+)
+def test_cleanup_refused_when_our_own_vice_is_missing_from_the_reading(reading):
+    # Our own VICEs are the positive control of the listener probe: a
+    # reading that cannot see them cannot be trusted to see anybody else's.
+    bench = Bench()
+    g = _started(bench)
+    g.own_listener(6560, 100)
+    g.own_listener(6561, 101)
+    bench.listeners = reading
+    calls, run = _recorder()
+    with pytest.raises(ForeignActivityError, match="cannot be trusted"):
+        g.cleanup(run("cleanup"))
+    assert calls == []
+
+
+def test_teardown_does_not_expect_our_stopped_vices_to_listen():
+    bench = Bench()
+    g = _started(bench)
+    g.own_listener(6560, 100)   # stopped by handle before the teardown
+    calls, run = _recorder()
+    assert g.teardown(run("teardown")) is True
+    assert calls == ["teardown"]
+
+
+@pytest.mark.parametrize(
     "foreign, named",
     [
         (Listener(6511, 555), "port 6511"),
@@ -270,9 +301,11 @@ def test_foreign_listeners_is_port_and_pid():
     listeners = [
         Listener(6511, 1), Listener(6512, 2), Listener(6513, None), Listener(9000, 3),
         Listener(6514, None), Listener(None, 4), Listener(None, 1),
+        Listener(6515, 7),   # a port we started a VICE on, somebody else's PID
     ]
-    assert foreign_listeners(listeners, RANGES, owned=[(6511, 1), (6514, 5)]) == [
-        Listener(6512, 2), Listener(6513, None), Listener(None, 4),
+    owned = [(6511, 1), (6514, 5), (6515, 6)]
+    assert foreign_listeners(listeners, RANGES, owned=owned) == [
+        Listener(6512, 2), Listener(6513, None), Listener(None, 4), Listener(6515, 7),
     ]
 
 
@@ -314,8 +347,58 @@ def test_lsof_listen_ports():
         parse_lsof_listen_ports("nsomething-else\n")
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="lsof -p probe is the macOS path")
+_darwin = pytest.mark.skipif(sys.platform != "darwin", reason="the macOS probes: ps and lsof")
+_not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root reads through chmod 000")
+
+
+def _ps_text(*rows):
+    return "".join(f"{pid} {uid} {stat} {comm}\n" for pid, uid, stat, comm in rows)
+
+
+def test_macos_listeners_reads_ports_through_the_injected_readers():
+    me, uid = os.getpid(), os.getuid()
+    text = _ps_text((me, uid, "S", "python"), (700, uid, "S", "x64sc"), (701, uid + 1, "S", "x64sc"))
+    got = guard_mod.macos_listeners(
+        read_ps=lambda: text, ports_of=lambda pid: [6511],
+        sees_own_listener=lambda ports_of: True,
+    )
+    assert got == [Listener(6511, 700), Listener(None, 701)]
+
+
+def test_macos_listeners_refuse_a_port_reader_that_cannot_see_our_own_listener():
+    # A blind port reader makes every foreign x64sc of this user look idle.
+    # The probe must notice, by failing to see a listener of its own.
+    me, uid = os.getpid(), os.getuid()
+    text = _ps_text((me, uid, "S", "python"), (700, uid, "S", "x64sc"))
+    with pytest.raises(RuntimeError, match="own listener"):
+        guard_mod.macos_listeners(read_ps=lambda: text, ports_of=lambda pid: [])
+
+
+@pytest.mark.parametrize("text", ["", "1 0 Ss launchd\n"])
+def test_macos_listeners_refuse_a_process_table_without_this_process(text):
+    with pytest.raises(RuntimeError, match="process table"):
+        guard_mod.macos_listeners(
+            read_ps=lambda: text, ports_of=lambda pid: [],
+            sees_own_listener=lambda ports_of: True,
+        )
+
+
+def test_sees_own_listener_asks_about_this_process_and_an_ephemeral_port():
+    asked: list[int] = []
+
+    def blind(pid):
+        asked.append(pid)
+        return []
+
+    assert guard_mod.sees_own_listener(blind) is False
+    assert asked == [os.getpid()]
+    # Ports it did not open prove nothing.
+    assert guard_mod.sees_own_listener(lambda pid: [6511, 6560]) is False
+
+
+@_darwin
 def test_lsof_probe_reads_this_process_s_own_listener():
+    assert guard_mod.sees_own_listener(guard_mod._lsof_listen_ports) is True
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         server.bind(("127.0.0.1", 0))   # an ephemeral port, outside every range
@@ -327,15 +410,81 @@ def test_lsof_probe_reads_this_process_s_own_listener():
     assert port not in guard_mod._lsof_listen_ports(os.getpid())
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="ps column layout is the macOS path")
-def test_ps_probe_lists_this_process_and_pid_1():
-    out = guard_mod.subprocess.run(
-        ["ps", "-axo", "pid=,uid=,stat=,ucomm="], capture_output=True, text=True, check=True
-    )
-    rows = {pid: (uid, stat) for pid, uid, stat, _comm in parse_ps_processes(out.stdout)}
-    assert rows[os.getpid()][0] == os.getuid()
-    assert rows[1][0] == 0          # another user's process is listed too
+@_darwin
+def test_real_macos_probes_run_and_see_this_process():
+    probes = guard_mod.macos_probes()
+    assert isinstance(list(probes.listeners()), list)   # both positive controls passed
+    assert "lo0" in probes.interfaces()
     assert guard_mod._macos_pid_alive(os.getpid())
+    assert not guard_mod._macos_pid_alive(2 ** 22 + 12345)
+
+
+def test_macos_probes_report_a_live_pid_file(tmp_path):
+    (tmp_path / "dnsmasq.pid").write_text("4242\n")
+    (tmp_path / "old.pid").write_text("17\n")
+    probes = guard_mod.macos_probes(pid_dir=str(tmp_path), pid_alive=lambda pid: pid == 4242)
+    holders = list(probes.rig_holders())
+    assert len(holders) == 1 and "4242" in holders[0]
+
+
+def test_macos_probes_with_no_pid_directory_report_no_rig(tmp_path):
+    probes = guard_mod.macos_probes(pid_dir=str(tmp_path / "absent"), pid_alive=lambda pid: True)
+    assert list(probes.rig_holders()) == []
+
+
+@_not_root
+def test_an_unreadable_pid_file_counts_as_a_rig(tmp_path):
+    locked = tmp_path / "dnsmasq.pid"
+    locked.write_text("4242\n")
+    locked.chmod(0)
+    try:
+        probes = guard_mod.macos_probes(pid_dir=str(tmp_path), pid_alive=lambda pid: False)
+        holders = list(probes.rig_holders())
+    finally:
+        locked.chmod(0o600)
+    assert len(holders) == 1 and "could not be read" in holders[0]
+
+
+@_not_root
+def test_an_unlistable_pid_directory_is_a_probe_failure_not_no_rig(tmp_path):
+    pid_dir = tmp_path / "c64-harness"
+    pid_dir.mkdir()
+    (pid_dir / "dnsmasq.pid").write_text("4242\n")
+    pid_dir.chmod(0)
+    try:
+        probes = guard_mod.macos_probes(pid_dir=str(pid_dir), pid_alive=lambda pid: True)
+        with pytest.raises(OSError):
+            list(probes.rig_holders())
+        bench = BenchProbes(
+            interfaces=lambda: [], listeners=lambda: [], rig_holders=probes.rig_holders
+        )
+        reasons = bench_blockers(
+            bench, interfaces=IFACES, port_ranges=RANGES, check_interfaces=True
+        )
+    finally:
+        pid_dir.chmod(0o700)
+    assert len(reasons) == 1 and "could not establish" in reasons[0]
+
+
+def test_linux_probes_report_a_dnsmasq_on_the_test_interfaces():
+    probes = guard_mod.linux_probes(
+        read_processes=lambda: [(10, "dnsmasq", "dnsmasq --interface=br-c64 ")]
+    )
+    holders = list(probes.rig_holders())
+    assert len(holders) == 1 and "10" in holders[0]
+
+
+def test_linux_listeners_merge_tcp6_and_look_up_each_pid():
+    head = "  sl  local_address rem_address   st\n"
+    v4 = head + "   0: 0100007F:196F 00000000:0000 0A\n"
+    v6 = head + "   0: 00000000000000000000000000000001:19B4 0:0000 0A\n"
+    got = guard_mod.linux_listeners(
+        read_tcp=lambda: v4, read_tcp6=lambda: v6, pid_of={6511: 321}.get
+    )
+    assert got == [Listener(6511, 321), Listener(6580, None)]
+    assert guard_mod.linux_listeners(
+        read_tcp=lambda: v4, read_tcp6=lambda: None, pid_of=lambda port: None
+    ) == [Listener(6511, None)]
 
 
 def test_proc_net_tcp_listening_ports():
@@ -401,9 +550,33 @@ def test_port_ranges_come_from_the_cleanup_script(script):
     assert port_ranges_from_script(text) == RANGES
 
 
+_INSTALLED_FORM = """\
+#!/bin/bash
+# Kills x64sc listeners on the harness ports, then removes the interfaces.
+targets=""
+for port in $(/usr/bin/seq 6511 6531) $(/usr/bin/seq 6560 6580); do
+\tpid="$("$LSOF" -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | /usr/bin/head -n 1 || true)"
+done
+"""
+
+
+def test_port_ranges_come_from_a_script_that_only_has_the_seq_form():
+    assert port_ranges_from_script(_INSTALLED_FORM) == RANGES
+
+
+def test_port_ranges_come_from_a_script_that_only_has_the_assignment():
+    text = 'HARNESS_PORT_RANGES="6511:6531,6560:6580"\npython3 helper.py --range "$HARNESS_PORT_RANGES"\n'
+    assert port_ranges_from_script(text) == RANGES
+
+
+def test_port_ranges_are_the_union_of_both_forms():
+    text = 'HARNESS_PORT_RANGES="6511:6531"\nfor p in $(seq 6511 6531) $(seq 7000 7010); do :; done\n'
+    assert port_ranges_from_script(text) == [(6511, 6531), (7000, 7010)]
+
+
 @pytest.mark.parametrize(
     "text",
-    ["echo hello\n", 'HARNESS_PORT_RANGES=""\n', 'HARNESS_PORT_RANGES="6511"\n',
+    ["echo hello\n", 'HARNESS_PORT_RANGES=""\n', "for p in $(seq 6531 6511); do :; done\n", 'HARNESS_PORT_RANGES="6511"\n',
      'HARNESS_PORT_RANGES="6531:6511"\n', 'HARNESS_PORT_RANGES="a:b"\n'],
 )
 def test_unreadable_port_ranges_are_refused(text):
@@ -450,6 +623,9 @@ class World:
         self.next_pid = 1000
         self.on_vice_start = lambda vice: None
         self.setup_fails_halfway = False
+        self.root_pids: set[int] = set()
+        self.sudo_ethernet = False      # stock VICE: ethernet launches via sudo
+        self.sudo_children: dict[int, int] = {}   # wrapper pid -> x64sc pid
 
     # -- what the scripts would do ------------------------------------------
     def run_script(self, path, *, timeout=30.0):
@@ -474,9 +650,16 @@ class World:
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def probes(self) -> BenchProbes:
+        def listeners():
+            # A root-owned process shows its PID but not its ports.
+            return [
+                Listener(None if pid in self.root_pids else port, pid)
+                for port, pid in self.listeners.items()
+            ]
+
         return BenchProbes(
             interfaces=lambda: list(self.interfaces),
-            listeners=lambda: [Listener(p, pid) for p, pid in self.listeners.items()],
+            listeners=listeners,
             rig_holders=lambda: list(self.holders),
         )
 
@@ -502,22 +685,28 @@ def _fake_vice_class(world: World):
             world.kill(self.pid)
 
     class FakeVice:
-        is_sudo_child = False
-
         def __init__(self, config):
             self.config = config
             self.pid = None
             self._proc = None
             self._tmp_vicerc = None
             self.stopped = False
+            self.is_sudo_child = world.sudo_ethernet and getattr(config, "ethernet", False)
+            self._listener_pid = None
 
         def start(self):
             world.on_vice_start(self)
             world.next_pid += 1
             self.pid = world.next_pid
-            self._proc = FakeProc(self.pid)
-            world.alive.add(self.pid)
-            world.listeners[self.config.port] = self.pid
+            self._listener_pid = self.pid
+            if self.is_sudo_child:
+                # ``pid`` is the sudo wrapper; the root x64sc is its child.
+                self._listener_pid = self.pid + 10000
+                world.sudo_children[self.pid] = self._listener_pid
+                world.root_pids.add(self._listener_pid)
+            self._proc = FakeProc(self._listener_pid)
+            world.alive.add(self._listener_pid)
+            world.listeners[self.config.port] = self._listener_pid
             rc = world.tmp_path / f"vice_{self.pid}.rc"
             rc.write_text("")
             self._tmp_vicerc = str(rc)
@@ -525,8 +714,8 @@ def _fake_vice_class(world: World):
 
         def stop(self):
             self.stopped = True
-            if self.pid is not None:
-                world.kill(self.pid)
+            if self._listener_pid is not None:
+                world.kill(self._listener_pid)
             if self._tmp_vicerc:
                 Path(self._tmp_vicerc).unlink(missing_ok=True)
 
@@ -556,10 +745,8 @@ class _ClosedPortSocket:
         pass
 
 
-@pytest.fixture(params=sorted(_LIVE))
-def live(request, tmp_path, monkeypatch):
-    """A live module's test body bound to a fake bench: ``(world, run)``."""
-    spec = _LIVE[request.param]
+def _bind_live(name, tmp_path, monkeypatch):
+    spec = _LIVE[name]
     path = TESTS_DIR / spec.filename
     mod_spec = importlib.util.spec_from_file_location(f"_guard_probe_{path.stem}", path)
     module = importlib.util.module_from_spec(mod_spec)
@@ -580,13 +767,27 @@ def live(request, tmp_path, monkeypatch):
     module._is_x64sc = lambda pid: True
     module._interface_exists = lambda name: name in world.interfaces
     module._best_effort_kill = world.kill
+    module._resolve_x64sc_child = lambda parent_pid, **kwargs: world.sudo_children.get(parent_pid)
     module._read_ip_forward = lambda: "0"
     module._snapshot_net_state = lambda: {
         "interfaces": frozenset(world.interfaces),
         "iptables_filter": "", "iptables_nat": "", "ip_forward": "0",
     }
+    world.module = module
     body = getattr(module, spec.cls)().test_scoped_cleanup_preserves_out_of_range_vice
     return world, body
+
+
+@pytest.fixture(params=sorted(_LIVE))
+def live(request, tmp_path, monkeypatch):
+    """A live module's test body bound to a fake bench: ``(world, body)``."""
+    return _bind_live(request.param, tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def live_macos(tmp_path, monkeypatch):
+    """The macOS body only: the one that elevates and resolves installed copies."""
+    return _bind_live("macos", tmp_path, monkeypatch)
 
 
 def test_live_body_on_a_free_bench_runs_setup_then_cleanup_and_nothing_else(live):
@@ -596,6 +797,50 @@ def test_live_body_on_a_free_bench_runs_setup_then_cleanup_and_nothing_else(live
     body()
     assert world.scripts == [world.spec.setup, world.spec.cleanup]
     assert len(world.vices) == 3 and 4 in world.alive
+
+
+def test_live_body_owns_the_root_x64sc_behind_a_sudo_wrapper(live_macos):
+    # Stock VICE: the ethernet launches go through sudo, ViceProcess.pid is
+    # the wrapper, and the listener is its root child whose ports cannot be
+    # read.  The test must register the child, not the wrapper.
+    world, body = live_macos
+    world.sudo_ethernet = True
+    body()
+    assert world.scripts == [world.spec.setup, world.spec.cleanup]
+    assert len(world.sudo_children) == 2
+
+
+def test_live_body_reads_the_ranges_of_an_installed_form_cleanup_script(live_macos, tmp_path):
+    # The copy sudo authorises may be a hardened one that spells its ports
+    # as ``seq LO HI`` and has no HARNESS_PORT_RANGES line.
+    world, body = live_macos
+    installed = tmp_path / "libexec"
+    installed.mkdir()
+    for name in (world.spec.setup, world.spec.teardown):
+        (installed / name).write_text("#!/bin/bash\n")
+    (installed / world.spec.cleanup).write_text(_INSTALLED_FORM)
+    world.module._helper = lambda name: installed / name
+    try:
+        body()
+    except pytest.skip.Exception as skipped:   # a skip here is the defect
+        pytest.fail(f"the body skipped on a free bench: {skipped}")
+    assert world.scripts == [world.spec.setup, world.spec.cleanup]
+    # ... and those ranges are what the guard watches.
+    world.scripts.clear()
+    world.listeners[6570] = 555
+    world.alive.add(555)
+    with pytest.raises(pytest.skip.Exception, match="port 6570"):
+        body()
+    assert world.scripts == []
+
+
+def test_live_body_skips_when_the_cleanup_script_names_no_ports(live_macos, tmp_path):
+    world, body = live_macos
+    (tmp_path / world.spec.cleanup).write_text("#!/bin/bash\necho nothing\n")
+    world.module._helper = lambda name: tmp_path / name
+    with pytest.raises(pytest.skip.Exception, match="port ranges"):
+        body()
+    assert world.scripts == []
 
 
 @pytest.mark.parametrize("which", [0, 1, 2])
@@ -649,7 +894,7 @@ def test_live_body_leaves_a_foreign_vice_that_appeared_after_setup(live):
     assert world.scripts == [world.spec.setup]
     assert 555 in world.alive and world.listeners == {6520: 555}
     assert set(world.spec.interfaces) <= world.interfaces
-    assert not any(v.pid in world.alive for v in world.vices)
+    assert not any(v._listener_pid in world.alive for v in world.vices)
 
 
 def test_live_body_leaves_a_rig_that_appeared_after_setup(live):
