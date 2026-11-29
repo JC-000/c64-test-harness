@@ -322,7 +322,16 @@ RECOVERY_PROBE_TIMEOUT = 5.0
 #: written around ``$EA31-$EA87`` would miss.  The probe classifies by
 #: whether PC is inside the parked loop instead, so it cannot miss any.
 #: See issue #188.
-_PRESERVED_REGS = ("PC", "SP", "FL")
+#:
+#: ``A``/``X``/``Y`` are in the set for the other place a halt can land:
+#: the middle of a loop that holds a live index or accumulator.  Put back
+#: at the right ``PC`` with the called routine's ``X``, an ``STA $02,X``
+#: loop stores wherever that ``X`` points -- ``X=$FF`` reaches ``$0001``,
+#: the 6510 port, and banks the ROMs out (issue #556: a downstream boot
+#: died that way in 4 of 6 runs).  All six go back in **one**
+#: ``set_registers`` command, so there is no instant at which the machine
+#: holds half of each file.
+_PRESERVED_REGS = ("PC", "SP", "FL", "A", "X", "Y")
 
 #: Trampoline tails.  The normal call parks two NOPs after the JSR; the
 #: breakpoint sits on the first, so the second is never executed.  The
@@ -345,20 +354,22 @@ def _jsr_once(
 ) -> dict[str, int]:
     """One trampoline round-trip; the machinery :func:`jsr` documents.
 
-    With *preserve_state* the pre-call ``PC``/``SP``/``FL`` are captured
-    before the hijack and put back once the routine has returned -- see
-    :data:`_PRESERVED_REGS` for why.  The returned register dict is the
-    routine's post-``RTS`` state, read *before* the restore, so callers
-    that read ``A``/``X``/``Y``/``PC`` out of it are unaffected.
+    With *preserve_state* the pre-call ``PC``/``SP``/``FL``/``A``/``X``/``Y``
+    are captured before the hijack and put back, in one register write,
+    once the routine has returned -- see :data:`_PRESERVED_REGS` for why.
+    The returned register dict is the routine's post-``RTS`` state, read
+    *before* the restore, so it is where a caller finds the routine's
+    ``A``/``X``/``Y``; the machine no longer holds them.
     """
     if not preserve_state:
         saved = None
     elif saved is None:
-        # One extra round trip per call (~1 ms on a local binary monitor).
-        # It buys the machine's right to carry on afterwards.  A transport
-        # that does not report registers cannot be preserved and is left
-        # exactly as it was before: ``read_registers`` is deliberately not
-        # part of the cross-backend ``C64Transport`` protocol.
+        # Two extra round trips per call -- this read and the restore
+        # write, ~1 ms each on a local binary monitor.  They buy the
+        # machine's right to carry on afterwards.  The ``getattr`` does
+        # not make a transport without ``read_registers`` usable:
+        # ``wait_for_pc`` below reads the registers unconditionally, so
+        # such a transport fails there, after the routine has run.
         reader = getattr(transport, "read_registers", None)
         saved = reader() if callable(reader) else None
 
@@ -476,40 +487,52 @@ def jsr(
     executes ``RTS``, execution resumes at the ``NOP`` and the checkpoint
     fires.
 
-    Returns the register state after the subroutine returns.  The CPU is
-    paused when this function returns.
+    Returns the register state after the subroutine returns -- the
+    routine's own ``A``/``X``/``Y``/``SP``/``FL``, with ``PC`` on the
+    checkpoint.  The CPU is paused when this function returns.
 
     **Not disturbing the machine it hijacked** (*preserve_state*, default
     ``True``).  Forcing ``PC`` at a CPU the binary monitor halted wherever
     it happened to be is destructive when that "wherever" is inside an
     interrupt: the handler never reaches its ``RTI``, so its stack frame
     is abandoned and the ``I`` flag it set is never cleared.  With
-    *preserve_state* the pre-call ``PC``, ``SP`` and ``FL`` are read
-    before the trampoline is written and put back once the routine has
-    returned, so a later :meth:`~.transport.C64Transport.resume` re-enters
-    the interrupted instruction stream at the right address, with its
-    stack frame and interrupt-disable state intact.  See
+    *preserve_state* the pre-call ``PC``, ``SP``, ``FL``, ``A``, ``X``
+    and ``Y`` are read before the trampoline is written and put back, in
+    a single register write, once the routine has returned.  A later
+    :meth:`~.transport.C64Transport.resume` then re-enters the
+    interrupted instruction stream at the right address, with its stack
+    frame, its interrupt-disable state and its own registers: as far as
+    the CPU's register file goes, it is as if :func:`jsr` had not been
+    called.  That is the whole of the claim.  Not undone: the trampoline
+    bytes at *scratch_addr*; whatever the routine wrote; the two stack
+    bytes the trampoline's ``JSR`` pushed below ``SP``; the ``00``/``01``
+    CPU-port entries VICE also lists in its register file, which are
+    deliberately not written back; the time that passed (CIA timers,
+    TOD, the jiffy clock, the raster); and any interrupt serviced while
+    the routine ran.  See
     :data:`_PRESERVED_REGS` for the measured cost of not doing this.
 
-    Three limits on that.  ``A``/``X``/``Y`` are **not** put back: they
-    hold whatever the called routine left, which is what makes a return
-    value in ``A`` readable off the machine.  **Nothing** is put back when
-    the call times out -- the restore is deliberately outside the
-    ``finally``, because silently unwinding a hung routine would make a
-    hard failure look benign; use *recover_on_timeout* for that path.  And
-    restoring ``FL``/``SP`` **reverts the called routine's own effect on
-    them**: a routine whose point is its ``SEI``/``CLI``, or one that
-    rebuilds the stack with ``LDX #$FF / TXS``, needs
-    ``preserve_state=False`` or its work is undone on return.
+    Three limits on that.  The restore **reverts the called routine's own
+    effect on the register file**: read a result in ``A``/``X``/``Y`` out
+    of the returned dict, never off the machine afterwards, and a routine
+    whose point is its ``SEI``/``CLI``, one that rebuilds the stack with
+    ``LDX #$FF / TXS``, or one that must hand its registers to the code
+    that runs next, needs ``preserve_state=False`` or its work is undone
+    on return.  **Nothing** is put back when the call times out -- the
+    restore is deliberately outside the ``finally``, because silently
+    unwinding a hung routine would make a hard failure look benign; use
+    *recover_on_timeout* for that path.  And a transport that reports a
+    register file without one of the six gets the rest back.
 
-    Two consequences worth knowing.  The **returned dict is still the
+    Two consequences worth knowing.  The **returned dict is the
     routine's** post-``RTS`` register state -- it is read before the
-    restore, so ``regs["A"]`` and friends are unchanged.  And the machine
-    is no longer left parked on the trampoline's stale ``NOP``s, which is
-    the hazard ``sid_player.play_sid_vice`` works around by hand.  Pass
-    ``preserve_state=False`` for the old behaviour: one fewer round trip
-    per call, and the CPU left at *scratch_addr* + 3 with the routine's
-    own ``SP``/``FL``.
+    restore, so ``regs["A"]`` and friends are the routine's results.  And
+    the machine is no longer left parked on the trampoline's stale
+    ``NOP``s, which is the hazard ``sid_player.play_sid_vice`` works
+    around by hand.  Pass ``preserve_state=False`` for the pre-0.13
+    behaviour: two fewer round trips per call (no capture read, no
+    restore write), and the CPU left at
+    *scratch_addr* + 3 with the routine's own registers.
 
     If the transport carries an :class:`~.execution_policy.ExecutionPolicy`
     and *addr* falls in a span the caller declared dead, this raises
