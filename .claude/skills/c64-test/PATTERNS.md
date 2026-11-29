@@ -1612,10 +1612,25 @@ After `jsr()` returns the CPU is paused and the breakpoint is deleted, but **whe
 Either way the returned dict holds the *routine's* registers. Read the return value, not the machine. To return to the running program:
 ```python
 transport.resume()  # Resumes the pre-call program (or the trampoline, if preserve_state=False)
+```
+
+**Typing `RUN` after direct `jsr()` calls: return to BASIC first.** With the default, `resume()` continues whatever was running when the monitor halted the machine. If that was your program's own loop and not the BASIC prompt, a typed `RUN` goes to that program, which ignores it, and nothing reports an error. Before 0.13.0 the CPU was left on the trampoline instead; the downstream report in #552 says its tests relied on the machine drifting back to BASIC from there.
+
+Re-enter BASIC through its warm start, the target of the vector at `$A002`, then type:
+```python
+STUB = 0xCF00   # any 4 free bytes that neither your program nor the harness uses
+transport.write_memory(STUB, bytes([0x58, 0x6C, 0x02, 0xA0]))   # CLI ; JMP ($A002)
+goto(transport, STUB)                    # one-way jump; sets PC and resumes
+wait_for_stable(transport, timeout=5.0)  # let READY. land; resumes on exit
 send_text(transport, "RUN")
 send_key(transport, "\r")
 wait_for_text(transport, "Q=QUIT", timeout=60.0, verbose=False)
 ```
+- **Do not jump into the KERNAL idle loop (`$E5CD`) instead.** That address is inside a call frame, so it works only if the stack already holds that frame. The monitor halts the CPU at an arbitrary point, sometimes inside the interrupt handler, and the next RETURN then pops the wrong frame. The warm start rebuilds the stack pointer, so it does not depend on where the halt landed. This is the defect fixed in this repository's own `_restore_basic` fixture (`tests/test_vice_core.py`, issue #170; details in `docs/vice_upstream_bugs.md`).
+- **No public helper does this.** `goto()` is the public part; the stub is four bytes. In-tree users of the same idiom are `_restore_basic` (the stub above at `$CF00`, then it clears the keyboard buffer count at `$C6` and waits for the screen to settle) and `sid_player.play_sid_vice` (`JMP ($A002)` at `$0339`).
+- **What it leaves alone.** By that fixture's reading of the ROM, the warm start does no `NEW` and no `CLR`, so a loaded BASIC program survives. It is not a reset: whatever your program changed (vectors, I/O, zero page) stays changed. The jump goes through a BASIC ROM vector, so the ROM must be mapped in when it runs.
+- **VICE only.** `goto()` needs CPU register access, which the U64 does not have.
+- **Evidence.** The warm-start re-entry is covered here by `TestRestoreBasicFromInterrupt` for the fixture. The downstream failure this recipe answers (#552: UI suites that typed `RUN` after direct `jsr()` calls stopped passing, with no error) is a field report from one project and was not reproduced in this repository, and this exact sequence after `jsr()` has no test here.
 
 ### 4. Large Memory Operations
 `read_bytes()` and `write_bytes()` work for any size — binary transport has no limits (4096+ verified):

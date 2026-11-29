@@ -1,0 +1,508 @@
+# Changelog
+
+What a project that pins a tag of `c64-test-harness` needs to read before it
+moves to a newer one.
+
+Each release lists **Behaviour changes** first: changed defaults, changed
+return values or exceptions, new refusals, removed names, changed script exit
+codes and changed test gates. Each entry says what changed, where (commit or
+PR), who is affected and what to do. **Additions** follow, briefly. **Not
+assessed** names changes in the range whose effect on callers was not
+established when this file was written; treat those as unknown, not as safe.
+
+How the entries were derived: `git log <previous tag>..<tag>`, the merged
+pull requests in that range, the diff of `src/c64_test_harness/__init__.py`
+exports, and a comparison of every public signature and default under
+`src/c64_test_harness/` between the two tags. PR numbers refer to
+<https://github.com/JC-000/c64-test-harness>.
+
+The log starts at 0.13.0, the first tagged release. Earlier versions were
+never tagged and have no entries.
+
+## Unreleased
+
+Changes on `master` since `v0.15.0`.
+
+### Behaviour changes
+
+- **`scripts/ram_run_u64.py` and the `flash_esp` CLI honour a lock shell**
+  (PR #587, 9548e9c).
+  - *What changed:* a process whose ancestor holds the device's `DeviceLock`
+    and exports `C64U_LOCK_PID` / `C64U_LOCK_HOST` (a "lock shell") is now
+    accepted by the storage helpers, the Remote Menu driver and
+    `read_wifi_ident`, not only by the bench scripts. `ram_run_u64.py` used
+    to refuse whenever `C64U_LOCK_PID` was set; it now runs under a verified
+    shell and joins a lock its own process already holds. A claim that
+    cannot be verified (another holder, no holder, not an ancestor, another
+    host) is refused before anything is sent. The `flash_esp` CLI used to
+    ignore such a claim and upload; it now exits 2 first.
+  - *Not changed:* `Ultimate64Client`'s `/Temp` hygiene, `flash_firmware`
+    and `save_config_item_to_flash` still need the lock held in this
+    process.
+  - *Who is affected:* wrappers that run these tools as children of a
+    process holding the lock, and anything that sets `C64U_LOCK_PID` without
+    holding it.
+  - *What to do:* export both variables only from the process that holds
+    the lock. See `docs/device_locking.md` § "Lock shells".
+- **New `bench.toml` keys are refused by older checkouts** (PR #586,
+  8b1b5d9; PR #588, 0a21ce6).
+  - *What changed:* the bench-script bindings file gained the
+    `jtag_blaster_*` keys and the `volatile_baseline_*` keys. The loader
+    refuses a device table with a key it does not know, so a harness tree
+    from before these PRs refuses the whole file once it carries them.
+  - *Who is affected:* a machine where an older checkout (v0.15.0 included)
+    and a newer one read the same `bench.toml`.
+  - *What to do:* add the keys only when every tree reading the file knows
+    them, or point the older tree at its own file with
+    `C64_BENCH_BINDINGS_FILE`. See `docs/firmware_flashing.md`.
+- **Test gate: the hard-coded-host scan reads the local alias map** (PR
+  #581, 26b454c).
+  - *What changed:* `tests/test_u64_runner_script_gates.py` no longer keeps
+    its list of denied device addresses in the file. It reads them from the
+    local device alias map. With no map the check skips with a reason;
+    `C64_REQUIRE_DEVICE_MAP=1` makes that a failure. A refused or empty map
+    fails.
+  - *Who is affected:* anyone running the suite on a machine without an
+    alias map and counting skips.
+  - *What to do:* nothing, or set `C64_REQUIRE_DEVICE_MAP=1` where the
+    check must run. See `docs/development.md` § "Live test gates".
+
+### Additions
+
+- `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
+  U64-line application over JTAG through a USB-Blaster-compatible adapter
+  (PR #586).
+- `scripts/volatile_load.py`: one volatile firmware load for both Ultimate
+  products, with `volatile_load`, `volatile_restore` and `volatile_session`
+  (PR #588).
+- Examples, docs and test fixtures use documentation addresses or
+  `<device>` / `<host>` placeholders (PR #581).
+
+## 0.15.0 (tag `v0.15.0`, 2026-11-21)
+
+Compared with `v0.14.0`.
+
+### Behaviour changes
+
+- **`flash_firmware()` and `operator_instruction()` require
+  `reformat_flash_disk`** (PR #569, 0a1fb69).
+  - *What changed:* both gained a keyword-only `reformat_flash_disk`
+    argument with no default. A non-bool is refused before any device
+    contact. The answer is recorded in `FlashRecord.reformat_flash_disk`.
+  - *Who is affected:* every caller of these two 0.14.0 functions; a call
+    without the argument now fails.
+  - *What to do:* pass `reformat_flash_disk=False` unless the run needs the
+    flash disk reformatted. See `docs/firmware_flashing.md`.
+- **`flash_firmware()` skips a ROM that is already on the device** (PR
+  #569, 0a1fb69).
+  - *What changed:* a ROM whose name, size and SHA-256 match the file in
+    `/Flash/roms` is not written and is listed in
+    `FlashRecord.roms_unchanged`. In 0.14.0 an identical stock-named ROM
+    raised `FileExistsError`. The ROM step now also reboots when the
+    category reset ran, not only when a ROM was written.
+  - *Who is affected:* callers that pass `roms=` and caught that error or
+    relied on a write happening.
+  - *What to do:* read `roms_unchanged` if you need to know what was
+    skipped.
+- **Remote Menu popup detection** (PR #568, 8906ab2).
+  - *What changed:* the popup parser accepts the firmware's real popup
+    shape (message lines, a blank row, buttons). A three-item menu ending
+    in "Cancel" is no longer read as a popup, and a two-line popup is no
+    longer read as a menu. `run_update` raises `UpdateImageRejectedError`
+    on two-line popups too.
+  - *Who is affected:* code driving `Ultimate64RemoteMenu` that depended on
+    which screens count as popups.
+  - *What to do:* re-run any recorded-screen tests of your own.
+- **`scripts/build-vice-eth.sh --check` exit codes** (PR #567, e403217).
+  - *What changed:* `--check` fetches Homebrew's pinned `vice` formula over
+    HTTPS and verifies its checksum instead of needing homebrew/core
+    tapped. New exit 3: built and patched, but the formula could not be
+    fetched or verified (0.14.0 reported that as 1, "stale"). A checksum
+    mismatch exits 2. `verify-dev-env.sh` reports 3 as unknown.
+  - *Who is affected:* scripts that branch on the `--check` exit code, and
+    machines without network access.
+  - *What to do:* treat 3 as "not compared", not as "rebuild".
+
+### Additions
+
+- `PrgFile.verify_load()` and `LoadCheck`: check that a KERNAL LOAD
+  delivered the whole file (PR #574). The docs gain the rule "don't read
+  C64 memory during IEC I/O on an Ultimate" (#573).
+- `Ultimate64RemoteMenu.run_task()`, `task_items()`, `task_categories()`
+  (PR #568); `read_wifi_ident()` with `WifiIdentReading` and its errors (PR
+  #569); `Ultimate64RemoteMenu.flash_esp()` and the CLI
+  `python -m c64_test_harness.tools.flash_esp` (PR #575).
+- `storage_rename_file()` (PR #571).
+- Bench scripts `scripts/ram_run_u64.py`, `scripts/jtag_load.py` and
+  `scripts/power_outlet.py` (PR #571, PR #577), with their per-device
+  bindings read from a local `bench.toml` whose loader refuses unknown keys
+  (PR #578). All are new in this release.
+- The text of `flash_firmware`'s recovery-check warning
+  (`RECOVERY_CHECK_NOTE`) was reworded (PR #579).
+
+## 0.14.0 (tag `v0.14.0`, 2026-11-09)
+
+Compared with `v0.13.1`. No public name was removed or renamed.
+
+### Behaviour changes
+
+- **`Ultimate64Client.save_config_to_flash()` and
+  `load_config_from_flash()` parse the reply** (PR #560, 3216de9).
+  - *What changed:* `save_config_to_flash()` used to ignore the firmware's
+    reply and return `None`. It now returns the firmware's `written` list
+    and raises `Ultimate64ProtocolError` on a non-empty `errors` array, a
+    non-object reply, or a `written` that is not a list.
+    `load_config_from_flash(category)` returns the `loaded` list with the
+    same checks; the form without a category still returns `None`.
+  - *Who is affected:* a caller that relied on a reply carrying `errors`
+    passing silently. A caller that ignored the return value is not.
+  - *What to do:* handle `Ultimate64ProtocolError`.
+- **Storage paths refuse wildcards and trailing dots or spaces** (PR #551,
+  e0fd441).
+  - *What changed:* every `storage_*` call refuses a path containing `*`
+    or `?`. Writes also refuse a path component that ends in `.` or a
+    space.
+  - *Who is affected:* callers of the 0.13.0 `storage_*` functions that
+    passed such names.
+  - *What to do:* use literal names.
+- **macOS: an ethernet VICE launch prefers the patched build** (PR #547,
+  e32bc69).
+  - *What changed:* `resolve_vice_executable` picks the keg-only
+    `vice-eth` build when it is installed, unless `$VICE_ETHERNET_BIN`,
+    `ethernet_executable` or a non-default `executable` is set.
+    `plan_vice_launch` runs that build as the user, without sudo, when a
+    `/dev/bpf*` node opens read-write. The refusal message names the
+    patched build or the BPF remedy.
+  - *Who is affected:* macOS users of `ViceConfig(ethernet=True)` who have
+    the patched build installed; the binary and the privilege of the
+    launch can both differ from 0.13.1.
+  - *What to do:* nothing, or set one of the overrides to keep a specific
+    binary. See `docs/development.md` § "VICE ethernet without root".
+- **Live test gates for elevation** (PR #542, 831a010; PR #547; PR #548,
+  2dbf8eb).
+  - *What changed:* `bpf_nodes` passes for a node that is group-readable
+    and -writable for one of the user's groups, not only world-rw.
+    `vice_root` passes without a sudoers rule when the patched VICE can
+    open a BPF node; `require_sudo=True` asks for the rule alone.
+    `bridge_scripts` looks for root-owned copies of the bridge helpers in
+    `/usr/local/libexec/c64-harness` (macOS) before the checkout, honours
+    `$C64_BRIDGE_HELPER_DIR`, and understands digest-pinned and
+    argument-free sudoers rules.
+  - *Who is affected:* anyone whose skip counts for the ethernet and
+    bridge suites are a baseline.
+  - *What to do:* expect tests that skipped to run.
+- **`scripts/setup-dev-env.sh` exit code and interpreter** (PR #542,
+  831a010; PR #553, c5e65bb).
+  - *What changed:* any failed stage now makes the installer exit 1; it
+    used to exit 0 when the verify step passed on an existing venv. On
+    macOS the venv is built from Homebrew's `python3` (`$BREW_PYTHON3`
+    overrides), a Python older than 3.10 is refused with no fallback to
+    `PATH`, and `--system-site-packages` is no longer used. On Linux it
+    takes the newest `python3.1x` at 3.10 or above. `verify-dev-env.sh`
+    accepts ChmodBPF's group-rw BPF nodes.
+  - *Who is affected:* automation that runs the installer and reads its
+    exit code.
+  - *What to do:* treat exit 1 as a failed install.
+- **Message text** (PR #549, ac2dc95; PR #539, c89f9cf).
+  - *What changed:* the `/Temp` hygiene refusal, the probe hint and the
+    storage error now name `enable_ftp_service` and the release-and-retake
+    of the lock; the alias-collision message reports an unknown holder PID
+    differently.
+  - *Who is affected:* code that matches on these messages.
+  - *What to do:* match on the exception type.
+
+### Additions
+
+- `flash_firmware()` with `FirmwareImage`, `FlashRecord`, `RomImage` and
+  `inspect_update_image()` (PR #563).
+- `Ultimate64RemoteMenu`, a telnet Remote Menu driver (PR #562).
+- `save_config_item_to_flash()`, a guarded single-key config save (PR
+  #560); `save_config_to_flash(category=)`.
+- `storage_put_rom()` / `storage_delete_rom()` for `/Flash/roms` (PR
+  #551).
+- `Ultimate64Client.set_config_item(..., verify=False)` with
+  `Ultimate64ConfigVerifyError`, and `enable_ftp_service()` (PR #549).
+- `scripts/build-vice-eth.sh` and `vice/rawnet-bpf-permissions.patch` (PR
+  #547).
+
+## 0.13.1 (tag `v0.13.1`, 2026-10-14)
+
+Compared with `v0.13.0`.
+
+### Behaviour changes
+
+- **`probe_u64` no longer calls a host unreachable for lack of a `ping`
+  binary** (PR #535, 624436c).
+  - *What changed:* `ping` is looked up on `PATH` and then in `/sbin`,
+    `/bin`, `/usr/sbin` and `/usr/bin`. When none exists the ping stage is
+    skipped, `ping_ok` is `None`, and the TCP connect decides. In 0.13.0 a
+    `PATH` without `ping` (as under `env -i`, cron or launchd on macOS)
+    made the probe report a reachable device as unreachable.
+  - *Who is affected:* callers that read `ping_ok` as a bool.
+  - *What to do:* allow `None`.
+- **macOS ping wait** (PR #535, 624436c).
+  - *What changed:* on macOS the single ping is bounded with `-t
+    <seconds>` instead of `-W`; Linux keeps `-W`.
+  - *Who is affected:* nobody is expected to be; the ping stage's duration
+    on macOS changes.
+  - *What to do:* nothing.
+
+### Additions
+
+- None. PR #534 changed prose and the wording of one WARNING.
+
+## 0.13.0 (tag `v0.13.0`, 2026-10-13)
+
+`v0.13.0` is the first tag, so there is no previous tag to compare with.
+These entries compare it with commit 4e4d142 (2026-04-19), where
+`pyproject.toml` first read 0.12.4; the version stayed 0.12.4 until it
+became 0.13.0. A checkout taken between those two points already has some
+of these changes: check a commit with
+`git merge-base --is-ancestor <commit> <your checkout>`.
+
+The range is 1043 commits. The entries below are the changes that were
+established; the "Not assessed" list is long, and a change absent from both
+lists was not shown to be safe.
+
+### Behaviour changes
+
+- **`jsr()` restores PC, SP and the status register by default**
+  (32b738e, PR #185).
+  - *What changed:* new keyword `preserve_state`, default `True`. After
+    the routine returns, `jsr()` writes back the PC, SP and status
+    register it read before the call, so a later `resume()` continues the
+    program that was running. Before, the CPU was left parked after the
+    trampoline. The returned dict is unchanged. `A`/`X`/`Y` are not
+    restored, nothing is restored on a timeout, and a transport without
+    `read_registers` is left as before.
+  - *Who is affected:* tests that call `jsr()` into a running program and
+    then expect the machine to be somewhere else, for example at the BASIC
+    prompt for a typed `RUN`. One downstream project reported its UI
+    suites failing with no error for this reason (issue #552; a field
+    report from one project, not reproduced in this repository). Also
+    routines whose purpose is their own `SEI`/`CLI` or stack change.
+  - *What to do:* return to BASIC explicitly before typing (the recipe is
+    in the c64-test skill, `PATTERNS.md` § "Program State After jsr()"), or
+    pass `preserve_state=False` for the old behaviour.
+- **`wait_for_text()` and `wait_for_stable()` leave the CPU running**
+  (ad3a0ff, PR #185; 99cfb0c, PR #197).
+  - *What changed:* on VICE both waiters resume the machine on every exit.
+    Before, a match returned with the CPU halted and a timeout with it
+    running.
+  - *Who is affected:* code that read memory right after a match and
+    relied on the machine being stopped.
+  - *What to do:* do not assume a halted machine after a screen wait.
+- **`read_registers` is no longer part of `C64Transport`** (ab49939, PR
+  #121).
+  - *What changed:* removed from the protocol, from `HardwareTransportBase`
+    and from `Ultimate64Transport`, where it only raised
+    `NotImplementedError`. It remains on `BinaryViceTransport`.
+  - *Who is affected:* cross-backend code that called it on a hardware
+    transport and caught `NotImplementedError`; it now gets
+    `AttributeError`.
+  - *What to do:* use it on VICE transports only.
+- **`SID_TYPE_VALUES` is removed, and the SID socket helpers changed
+  meaning** (853e2bd, PR #159).
+  - *What changed:* the constant is gone from the package root and from
+    `ultimate64_schema`. `set_sid_socket(..., sid_type=)` now takes the
+    enable state and raises `ValueError` for a chip type.
+    `get_physical_sid_sockets()` and `get_sid_socket_types()` read the
+    detected-type item.
+  - *Who is affected:* importers of `SID_TYPE_VALUES`, and callers that
+    passed a chip type.
+  - *What to do:* use `SID_SOCKET_ENABLE_VALUES` and
+    `get_detected_sid_types()`.
+- **`Ultimate64Client.poweroff()` refuses by default** (9b4b368).
+  - *What changed:* it raises `Ultimate64UnsafeOperationError` unless
+    called with the keyword `confirm_irrecoverable=True`.
+  - *Who is affected:* every caller of `poweroff()`.
+  - *What to do:* use `reboot()` or `reset()` to recover a device; pass
+    the keyword only when someone can power the device back on.
+- **`Ultimate64Client.run_prg()` falls back on HTTP 404** (e891588, PR
+  #86).
+  - *What changed:* new keyword `fallback_on_404`, default `True`: on a
+    404 from the runner endpoint the PRG is written to memory and started
+    with a typed `SYS`, with a WARNING, instead of raising.
+  - *Who is affected:* callers that relied on the 404 error.
+  - *What to do:* pass `fallback_on_404=False` for the old behaviour.
+- **`/Temp` hygiene is armed on firmware that does not collect its own
+  upload attachments** (f2b46ce, PR #259; PR #513).
+  - *What changed:* on such a device (the C64 Ultimate on firmware 1.1.0)
+    the client counts every body-carrying request and sweeps `/Temp` over
+    FTP. When a sweep fails, the next such request raises
+    `Ultimate64TempHygieneError` before anything is sent.
+    `U64_TEMP_GC_REQUIRED=0` turns that refusal into a WARNING;
+    `temp_hygiene=False` or `U64_AUTO_TEMP_GC=0` disarms the hygiene.
+    Devices that collect their own attachments are not affected.
+  - *Who is affected:* anyone uploading to a C64 Ultimate.
+  - *What to do:* enable the device's FTP File Service, and read
+    `docs/u64_recovery.md` before disarming anything.
+- **Uploads to such a device are refused without the `DeviceLock`** (PR
+  #513, 685d0d4).
+  - *What changed:* `run_prg`, `load_prg`, `run_crt`, `sid_play`,
+    `mod_play`, `write_mem` above the query threshold, `mount_disk`,
+    `drive_load_rom`, `set_config_items_batch` and `liveness_probe` raise
+    `Ultimate64TempHygieneError` unless this process holds the device's
+    `DeviceLock`. `U64_TEMP_GC_REQUIRED=0` does not lift this.
+  - *Who is affected:* any code that builds a raw `Ultimate64Client` for a
+    C64 Ultimate without taking the lock.
+  - *What to do:* go through `UnifiedManager`, or hold a `DeviceLock`
+    around the client. See `docs/device_locking.md`.
+- **An unlocked `Ultimate64Client` logs a WARNING** (18a40fe, PR #202).
+  - *What changed:* constructing a client while this process holds no
+    lock for the host logs one WARNING per process per host.
+  - *Who is affected:* runs that fail on unexpected log output.
+  - *What to do:* take the lock, or pass `warn_unlocked=False` or set
+    `U64_UNLOCKED_CLIENT_WARNING=0`.
+- **`Ultimate64Transport.write_memory()` chunks large writes** (3023478,
+  PR #294).
+  - *What changed:* unless the device is known to collect its own
+    attachments, a write is split into query-string PUTs of at most the
+    client's `write_mem_query_threshold` (128 bytes at most). The 6510
+    runs between chunks. `memory.write_bytes` chunks at the transport's
+    `rest_put_chunk_size` when it has one; other transports keep 84.
+  - *Who is affected:* code that needs a large write to land in one
+    request while the program runs.
+  - *What to do:* write while the target code is not executing.
+- **Addresses must not be `bool`** (33eb2a8, PR #350; c2abdbe, PR #354;
+  fcff720, PR #376; PR #388).
+  - *What changed:* memory, execution and code-builder entry points raise
+    `ValueError` for `True`/`False` where an address is expected. Before,
+    `True` was sent as address 1.
+  - *Who is affected:* callers that passed a flag in an address position
+    by mistake.
+  - *What to do:* fix the call.
+- **Memory addresses go on the wire as bare hex** (PR #284, 789499f).
+  - *What changed:* `readmem`/`writemem` requests carry `address=0400`,
+    not `address=0x0400`. `Ultimate64WireFormatError` is new.
+  - *Who is affected:* tests that assert on the request URL of a mocked
+    client.
+  - *What to do:* update the expected URL.
+- **`DeviceLock` timeouts read `U64_DEVICE_LOCK_TIMEOUT`** (943679c, PR
+  #101; 773860e, PR #308).
+  - *What changed:* `DeviceLock.acquire(timeout=)` and the managers'
+    `lock_timeout` default to `None`, which reads the variable at call
+    time and otherwise uses the old 30 s and 60 s. A malformed, zero,
+    negative or non-finite value raises `DeviceLockTimeoutConfigError`
+    before any lock is tried. The manager raises `DeviceLockTimeout` (a
+    `TimeoutError`) on a timeout instead of a bare `RuntimeError`.
+  - *Who is affected:* environments that export the variable, and code
+    that caught `RuntimeError` from the manager.
+  - *What to do:* catch `DeviceLockTimeout`.
+- **Lockfile names follow a normalised host, and an alias map can fold
+  addresses** (PR #472, e67383c; PR #521, 0f6bae3).
+  - *What changed:* the lock key is the normalised host (lower case, no
+    scheme, no path, no `:80`), so a spelling that was not already
+    canonical maps to a different lockfile than before. An optional local
+    alias map (`devices.toml`, `C64_DEVICE_ALIASES`) folds a device's
+    addresses to one key; a broken map, or a key other than `hosts`,
+    raises `DeviceAliasConfigError` before anything is locked.
+  - *Who is affected:* a machine where harness versions from before and
+    after this change share a device: they can hold different lockfiles
+    for it.
+  - *What to do:* drain a lane before upgrading it, and run one harness
+    version per shared device. See `docs/device_locking.md`.
+- **A U64-line device is reset to its factory-default configuration on
+  entry** (d1e3aae, PR #285).
+  - *What changed:* acquiring a device through the manager resets its
+    configuration by default for the Ultimate 64 line, and not for the C64
+    Ultimate or a device whose generation cannot be read.
+  - *Who is affected:* lanes that relied on configuration left by an
+    earlier run.
+  - *What to do:* set what you need after acquiring, or opt out with
+    `baseline_on_entry=False` or `U64_BASELINE_ON_ENTRY=0`.
+- **VICE no longer loads the user's `vicerc`** (c50b4d6 and 28d5338, PR
+  #173).
+  - *What changed:* every launch passes `-default`, pins the resources it
+    used to inherit, and pins `-jamaction 0` when the binary monitor is on.
+  - *Who is affected:* setups that relied on a personal VICE
+    configuration.
+  - *What to do:* pass the resources through `ViceConfig.extra_args`.
+- **An ethernet VICE launch that cannot get raw-network access is
+  refused** (c3fe7aa, PR #173).
+  - *What changed:* `ViceProcess.start()` raises
+    `ViceElevationRequiredError`, carrying the command and the sudoers
+    line, before spawning. `ViceEthernetBinaryError` is raised when the
+    binary lacks ethernet support.
+  - *Who is affected:* macOS users of `ViceConfig(ethernet=True)` without
+    a sudoers rule.
+  - *What to do:* follow the message, or see `docs/bridge_networking.md`.
+- **A `ViceProcess` is stopped when its launcher exits** (45a3709 and
+  d93f2c3, PR #515; PR #518).
+  - *What changed:* an at-exit hook stops every `ViceProcess` that was
+    started and not stopped, a failed launch stops its `x64sc`, and a
+    watchdog stops `x64sc` when the launcher dies from a signal.
+  - *Who is affected:* scripts that started VICE and left it running on
+    purpose.
+  - *What to do:* call `ViceProcess.detach()`.
+- **The binary monitor read path raises on a mismatched reply** (039a2fd,
+  PR #89).
+  - *What changed:* a reply of the wrong type, or a memory reply of the
+    wrong length, raises `TransportError` instead of being parsed.
+  - *Who is affected:* nobody is expected to be, short of a protocol
+    fault.
+  - *What to do:* nothing.
+- **UCI routines fail differently** (PR #332, d6a1e79; PR #394, 0dce608;
+  PR #480, cbb79f8; PR #344; PR #355).
+  - *What changed:* a timed-out routine now resets the 6510 and waits 3 s
+    before raising `TimeoutError`. A routine raises
+    `UCIInterfaceAbsentError` at once when the UCI identifier register
+    does not answer. A read on a socket the firmware does not own raises
+    `UCISocketNotOwnedError` where `uci_socket_read` returned `b""`. The
+    builders' address defaults are `None` and resolve per `turbo_safe`, so
+    the turbo variants stage their input at different addresses.
+  - *Who is affected:* UCI callers that handled timeouts or empty reads,
+    and code that assumed the old staging addresses.
+  - *What to do:* catch the new `UCIError` subclasses; read the addresses
+    from `docs/memory_safety.md`.
+- **`run_ping_and_wait()` sends an ARP request first** (bded2df, PR
+  #226).
+  - *What changed:* new keyword `arp`, default `True`.
+  - *Who is affected:* tests that count frames on the wire.
+  - *What to do:* pass `arp=False` for the single transmit.
+- **Device scripts need a named host and take the `DeviceLock`** (PR
+  #296, b2f3312; PR #329, 93b0797).
+  - *What changed:* scripts under `scripts/` that drive a device no longer
+    fall back to a built-in address: without an argument or `U64_HOST`
+    they exit 2. They hold the device's lock for the run and exit 3 on a
+    lock timeout.
+  - *Who is affected:* automation calling these scripts.
+  - *What to do:* name the host, and treat 2 and 3 as "did not run".
+- **Test gates** (PR #178; PR #179; PR #296; PR #335).
+  - *What changed:* live modules that write device configuration need
+    `U64_ALLOW_MUTATE=1` as well as `U64_HOST`. Live modules no longer
+    default to a device address. Tests needing elevation carry
+    `@pytest.mark.elevation`, print an `ELEVATION REQUIRED` section when
+    skipped, and fail under `C64_REQUIRE_ELEVATION=1`. The ethernet TX/RX
+    tests fail, rather than skip, when capture is available and no frame
+    arrives.
+  - *Who is affected:* anyone running this repository's live suites.
+  - *What to do:* see `docs/development.md` § "Live test gates".
+
+### Additions
+
+Too many to list in full; the package root gained 141 names. The larger
+ones: `MemoryPolicy` and `MemoryArbiter`; `Snapshot`; `run_subroutine`,
+`run_prg_via_sys`, `wait_for_memory`, `watch_progress`,
+`goto(cold=True)` and `jsr(recover_on_timeout=True)`; `liveness_probe`,
+`uci_wedge_probe` and `gc_temp_folder`; `device_lock_holder`; the
+`storage_*` functions; `apply_factory_baseline` and
+`restore_speed_defaults`; the SID addressing and bus-timing helpers; ARP
+and CS8900a builders; `headless_sid_config`; `capture_u64_audio`. The
+SocketDMA client classes are exported, and the write fast path is disabled
+pending a stability review.
+
+### Not assessed
+
+- Pull requests that bundle many fixes, read here by title only: #74, #75,
+  #111, #122, #124, #143, #171, #172, #229, and the parts of #86, #159,
+  #173 and #226 not listed above.
+- The bytes of the generated 6502 routines for UCI and the CS8900a (#213,
+  #300, #307, #326, #425, #471, #476, #490, #495): sizes and contents
+  changed; a caller that pins either was not assessed.
+- Audio, video and debug stream capture results (#201, #240, #443, #449,
+  #468, #473).
+- The wire form of `mount_disk` and `drive_load_rom` (#417, #421, #525).
+- The `Ultimate64Client.WRITE_MEM_QUERY_THRESHOLD` class attribute and
+  the per-instance threshold (#86, #259, #320).
+- Changes that reached the tree through pull requests #1 to #69.
