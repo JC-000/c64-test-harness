@@ -10,24 +10,33 @@ need no device and work on any backend.
 The recorder and the player are two separate FPGA options
 (`CAPAB_C2N_RECORDER`, `CAPAB_C2N_STREAMER`; generics `g_c2n_recorder` /
 `g_c2n_streamer` in the top levels), so capture and playback have different
-product lists. All of them mean the cartridge in a real C64.
+product lists. The cartridge rows mean the cartridge in a real C64.
 
 | Product | Playback (player) | Capture (recorder) | Source |
 |---|---|---|---|
 | Ultimate-II+, II+L | yes | yes | `u2p_riscv_lattice.vhd`, `u2p_riscv.vhd`, `u2p_nios2_solo.vhd` set both |
 | 1541 Ultimate-II, dual-drive image | yes | yes | `ultimate_mb_700a.vhd`, `ultimate_riscv_700a.vhd`: `g_c2n_recorder => g_dual_drive`; built with `g_dual_drive=true` (`target/fpga/mb700dd`, `mb700gm`, `rv700dd`) |
 | 1541 Ultimate-II, single-drive image | yes | **no** | same files; built with `g_dual_drive=false` (`target/fpga/mb700`, `rv700au`) |
-| Ultimate 64, Ultimate 64 Elite, C64 Ultimate | no | no | see below |
+| Ultimate 64 Elite, Ultimate 64-II, firmware 3.15a (core 1.50) | not measured | capture item offered | measured, n=1 each; see below |
+| other Ultimate 64 family products and firmware | unknown | unknown | gateware not in the firmware repository |
 
 The single-drive and dual-drive 1541 Ultimate-II builds ship as separate
 update images, so which one a cartridge runs depends on the image it was
 flashed with.
 
-**An Ultimate 64, Ultimate 64 Elite or C64 Ultimate has no tape hardware.**
-No top level for them sets those generics (source-read, not traced
-exhaustively), and neither of this project's bench devices lists a Tape task
-category (bench observation). There the capture and playback calls raise
-`TapeUnsupportedError`, which names the product.
+**The Ultimate 64 family.** Its gateware is not in the firmware repository,
+so the source cannot say which options it has. Measured 2026-11-28, n=1 per
+device: `tape_require_supported` on a writable directory returned the product
+title on an Ultimate 64 Elite and on an Ultimate 64-II (products as
+`/v1/info` reports them; both firmware 3.15a, core 1.50). So the Tape task
+menu there listed a capture item (`Capture save to TAP` or
+`Finish Rec. to TAP`; which, and the full label list, were not recorded): the
+recorder is offered on those two products at that firmware. Nothing was
+chosen. Not measured there: a capture itself, the name prompt, Finish, and the
+TAP player (a `.tap` file's menu items, playback).
+
+A device that offers neither part raises `TapeUnsupportedError`, which names
+the product. Do not assume a product either way; run the check.
 
 From the browser root an idle device and a product without tape hardware
 look the same (no `Tape` category), so `tape_status` cannot tell them apart.
@@ -48,12 +57,15 @@ both.
 
 ## Evidence grade
 
-Nothing here has run on a device, and this project's bench has no supported
-product: the live module `tests/test_tape_live.py` (gate `TAPE_LIVE=1`) skips
-there with the unsupported reason and needs an Ultimate-II+ to run. The
-harness itself has never been run against an Ultimate-II+, so its REST
-transport, `create_manager(backend="u64")`, the storage helpers and the
-lock's address handling are unproven there as well.
+The only device contact so far is the read-only support check above: one
+call per device on two products. It shows that the driver found the `Tape`
+category and a capture label it knows there. Everything else is unrun: the
+live module `tests/test_tape_live.py` (gate `TAPE_LIVE=1`) has never run, so
+no capture has been started or stopped, no tape played, and no `.tap` file's
+menu read on a device. The harness has also never been run against an
+Ultimate-II+ or a 1541 Ultimate-II, so its REST transport,
+`create_manager(backend="u64")`, the storage helpers and the lock's address
+handling are unproven there.
 
 The menu names and the recorder's behaviour are read from the 1541ultimate
 source at `69a5f83eb` (a working tree on a development branch of the 3.x
@@ -143,7 +155,7 @@ from c64_test_harness import (
 )
 
 with DeviceLock(host):
-    tape_require_supported(host, "/USB1/captures")             # TapeUnsupportedError on a U64
+    tape_require_supported(host, "/USB1/captures")             # TapeUnsupportedError if none is offered
     stim = build_tape_pulse_stimulus(3000, tap_value=0x30)     # 3000 short pulses
     cap = tape_capture_start(host, "/USB1/captures", "run1")   # -> /USB1/captures/run1.tap
     try:

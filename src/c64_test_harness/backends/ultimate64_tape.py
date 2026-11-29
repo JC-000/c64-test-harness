@@ -1,8 +1,9 @@
-"""The Ultimate-II+'s tape recorder and TAP player, driven through the Remote Menu (issue #584).
+"""An Ultimate's tape recorder and TAP player, driven through the Remote Menu (issue #584).
 
-**Supported products, in a real C64.** The recorder and the player are two
-separate FPGA options (``CAPAB_C2N_RECORDER``, ``CAPAB_C2N_STREAMER``;
-generics ``g_c2n_recorder`` / ``g_c2n_streamer`` in the top levels):
+**Which products have them.** The recorder and the player are two separate
+FPGA options (``CAPAB_C2N_RECORDER``, ``CAPAB_C2N_STREAMER``). For the
+cartridges the firmware repository holds the gateware, and its top levels
+set them (generics ``g_c2n_recorder`` / ``g_c2n_streamer``):
 
 * **Playback** (the player) and **capture** (the recorder): the
   Ultimate-II+ and II+L (``u2p_riscv_lattice.vhd``, ``u2p_riscv.vhd``,
@@ -13,14 +14,24 @@ generics ``g_c2n_recorder`` / ``g_c2n_streamer`` in the top levels):
   and dual-drive builds ship as separate update images; a cartridge
   flashed with a single-drive one can play a tape and cannot capture one.
 
-**An Ultimate 64, Ultimate 64 Elite or C64 Ultimate has neither**: no top level for them sets
-the generics (source-read, not traced exhaustively), and neither of this
-project's bench devices lists a Tape task category (bench observation). On
-those products every capture or playback call here raises
-:class:`TapeUnsupportedError`; :func:`tape_require_supported` is the check to
-run first. The harness has never been run against an Ultimate-II+ at all, so
-its REST transport, ``create_manager(backend="u64")``, the FTP storage
-helpers and the lock's address handling are unproven there too.
+**The Ultimate 64 family.** Its gateware is not in the firmware
+repository, so the source cannot say which options it has. Measured
+2026-11-28, n=1 per device: :func:`tape_require_supported` on a writable
+directory returned the product title on an Ultimate 64 Elite and on an
+Ultimate 64-II (products as ``/v1/info`` reports them; both firmware 3.15a,
+core 1.50). So the Tape task menu there listed a capture item ("Capture
+save to TAP" or "Finish Rec. to TAP"; which, and the full label list, were
+not recorded): the recorder is offered on those two products at that
+firmware. Nothing was chosen. Not measured there: a capture itself, the
+name prompt, Finish, and the TAP player (a ``.tap`` file's menu items,
+playback). Other Ultimate 64 family products and firmware are unknown.
+
+Do not assume a product either way: :func:`tape_require_supported` is the
+check to run first, and a device that offers neither part raises
+:class:`TapeUnsupportedError`. The harness has never been run against an
+Ultimate-II+ or a 1541 Ultimate-II, so its REST transport,
+``create_manager(backend="u64")``, the FTP storage helpers and the lock's
+address handling are unproven there.
 
 The firmware has no REST route for tape. The recorder and the player are
 reached from its menus, so this module drives them over the Telnet Remote
@@ -118,10 +129,9 @@ How the firmware behaves, as read:
 **Evidence.** Every menu name, prompt and popup above is read from the
 1541ultimate source tree at 69a5f83eb (a working tree on a development
 branch of the 3.x Ultimate line; the tape files were not compared with a
-release tag). Nothing here has been tried on any device, and this project's
-bench has no product with tape hardware, so the live module
-``tests/test_tape_live.py`` has nowhere to run here: it skips with
-:class:`TapeUnsupportedError`'s reason on the bench devices. A Tape menu
+release tag). The only device contact so far is the read-only support check
+described above; the live module ``tests/test_tape_live.py`` has never run.
+A Tape menu
 with a label outside the ones above stops the call
 (``RemoteMenuUnexpectedScreenError``) rather than being read as a state.
 """
@@ -231,13 +241,11 @@ class TapeMenuRejectedError(Ultimate64RemoteMenuError):
 
 
 class TapeUnsupportedError(Ultimate64RemoteMenuError):
-    """The device shows no tape recorder, or no TAP player.
+    """The device's menus offer no tape capture, or no TAP player items.
 
-    The recorder and the player are FPGA options of the Ultimate-II+ /
-    II+L; a 1541 Ultimate-II has the player, and the recorder only on
-    dual-drive builds. An Ultimate 64, Ultimate 64 Elite or C64 Ultimate
-    has neither part, so its menus never list the items. ``product`` is
-    the title the device's screen shows.
+    The recorder and the player are FPGA options, so whether a device has
+    them depends on its product and build; the module docstring lists what
+    is known. ``product`` is the title the device's screen shows.
     """
 
     def __init__(self, message: str, *, product: str,
@@ -417,9 +425,8 @@ def _product(rows: tuple[str, ...]) -> str:
 
 
 _UNSUPPORTED_HINT = (
-    "The tape recorder and TAP player are FPGA options of the Ultimate-II+ / II+L (a "
-    "1541 Ultimate-II has the player, and the recorder only on dual-drive builds); an "
-    "Ultimate 64, Ultimate 64 Elite or C64 Ultimate has neither.")
+    "The tape recorder and TAP player are FPGA options: whether a device has them "
+    "depends on its product and build (docs/tape.md lists what is known).")
 
 
 def _capture_target(directory: str, name: str) -> tuple[list[str], str]:
@@ -850,8 +857,7 @@ def tape_require_supported(host: str, directory: str, *, tap_path: str | None = 
         menus cannot tell which. Playback works in both cases.
     :raises TapeUnsupportedError: no capture is offered and, with
         *tap_path*, no player either. Without *tap_path* this is also what
-        a not-writable directory raises; the message says so. On an
-        Ultimate 64 / 64 Elite / C64 Ultimate this is always the answer.
+        a not-writable directory raises; the message says so.
     """
     _require_lock(host, "tape_require_supported")
     parts, _ = _capture_target(directory, "probe")

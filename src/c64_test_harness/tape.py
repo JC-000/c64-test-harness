@@ -12,9 +12,9 @@ Three things live here, all pure Python:
   cassette write line, and :func:`run_tape_stimulus`, which starts it and
   waits it out.
 
-Driving the tape recorder and TAP player of an Ultimate-II+ / II+L is in
-:mod:`c64_test_harness.backends.ultimate64_tape` (the Ultimate 64 family
-and the C64 Ultimate have no tape hardware).
+Driving an Ultimate's tape recorder and TAP player is in
+:mod:`c64_test_harness.backends.ultimate64_tape`, which also says which
+products are known to have them.
 
 **The cassette buffer is the KERNAL's during tape I/O.** ``LOAD`` and
 ``SAVE`` on device 1 keep the tape header in ``$033C-$03FB``, where the

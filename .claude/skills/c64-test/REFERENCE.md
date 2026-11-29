@@ -828,11 +828,15 @@ Live (2026-11-09, U64E and C64U over ethernet, both on bench 3.15a/7b15448a7): r
 
 Tape capture and playback through the Remote Menu, plus TAP file helpers and
 a C64-side pulse stimulus that need no device. Everything below is a
-package-root export. **Device functions: Ultimate-II+ / II+L (a 1541
-Ultimate-II has the player, and the recorder only on dual-drive builds). An Ultimate 64, Ultimate 64 Elite or C64 Ultimate has no
-tape hardware and gets `TapeUnsupportedError` (`.product` names it).
-Source-read at 1541ultimate `69a5f83eb`, never run on a device; the harness
-has never been run against an Ultimate-II+.**
+package-root export. **Device functions need the tape recorder and/or the TAP
+player, which are FPGA options: by source, Ultimate-II+ / II+L have both and a
+1541 Ultimate-II has the player, and the recorder only on dual-drive builds;
+measured (2026-11-28, n=1 each, read-only), an Ultimate 64 Elite and an
+Ultimate 64-II on firmware 3.15a offer a capture item, their player is
+unmeasured, and other Ultimate 64 family products are unknown. A device that
+offers neither gets `TapeUnsupportedError` (`.product` names it). Source-read
+at 1541ultimate `69a5f83eb`; apart from that support check nothing has run on
+a device, and the harness has never been run against an Ultimate-II+.**
 Guide: `docs/tape.md`; recipe: PATTERNS § "Tape on an Ultimate".
 
 Device functions (each refuses with `RemoteMenuLockError` before any

@@ -1,12 +1,14 @@
-"""Live test for the tape helpers (issue #584) on an Ultimate-II+ / II+L.
+"""Live test for the tape helpers (issue #584) on an Ultimate with tape hardware.
 
-**Never run on a device, and it cannot run on this project's bench.** Tape
-hardware exists only in the Ultimate-II+ / II+L (a 1541 Ultimate-II has the
-player, and the recorder only on dual-drive builds). On an Ultimate 64, Ultimate 64 Elite or C64 Ultimate the ``rig``
-fixture skips the whole module with the reason ``tape_require_supported``
-gives; no test here passes on a device without a recorder. The harness has
-also never been run against an Ultimate-II+, so a failure in the fixture
-itself (``create_manager``, storage) is as likely as one in the tape code.
+**Never run.** Which products have a tape recorder and a TAP player is in
+``docs/tape.md`` § "Supported products"; the one thing measured is that an
+Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a offer a capture
+item (n=1 each, read-only). On a device that offers neither a capture nor
+the player's items, the ``rig`` fixture skips the whole module with the
+reason ``tape_require_supported`` gives; no test here passes on a device
+without a recorder. The harness has never been run against an Ultimate-II+
+or a 1541 Ultimate-II, so on those a failure in the fixture itself
+(``create_manager``, storage) is as likely as one in the tape code.
 The helpers and their fake are built from the firmware source: read this
 module's failures as findings about that reading, not as regressions.
 
@@ -119,8 +121,8 @@ def rig():
     """A locked device with tape hardware, its target, and the scratch directory.
 
     ``create_manager`` holds the ``DeviceLock``; the autouse guard holds it
-    too (``allow_nested``). A product without a tape recorder (an Ultimate
-    64, 64 Elite or C64 Ultimate) skips the module with the reason
+    too (``allow_nested``). A device that offers neither a capture nor the
+    player's items skips the module with the reason
     ``tape_require_supported`` gives, after removing the probe file and the
     directory if this module created it; a device that has a TAP player but
     offers no capture in the directory fails instead (the directory is not
@@ -159,7 +161,7 @@ def rig():
                 product = tape_require_supported(_HOST, directory, tap_path=tap_path)
             except TapeUnsupportedError as exc:
                 leave_nothing_behind()
-                pytest.skip(f"no tape hardware on this device: {exc}")
+                pytest.skip(f"this device offers no tape capture and no TAP player: {exc}")
             except TapeCaptureNotOfferedError as exc:
                 leave_nothing_behind()
                 pytest.fail(f"the device has a TAP player but offers no capture in "

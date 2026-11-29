@@ -1302,26 +1302,29 @@ them apart, and only for this LOAD if you cleared it first: a LOAD that was
 never run (a dropped key, `?SYNTAX ERROR`) leaves the earlier LOAD's pointer.
 Printing has no such check; compare the printer's output file.
 
-### Tape on an Ultimate-II+: capture, playback, stimulus (#584)
+### Tape on an Ultimate: capture, playback, stimulus (#584)
 
-**Ultimate-II+ / II+L only for capture and playback; a 1541 Ultimate-II plays
-tapes but captures only on a dual-drive build.** An Ultimate 64, Ultimate
-64 Elite or C64 Ultimate has no tape hardware (FPGA option; neither bench
-device lists a Tape menu): there these calls raise `TapeUnsupportedError`.
+**The recorder and the player are FPGA options, so check the device.** By
+source: Ultimate-II+ / II+L have both; a 1541 Ultimate-II plays tapes but
+captures only on a dual-drive build. Measured (2026-11-28, n=1 each,
+read-only): an Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a
+offer a capture item; their player is unmeasured, and other Ultimate 64
+family products are unknown. A device that offers neither raises
+`TapeUnsupportedError`.
 Run `tape_require_supported(host, directory)` first; `tape_status` alone
 cannot tell "unsupported" from "idle". A directory the firmware will not
 write to also reads as unsupported unless you pass `tap_path=`; then a device
 with a player and no capture item raises `TapeCaptureNotOfferedError` (the
-directory is not writable, or the build has no recorder). **Source-read, never run on a device**
-(menu names from 1541ultimate `69a5f83eb`), and the harness has never been
-run against an Ultimate-II+. Full page: `docs/tape.md`.
+directory is not writable, or the build has no recorder). **Source-read; apart from that
+one support check nothing has run on a device** (menu names from 1541ultimate
+`69a5f83eb`), and the harness has never been run against an Ultimate-II+. Full page: `docs/tape.md`.
 The firmware has no tape REST route, so these go through the Remote Menu
 (telnet) and `storage_*` (FTP). Hold the `DeviceLock` for the whole sequence.
 
 Capture what the C64 writes to the cassette port:
 
 ```python
-tape_require_supported(host, "/USB1/captures")                # raises on a U64 / C64U
+tape_require_supported(host, "/USB1/captures")                # raises if none is offered
 stim = build_tape_pulse_stimulus(3000, tap_value=0x30)        # 3000 pulses, 384 cycles each (CPU at 1 MHz)
 cap = tape_capture_start(host, "/USB1/captures", "run1")      # Tape > "Capture save to TAP"
 try:
