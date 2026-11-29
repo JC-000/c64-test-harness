@@ -219,10 +219,15 @@ def _parse_env(value: str, normalize: Callable[[str], str]) -> dict[str, str]:
 
 _cache_lock = threading.Lock()
 _cache: dict[str, str] | None = None
+#: Bumped by :func:`_reset_alias_cache`, so a read that was already under
+#: way when the map was forgotten is thrown away instead of published.
+_cache_generation = 0
+#: ``.active`` is true on a thread while that thread is reading the map.
+_reading = threading.local()
 
 
 def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
-    """``{normalised spelling: unique_id}``, read **once per process**.
+    """``{normalised spelling: unique_id}``, frozen **once per process**.
 
     Frozen on first successful read, deliberately: a lock is keyed when it
     is constructed, and its release callbacks, the in-process held registry
@@ -233,23 +238,62 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
     (#519 review, finding 1).  So an edit to the file or the environment
     takes effect in **new** processes only.  A read that fails is not
     cached: every call raises until the configuration is fixed.
+
+    The sources are read and *normalize* is called with ``_cache_lock``
+    **not** held; the lock covers only the publication (#557).  Two
+    consequences:
+
+    * *normalize* may itself fold aliases
+      (:func:`~c64_test_harness.backends.device_lock.normalize_device_host`
+      does).  A lookup made by the reading thread from inside its own read
+      finds no aliases, because none is established until the read is
+      published; so such a normaliser acts as its spelling rules alone
+      there, and the map comes out the same as for the spelling-only one.
+    * Threads that race the first read each read the sources, but only the
+      first complete map is published and every one of them returns that
+      map.  Nothing partial is ever visible, and a racing read that fails
+      after another was published returns the published map: the process
+      is already frozen to it.
     """
     global _cache
-    with _cache_lock:
-        if _cache is not None:
-            return _cache
-        merged = _parse_file(aliases_file_path(), normalize)
-        # The environment wins: a lane can re-point one spelling for a run.
-        merged.update(_parse_env(os.environ.get(ALIASES_ENV, ""), normalize))
-        _cache = merged
-        return merged
+    if getattr(_reading, "active", False):
+        return {}
+    while True:
+        with _cache_lock:
+            if _cache is not None:
+                return _cache
+            generation = _cache_generation
+        _reading.active = True
+        try:
+            merged = _parse_file(aliases_file_path(), normalize)
+            # The environment wins: a lane can re-point one spelling for a run.
+            merged.update(_parse_env(os.environ.get(ALIASES_ENV, ""), normalize))
+        except DeviceAliasConfigError:
+            with _cache_lock:
+                if _cache is not None:
+                    return _cache
+            raise
+        finally:
+            _reading.active = False
+        with _cache_lock:
+            if _cache is not None:
+                return _cache
+            if generation == _cache_generation:
+                _cache = merged
+                return merged
+        # Forgotten (tests only) while this read was under way: read again.
 
 
 def _reset_alias_cache() -> None:
-    """Test-only: forget the frozen map so the next call re-reads it."""
-    global _cache
+    """Test-only: forget the frozen map so the next call re-reads it.
+
+    A read already under way on another thread is not published; that
+    thread reads again.
+    """
+    global _cache, _cache_generation
     with _cache_lock:
         _cache = None
+        _cache_generation += 1
 
 
 def fold_alias(key: str, normalize: Callable[[str], str]) -> str:
@@ -257,8 +301,9 @@ def fold_alias(key: str, normalize: Callable[[str], str]) -> str:
 
     A spelling that is not listed is returned unchanged, and so is a
     canonical key, so folding is idempotent. *normalize* is the
-    spelling-only normaliser used to read the configured hosts the same
-    way *key* was produced.
+    normaliser used to read the configured hosts the same way *key* was
+    produced: its spelling rules are what count, and one that also folds
+    aliases is accepted (see :func:`_alias_map`).
     """
     uid = _alias_map(normalize).get(key)
     return canonical_key_for_id(uid) if uid is not None else key

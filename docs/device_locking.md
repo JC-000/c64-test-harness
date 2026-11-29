@@ -142,7 +142,17 @@ spelling the holder used (`device_host`) and the folded key
   drain and the client's ledger are each looked up by host at different
   times, and a map that changed in between would key them differently. A
   broken edit mid-hold would then make `release()` fail with the lock
-  still held. Install or change the file between runs.
+  still held. Install or change the file between runs. Threads that race
+  the very first read may each read the file, but the first complete map
+  is the one every thread gets, then and for the rest of the process.
+- **Any normaliser may be passed to the map's readers.**
+  `configured_spellings`, `configured_unique_id` and `fold_alias` take the
+  normaliser that reads the listed hosts. `normalize_device_host` is
+  accepted there although it folds aliases itself: no alias exists until
+  the map is published, so inside the read it applies its spelling rules
+  only, and the map is the same as for a spelling-only normaliser
+  ([#557](https://github.com/JC-000/c64-test-harness/issues/557); before
+  that fix this call hung on the first read in a process).
 
 ### Catching an alias nobody configured
 
