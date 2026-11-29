@@ -1080,14 +1080,15 @@ def test_jsr_preserve_state_false_keeps_the_old_behaviour():
 
 
 def test_jsr_restores_only_registers_the_transport_reports():
-    """A transport without FL still gets the rest of the file back."""
-    t = PollBinaryMockTransport(stop_pc=0x0337)   # no FL in _registers
-    t._registers.update({"PC": 0xEA7B, "SP": 0xF2})
+    """A transport without FL still gets the rest of the file back --
+    the pre-call values, not the ones the routine left."""
+    t = MidLoopMockTransport()
+    del t._registers["FL"]      # the pre-call file reports no FL
 
     jsr(t, 0xC000, timeout=1.0)
 
     assert t._set_registers_calls[-1] == {
-        "PC": 0xEA7B, "SP": 0xF2, "A": 0, "X": 0, "Y": 0}
+        k: v for k, v in _LOOP_REGS.items() if k != "FL"}
 
 
 class WalkingStackMockTransport(FlagBinaryMockTransport):
@@ -1285,3 +1286,17 @@ def test_run_subroutine_on_vice_leaves_the_interrupted_registers_in_place():
     run_subroutine(_ViceLikeTarget(t), 0xC000, timeout=1.0)
 
     assert {k: t._registers[k] for k in _LOOP_REGS} == _LOOP_REGS
+
+
+def test_jsr_recover_on_timeout_with_preserve_state_false_restores_nothing():
+    """Opting in to hang recovery does not opt back in to the restore: a
+    routine that returns leaves its registers on the machine."""
+    t = MidLoopMockTransport()
+
+    regs = jsr(t, 0xC000, timeout=1.0, recover_on_timeout=True,
+               preserve_state=False)
+
+    assert t._set_registers_calls == [{"PC": 0x0334}]
+    assert {k: t._registers[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS
+    assert t._registers["PC"] == 0x0337
+    assert {k: regs[k] for k in _ROUTINE_REGS} == _ROUTINE_REGS

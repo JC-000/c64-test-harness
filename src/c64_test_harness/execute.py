@@ -364,11 +364,12 @@ def _jsr_once(
     if not preserve_state:
         saved = None
     elif saved is None:
-        # One extra round trip per call (~1 ms on a local binary monitor).
-        # It buys the machine's right to carry on afterwards.  A transport
-        # that does not report registers cannot be preserved and is left
-        # exactly as it was before: ``read_registers`` is deliberately not
-        # part of the cross-backend ``C64Transport`` protocol.
+        # Two extra round trips per call -- this read and the restore
+        # write, ~1 ms each on a local binary monitor.  They buy the
+        # machine's right to carry on afterwards.  The ``getattr`` does
+        # not make a transport without ``read_registers`` usable:
+        # ``wait_for_pc`` below reads the registers unconditionally, so
+        # such a transport fails there, after the routine has run.
         reader = getattr(transport, "read_registers", None)
         saved = reader() if callable(reader) else None
 
@@ -502,8 +503,13 @@ def jsr(
     interrupted instruction stream at the right address, with its stack
     frame, its interrupt-disable state and its own registers: as far as
     the CPU's register file goes, it is as if :func:`jsr` had not been
-    called.  (Memory is another matter -- the trampoline bytes at
-    *scratch_addr* and whatever the routine wrote stay written.)  See
+    called.  That is the whole of the claim.  Not undone: the trampoline
+    bytes at *scratch_addr*; whatever the routine wrote; the two stack
+    bytes the trampoline's ``JSR`` pushed below ``SP``; the ``00``/``01``
+    CPU-port entries VICE also lists in its register file, which are
+    deliberately not written back; the time that passed (CIA timers,
+    TOD, the jiffy clock, the raster); and any interrupt serviced while
+    the routine ran.  See
     :data:`_PRESERVED_REGS` for the measured cost of not doing this.
 
     Three limits on that.  The restore **reverts the called routine's own
@@ -524,7 +530,8 @@ def jsr(
     the machine is no longer left parked on the trampoline's stale
     ``NOP``s, which is the hazard ``sid_player.play_sid_vice`` works
     around by hand.  Pass ``preserve_state=False`` for the pre-0.13
-    behaviour: one fewer round trip per call, and the CPU left at
+    behaviour: two fewer round trips per call (no capture read, no
+    restore write), and the CPU left at
     *scratch_addr* + 3 with the routine's own registers.
 
     If the transport carries an :class:`~.execution_policy.ExecutionPolicy`
