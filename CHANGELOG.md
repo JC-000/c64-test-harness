@@ -155,6 +155,27 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   (PR #588).
 - Examples, docs and test fixtures use documentation addresses or
   `<device>` / `<host>` placeholders (PR #581).
+- Tape on an Ultimate, driven through the Telnet Remote Menu (PR #589,
+  issue #584): `tape_require_supported`, `tape_status`,
+  `tape_capture_start` / `tape_capture_stop` (record the cassette write
+  line to a named `.tap`), `tape_play` / `tape_stop`, and
+  `tape_load_and_verify` (type `LOAD`, start the tape, wait the load out,
+  check the program), with `Ultimate64TapeMenu`, the result types
+  `TapeStatus`, `TapeCapture`, `TapeCaptureResult`, `TapePlayResult` and
+  `TapeLoadResult`, and the errors `TapeUnsupportedError`,
+  `TapeCaptureNotOfferedError`, `TapeCaptureNotStoppedError` and
+  `TapeMenuRejectedError`. Every one needs the caller to hold the
+  `DeviceLock`, and a capture never targets `/Temp` or `/Flash`. TAP file
+  helpers and a cassette-port stimulus that need no device: `build_tap`,
+  `build_tap_from_prg`, `parse_tap`, `decode_tap_blocks`, `TapFile`,
+  `TapeBlock`, `tape_test_program`, `build_tape_pulse_stimulus`,
+  `run_tape_stimulus`, `TapeStimulus`, `CASSETTE_BUFFER` and
+  `cassette_buffer_reserved`. No existing behaviour changes. Evidence
+  grade: menu names and recorder behaviour are read from firmware source;
+  the only device contact is the read-only support check
+  (`tape_require_supported`, one call each on an Ultimate 64 Elite and an
+  Ultimate 64-II), so no capture, playback or load has run on a device.
+  See `docs/tape.md`.
 
 ## 0.15.0 (tag `v0.15.0`, 2026-11-21)
 

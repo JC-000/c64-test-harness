@@ -1313,8 +1313,10 @@ Printing has no such check; compare the printer's output file.
 source: Ultimate-II+ / II+L have both; a 1541 Ultimate-II plays tapes but
 captures only on a dual-drive build. Measured (2026-11-28, n=1 each,
 read-only): an Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a
-offer a capture item; their player is unmeasured, and other Ultimate 64
-family products are unknown. A device that offers neither raises
+offer a capture item (on the Ultimate 64-II the driver first answered a
+"SID changed. Please review settings" popup with Ok); their player is
+unmeasured, and other Ultimate 64 family products are unknown. A device that
+offers neither raises
 `TapeUnsupportedError`.
 Run `tape_require_supported(host, directory)` first; `tape_status` alone
 cannot tell "unsupported" from "idle". A directory the firmware will not

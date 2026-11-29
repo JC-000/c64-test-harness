@@ -832,8 +832,9 @@ package-root export. **Device functions need the tape recorder and/or the TAP
 player, which are FPGA options: by source, Ultimate-II+ / II+L have both and a
 1541 Ultimate-II has the player, and the recorder only on dual-drive builds;
 measured (2026-11-28, n=1 each, read-only), an Ultimate 64 Elite and an
-Ultimate 64-II on firmware 3.15a offer a capture item, their player is
-unmeasured, and other Ultimate 64 family products are unknown. A device that
+Ultimate 64-II on firmware 3.15a offer a capture item (on the Ultimate
+64-II the driver first answered a "SID changed. Please review settings" popup
+with Ok), their player is unmeasured, and other Ultimate 64 family products are unknown. A device that
 offers neither gets `TapeUnsupportedError` (`.product` names it). Source-read
 at 1541ultimate `69a5f83eb`; apart from that support check nothing has run on
 a device, and the harness has never been run against an Ultimate-II+.**
