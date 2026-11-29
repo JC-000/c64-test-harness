@@ -21,7 +21,7 @@ never tagged and have no entries.
 
 ## Unreleased
 
-Changes on `master` since `v0.15.0`.
+Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
@@ -60,12 +60,29 @@ Changes on `master` since `v0.15.0`.
   - *What changed:* `tests/test_u64_runner_script_gates.py` no longer keeps
     its list of denied device addresses in the file. It reads them from the
     local device alias map. With no map the check skips with a reason;
-    `C64_REQUIRE_DEVICE_MAP=1` makes that a failure. A refused or empty map
-    fails.
+    `C64_REQUIRE_DEVICE_MAP=1` makes that a failure. A map that is refused
+    or lists nothing fails either way; a map that lists only hostnames
+    skips either way.
   - *Who is affected:* anyone running the suite on a machine without an
     alias map and counting skips.
   - *What to do:* nothing, or set `C64_REQUIRE_DEVICE_MAP=1` where the
     check must run. See `docs/development.md` § "Live test gates".
+
+- **`scripts/power_outlet.py cycle` exits 3 when a U64-line board stays
+  off** (PR #595, 1432377).
+  - *What changed:* after the outlet is switched back on, a board of the
+    Ultimate 64 line that does not answer within the wait is reported as
+    the expected outcome: the command prints the record with result
+    `off-awaiting-button` and exits 3, and `outlet_cycle()` raises
+    `OutletStaysOffError` (a subclass of `OutletError`). It used to end as
+    a failed cycle, exit 2. The record gains `expect_off_until_button`.
+    The timeout error from `jtag_load.wait_info` gains `last_info`. In
+    this script a `DeviceLock` timeout still exits 2.
+  - *Who is affected:* automation that reads this command's exit code or
+    record. Code that catches `OutletError` still catches the new error.
+  - *What to do:* treat 3 as "power is on at the outlet, the board needs
+    its power button", and 2 as refused or failed. See
+    `docs/firmware_flashing.md`.
 
 ### Additions
 
@@ -168,7 +185,8 @@ Compared with `v0.13.1`. No public name was removed or renamed.
 - **macOS: an ethernet VICE launch prefers the patched build** (PR #547,
   e32bc69).
   - *What changed:* `resolve_vice_executable` picks the keg-only
-    `vice-eth` build when it is installed, unless `$VICE_ETHERNET_BIN`,
+    `vice-eth` build when it is installed and can run ethernet as the
+    user (a `/dev/bpf*` node opens), unless `$VICE_ETHERNET_BIN`,
     `ethernet_executable` or a non-default `executable` is set.
     `plan_vice_launch` runs that build as the user, without sudo, when a
     `/dev/bpf*` node opens read-write. The refusal message names the
@@ -271,8 +289,11 @@ lists was not shown to be safe.
   - *What changed:* new keyword `preserve_state`, default `True`. After
     the routine returns, `jsr()` writes back the PC, SP and status
     register it read before the call, so a later `resume()` continues the
-    program that was running. Before, the CPU was left parked after the
-    trampoline. The returned dict is unchanged. `A`/`X`/`Y` are not
+    program that was running. Before, the CPU was left paused on the
+    trampoline, and a later `resume()` ran on into the bytes after it
+    (per the comment in `sid_player.py`: a BRK into the KERNAL's BRK
+    handler, which calls RESTOR and so resets the IRQ vector; not
+    reproduced for this file). The returned dict is unchanged. `A`/`X`/`Y` are not
     restored, nothing is restored on a timeout, and a transport without
     `read_registers` is left as before.
   - *Who is affected:* tests that call `jsr()` into a running program and
@@ -301,6 +322,18 @@ lists was not shown to be safe.
     transport and caught `NotImplementedError`; it now gets
     `AttributeError`.
   - *What to do:* use it on VICE transports only.
+- **`C64Transport` gained six members, and `write_memory` a keyword**
+  (3cdcdfb, PR #74; 4e70c84, PR #122; 1aa88da, PR #95).
+  - *What changed:* the protocol now also declares `inject_joystick`,
+    `read_framebuffer`, `read_palette`, `set_speed`, `get_speed` and
+    `reset`, and `write_memory` takes a keyword-only `override=None`. The
+    protocol is runtime-checkable.
+  - *Who is affected:* anyone with their own transport or test fake
+    written for the old protocol: it no longer passes
+    `isinstance(t, C64Transport)` or a type check, and harness code that
+    passes `override=` to it raises `TypeError`.
+  - *What to do:* add the six methods and accept `override` in
+    `write_memory`.
 - **`SID_TYPE_VALUES` is removed, and the SID socket helpers changed
   meaning** (853e2bd, PR #159).
   - *What changed:* the constant is gone from the package root and from
@@ -312,7 +345,7 @@ lists was not shown to be safe.
     passed a chip type.
   - *What to do:* use `SID_SOCKET_ENABLE_VALUES` and
     `get_detected_sid_types()`.
-- **`Ultimate64Client.poweroff()` refuses by default** (9b4b368).
+- **`Ultimate64Client.poweroff()` refuses by default** (9b4b368, PR #72).
   - *What changed:* it raises `Ultimate64UnsafeOperationError` unless
     called with the keyword `confirm_irrecoverable=True`.
   - *Who is affected:* every caller of `poweroff()`.
@@ -322,7 +355,8 @@ lists was not shown to be safe.
   #86).
   - *What changed:* new keyword `fallback_on_404`, default `True`: on a
     404 from the runner endpoint the PRG is written to memory and started
-    with a typed `SYS`, with a WARNING, instead of raising.
+    with a typed `RUN` (load address `$0801`) or `SYS <addr>` (any other),
+    with a WARNING, instead of raising.
   - *Who is affected:* callers that relied on the 404 error.
   - *What to do:* pass `fallback_on_404=False` for the old behaviour.
 - **`/Temp` hygiene is armed on firmware that does not collect its own
@@ -330,13 +364,15 @@ lists was not shown to be safe.
   - *What changed:* on such a device (the C64 Ultimate on firmware 1.1.0)
     the client counts every body-carrying request and sweeps `/Temp` over
     FTP. When a sweep fails, the next such request raises
-    `Ultimate64TempHygieneError` before anything is sent.
+    `Ultimate64TempHygieneError` before anything is sent. When FTP
+    refuses, the client itself makes one attempt per device per process to
+    enable FTP File Service, which is a `Network Settings` config write.
     `U64_TEMP_GC_REQUIRED=0` turns that refusal into a WARNING;
     `temp_hygiene=False` or `U64_AUTO_TEMP_GC=0` disarms the hygiene.
     Devices that collect their own attachments are not affected.
   - *Who is affected:* anyone uploading to a C64 Ultimate.
-  - *What to do:* enable the device's FTP File Service, and read
-    `docs/u64_recovery.md` before disarming anything.
+  - *What to do:* expect that config write, or enable FTP File Service
+    yourself first; read `docs/u64_recovery.md` before disarming anything.
 - **Uploads to such a device are refused without the `DeviceLock`** (PR
   #513, 685d0d4).
   - *What changed:* `run_prg`, `load_prg`, `run_crt`, `sid_play`,
@@ -402,11 +438,14 @@ lists was not shown to be safe.
     for it.
   - *What to do:* drain a lane before upgrading it, and run one harness
     version per shared device. See `docs/device_locking.md`.
-- **A U64-line device is reset to its factory-default configuration on
-  entry** (d1e3aae, PR #285).
-  - *What changed:* acquiring a device through the manager resets its
-    configuration by default for the Ultimate 64 line, and not for the C64
-    Ultimate or a device whose generation cannot be read.
+- **A U64-line device's covered configuration is reset to factory
+  defaults on entry** (d1e3aae, PR #285).
+  - *What changed:* acquiring a device through the manager resets the
+    covered configuration categories (`BASELINE_CATEGORIES`; the stores in
+    `BASELINE_NEVER_TOUCH`, the network stores among them, are left alone)
+    by default for the Ultimate 64 line, and not for the C64 Ultimate or a
+    device whose generation cannot be read. If an item is not at its
+    default afterwards, the acquire raises `U64BaselineError`.
   - *Who is affected:* lanes that relied on configuration left by an
     earlier run.
   - *What to do:* set what you need after acquiring, or opt out with
@@ -418,6 +457,15 @@ lists was not shown to be safe.
   - *Who is affected:* setups that relied on a personal VICE
     configuration.
   - *What to do:* pass the resources through `ViceConfig.extra_args`.
+    `ViceConfig.load_user_config=True` loads the `vicerc` again; its
+    docstring reserves it for tests of config inheritance.
+- **VICE launches without a window by default** (3b9ea3e, PR #173).
+  - *What changed:* new `ViceConfig.console`, default `True`: the launch
+    passes `-console` and no window is created. `minimize` applies only
+    with `console=False`.
+  - *Who is affected:* anyone who watched or interacted with the VICE
+    window.
+  - *What to do:* pass `console=False`.
 - **An ethernet VICE launch that cannot get raw-network access is
   refused** (c3fe7aa, PR #173).
   - *What changed:* `ViceProcess.start()` raises
@@ -447,8 +495,9 @@ lists was not shown to be safe.
   - *What changed:* a timed-out routine now resets the 6510 and waits 3 s
     before raising `TimeoutError`. A routine raises
     `UCIInterfaceAbsentError` at once when the UCI identifier register
-    does not answer. A read on a socket the firmware does not own raises
-    `UCISocketNotOwnedError` where `uci_socket_read` returned `b""`. The
+    does not answer. A read, write or close on a socket the firmware does
+    not own raises `UCISocketNotOwnedError`; before, the read returned
+    `b""` and the write and close did not look at the status. The
     builders' address defaults are `None` and resolve per `turbo_safe`, so
     the turbo variants stage their input at different addresses.
   - *Who is affected:* UCI callers that handled timeouts or empty reads,
@@ -494,9 +543,9 @@ pending a stability review.
 
 ### Not assessed
 
-- Pull requests that bundle many fixes, read here by title only: #74, #75,
-  #111, #122, #124, #143, #171, #172, #229, and the parts of #86, #159,
-  #173 and #226 not listed above.
+- Pull requests that bundle many fixes, read here by title only: #75,
+  #111, #124, #143, #171, #172, #229, and the parts of #74, #86, #122,
+  #159, #173 and #226 not listed above.
 - The bytes of the generated 6502 routines for UCI and the CS8900a (#213,
   #300, #307, #326, #425, #471, #476, #490, #495): sizes and contents
   changed; a caller that pins either was not assessed.
