@@ -18,6 +18,45 @@ build from ``scripts/build-vice-eth.sh``) or, with stock VICE, wrapped in
 ``sudo -n`` (``ViceConfig`` flips ``run_as_root=True``); the test resolves
 the x64sc PID in both cases.
 
+Shared bench (#554).  The cleanup script signals every ``x64sc`` listening
+in the harness port ranges and removes ``feth0``/``feth1``/``bridge10``,
+whoever owns them, so every script this test runs goes through
+``bridge_cleanup_guard.SharedBenchGuard``:
+
+  * setup runs only when none of the three interfaces exists, no pid file
+    under ``/var/run/c64-harness`` names a live process (any ``*.pid``
+    there, including a rig that is not on the feth pair), and no ``x64sc``
+    listens in the port ranges or runs as another user, whose ports cannot
+    be read; otherwise the test skips with the reason and has run nothing.
+    The ranges are read from the cleanup script about to be run, in either
+    spelling (``HARNESS_PORT_RANGES="..."`` or ``seq LO HI``), and the test
+    also skips unless they cover ``HarnessConfig``'s VICE port range;
+  * the cleanup under test runs only after a re-check finds no rig process
+    and no such ``x64sc`` other than the bridge VICEs this test started
+    (by PID), and does find those two (the positive control of the
+    listener reading); otherwise the test fails and leaves everything in
+    place;
+  * the ``finally`` stops this test's own VICEs by handle and, only if
+    setup started and one of the interfaces still exists, runs the
+    *teardown* script after the same re-check.  It never runs the cleanup
+    script.  The teardown script signals no process and removes the three
+    interfaces; the repo copy also runs ``rm -f /tmp/vice_eth_*.rc`` for
+    every owner (so does the repo cleanup), while the hardened copy under
+    ``/usr/local/libexec`` does not.  The harness writes its own rc files
+    under ``$TMPDIR`` on macOS, not ``/tmp``.
+
+Residual race: a check and the script run it guards are two steps.  The
+window runs from shortly before the re-check (a foreign ``x64sc`` already
+launched but not listening yet is invisible to it) until the cleanup
+script's own port-by-port scan reaches that port; a foreign ``x64sc`` that
+starts listening in the ranges inside it is still signalled, and a rig that
+comes up in it, or that adopts the feth pair without leaving a pid file,
+still loses its interfaces.  Run this only when no other lane is about to
+start VICE and no rig is being brought up.
+
+With stock VICE the bridge VICEs are root children of ``sudo``; they are
+registered by the resolved ``x64sc`` PID, never the wrapper's.
+
 Probe shape vs. the Linux test:
   * /sys/class/net/<name>            -> ``ifconfig <name>`` returncode
   * /proc/<pid>/comm                 -> ``ps -p <pid> -o ucomm=``
@@ -47,7 +86,17 @@ from pathlib import Path
 
 import pytest
 
+from bridge_cleanup_guard import (
+    BenchProbes,
+    SharedBenchGuard,
+    SharedBenchInUse,
+    macos_probes,
+    port_ranges_from_script,
+)
+from live_fixture_teardown import attempt_steps, raise_teardown_failures
+
 from c64_test_harness.backends.vice_lifecycle import ViceConfig, ViceProcess
+from c64_test_harness.config import HarnessConfig
 from c64_test_harness.backends.vice_manager import PortAllocator
 
 try:  # pragma: no cover - import shape varies with sys.path on CI
@@ -63,6 +112,21 @@ def _helper(name: str) -> Path:
     path, _ok = bridge_platform.resolve_bridge_helper(name, conftest._canonical_repo_root())
     assert path is not None, f"no copy of {name} found"
     return Path(path)
+
+def _bench_probes() -> BenchProbes:
+    """The shared-bench readings (#554); replaced by fakes offline."""
+    return macos_probes()
+
+
+def _required_port_ranges() -> list[tuple[int, int]]:
+    """Ranges the cleanup script must be seen to scan, whatever it reads as.
+
+    The package's VICE port range is where other lanes' VICEs run; a
+    reading of the script that misses it would hide them from the guard.
+    """
+    cfg = HarnessConfig()
+    return [(cfg.vice_port_range_start, cfg.vice_port_range_end)]
+
 
 SENTINEL_PORT = 7031  # outside every harness range (6511-6531, 6560-6580)
 
@@ -297,9 +361,22 @@ class TestBridgeCleanupScopingMacos:
 
         setup_script = _helper("setup-bridge-feth-macos.sh")
         cleanup_script = _helper("cleanup-bridge-feth-macos.sh")
+        teardown_script = _helper("teardown-bridge-feth-macos.sh")
 
-        # 1. Bring the bridge up.
-        _run_sudo_script(setup_script)
+        # The ranges the cleanup would signal in, from the copy we would run.
+        try:
+            port_ranges = port_ranges_from_script(cleanup_script.read_text())
+        except (OSError, ValueError) as exc:
+            pytest.skip(
+                f"cannot read the port ranges {cleanup_script} scans ({exc}), so "
+                "cannot tell whose VICE it would signal"
+            )
+        guard = SharedBenchGuard(
+            _bench_probes(),
+            interfaces=(FETH0, FETH1, BRIDGE_NAME),
+            port_ranges=port_ranges,
+            required_ranges=_required_port_ranges(),
+        )
 
         sentinel_vice: ViceProcess | None = None
         sentinel_pid: int | None = None
@@ -308,8 +385,15 @@ class TestBridgeCleanupScopingMacos:
         cleanup_ran = False
         allocator: PortAllocator | None = None
         bridge_ports: list[int] = []
+        teardown_failures: list[tuple[str, BaseException]] = []
 
         try:
+            # 1. Bring the bridge up -- unless someone else is on the bench.
+            try:
+                guard.setup(lambda: _run_sudo_script(setup_script))
+            except SharedBenchInUse as busy:
+                pytest.skip(str(busy))
+
             # 2. Sentinel VICE on an out-of-range port, no ethernet.
             sentinel_config = ViceConfig(
                 port=SENTINEL_PORT,
@@ -375,6 +459,7 @@ class TestBridgeCleanupScopingMacos:
                         f"unwrapped launch PID {x64sc_pid} is not x64sc (port {port})"
                     )
                 bridge_pids.append(x64sc_pid)
+                guard.own_listener(port, x64sc_pid)
 
             # All three should be alive before cleanup.
             for pid in [sentinel_pid, *bridge_pids]:
@@ -395,9 +480,15 @@ class TestBridgeCleanupScopingMacos:
                 for p in bridge_procs
                 if p._proc is not None
             ]
-            for t in reapers:
-                t.start()
-            _run_sudo_script(cleanup_script, timeout=60.0)
+
+            def _run_cleanup() -> None:
+                for t in reapers:
+                    t.start()
+                _run_sudo_script(cleanup_script, timeout=60.0)
+
+            # Re-checked first: with a rig process or a listener we did not
+            # start in the ranges, this raises and the script is not run.
+            guard.cleanup(_run_cleanup)
             cleanup_ran = True
             for t in reapers:
                 t.join(timeout=10)
@@ -485,13 +576,19 @@ class TestBridgeCleanupScopingMacos:
                 except Exception:
                     pass
 
-            # Defensive final cleanup so next test starts clean.  Swallow
-            # errors -- assertions above have already recorded truth.
-            try:
-                _run_sudo_script(_helper("cleanup-bridge-feth-macos.sh"), timeout=60.0)
-                cleanup_ran = True
-            except Exception:
-                pass
+            # Take down what this test created: the teardown script (signals
+            # no process; see the module docstring for what the repo copy
+            # also deletes), only if setup started and an interface is still
+            # there, and only after the guard's re-check.  Never the cleanup
+            # script.
+            teardown_failures = attempt_steps([
+                (
+                    "bridge teardown",
+                    lambda: guard.teardown(
+                        lambda: _run_sudo_script(teardown_script, timeout=60.0)
+                    ),
+                ),
+            ])
 
             # Release allocator ports (harmless if already freed).
             if allocator is not None:
@@ -501,6 +598,7 @@ class TestBridgeCleanupScopingMacos:
                     except Exception:
                         pass
 
+        raise_teardown_failures("bridge teardown", teardown_failures)
         assert cleanup_ran, "cleanup script never completed"
 
         # 6. Coarse diff: final state should match baseline.

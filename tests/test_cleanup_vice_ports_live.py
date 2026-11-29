@@ -12,6 +12,38 @@ bridge scripts).  The test brings the bridge up itself (via
 ``scripts/setup-bridge-tap.sh``) rather than relying on it being
 pre-created, because the whole point is to observe a clean setup ->
 cleanup -> torn-down-state cycle.
+
+Shared bench (#554).  The cleanup script signals every ``x64sc`` listening
+in the harness port ranges, signals every ``dnsmasq`` whose command line
+names the test interfaces, and removes ``br-c64``/``tap-c64-0``/``tap-c64-1``
+and their FORWARD rules, whoever owns them.  So every script this test runs
+goes through ``bridge_cleanup_guard.SharedBenchGuard``, exactly as in the
+macOS twin: setup only when none of the interfaces exists, no such
+``dnsmasq`` is alive and nothing listens in the port ranges (else the test
+skips, having run nothing); the cleanup under test only after a re-check
+finds no such ``dnsmasq`` and no in-range listener other than the bridge
+VICEs this test started, and does find those (else the test fails and
+leaves everything in place); and the ``finally`` kills its own VICEs by
+handle and runs the *teardown* script only if setup started and an
+interface remains.  It never runs the cleanup script.
+
+What the guard does not cover:
+
+* Both the cleanup and the teardown script run ``rm -f /tmp/vice_eth_*.rc``
+  for every owner, and on Linux that is where ``ViceProcess`` writes its rc
+  file.  Another lane that has written one but whose ``x64sc`` has not read
+  it yet loses its ethernet configuration, and the guard cannot see that
+  lane because it is not listening yet.  The teardown script otherwise
+  removes the interfaces and FORWARD rules and signals no process.
+* Race: a check and the script run it guards are two steps.  The window
+  runs from shortly before the re-check (a foreign ``x64sc`` launched but
+  not listening yet is invisible) until the script's own scan reaches that
+  port; a foreign ``x64sc`` or ``dnsmasq`` that appears inside it is still
+  signalled.
+* With ``hidepid`` on ``/proc``, another user's ``dnsmasq`` is invisible to
+  the guard but not to the root script.
+* The guard's Linux probes have not been run on a Linux host yet; they are
+  exercised on fakes only.
 """
 from __future__ import annotations
 
@@ -26,13 +58,41 @@ from pathlib import Path
 
 import pytest
 
+from bridge_cleanup_guard import (
+    LINUX_INTERFACES,
+    BenchProbes,
+    SharedBenchGuard,
+    SharedBenchInUse,
+    linux_probes,
+    port_ranges_from_script,
+)
+from live_fixture_teardown import attempt_steps, raise_teardown_failures
+
 from c64_test_harness.backends.vice_lifecycle import ViceConfig, ViceProcess
+from c64_test_harness.config import HarnessConfig
 from c64_test_harness.backends.vice_manager import PortAllocator
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLEANUP_SCRIPT = REPO_ROOT / "scripts" / "cleanup-bridge-networking.sh"
 SETUP_SCRIPT = REPO_ROOT / "scripts" / "setup-bridge-tap.sh"
+TEARDOWN_SCRIPT = REPO_ROOT / "scripts" / "teardown-bridge-tap.sh"
+
+
+def _bench_probes() -> BenchProbes:
+    """The shared-bench readings (#554); replaced by fakes offline."""
+    return linux_probes()
+
+
+def _required_port_ranges() -> list[tuple[int, int]]:
+    """Ranges the cleanup script must be seen to scan, whatever it reads as.
+
+    The package's VICE port range is where other lanes' VICEs run; a
+    reading of the script that misses it would hide them from the guard.
+    """
+    cfg = HarnessConfig()
+    return [(cfg.vice_port_range_start, cfg.vice_port_range_end)]
+
 
 SENTINEL_PORT = 7031  # outside every harness range (6511-6531, 6560-6580)
 
@@ -170,8 +230,20 @@ class TestBridgeCleanupScoping:
 
         pre_state = _snapshot_net_state()
 
-        # 1. Bring the bridge up.
-        _run_sudo_script(SETUP_SCRIPT)
+        # The ranges the cleanup would signal in, from the script itself.
+        try:
+            port_ranges = port_ranges_from_script(CLEANUP_SCRIPT.read_text())
+        except (OSError, ValueError) as exc:
+            pytest.skip(
+                f"cannot read the port ranges {CLEANUP_SCRIPT.name} scans ({exc}), "
+                "so cannot tell whose VICE it would signal"
+            )
+        guard = SharedBenchGuard(
+            _bench_probes(),
+            interfaces=LINUX_INTERFACES,
+            port_ranges=port_ranges,
+            required_ranges=_required_port_ranges(),
+        )
 
         sentinel_vice: ViceProcess | None = None
         sentinel_pid: int | None = None
@@ -180,8 +252,15 @@ class TestBridgeCleanupScoping:
         cleanup_ran = False
         allocator: PortAllocator | None = None
         bridge_ports: list[int] = []
+        teardown_failures: list[tuple[str, BaseException]] = []
 
         try:
+            # 1. Bring the bridge up -- unless someone else is on the bench.
+            try:
+                guard.setup(lambda: _run_sudo_script(SETUP_SCRIPT))
+            except SharedBenchInUse as busy:
+                pytest.skip(str(busy))
+
             # 2. Sentinel VICE on an out-of-range port, no ethernet.
             sentinel_config = ViceConfig(
                 port=SENTINEL_PORT,
@@ -230,6 +309,7 @@ class TestBridgeCleanupScoping:
                 bp = p.pid
                 assert bp is not None
                 bridge_pids.append(bp)
+                guard.own_listener(port, bp)
 
             # All three should be alive before cleanup.
             for pid in [sentinel_pid, *bridge_pids]:
@@ -237,7 +317,9 @@ class TestBridgeCleanupScoping:
                 assert _is_x64sc(pid), f"PID {pid} is not x64sc pre-cleanup"
 
             # 4. Run the real cleanup script.  This is the core action.
-            _run_sudo_script(CLEANUP_SCRIPT, timeout=60.0)
+            # Re-checked first: with a foreign dnsmasq or a listener we did
+            # not start in the ranges, this raises and the script is not run.
+            guard.cleanup(lambda: _run_sudo_script(CLEANUP_SCRIPT, timeout=60.0))
             cleanup_ran = True
             # Settle + reap.  The cleanup script SIGKILLed the bridge
             # VICEs, but since pytest is their parent, their PIDs stay
@@ -312,13 +394,19 @@ class TestBridgeCleanupScoping:
                 except Exception:
                     pass
 
-            # Defensive final cleanup so next test starts clean.  Swallow
-            # errors -- assertions above have already recorded truth.
-            try:
-                _run_sudo_script(CLEANUP_SCRIPT, timeout=60.0)
-                cleanup_ran = True
-            except Exception:
-                pass
+            # Take down what this test created: the teardown script
+            # (interfaces and FORWARD rules, signals no process; it also
+            # deletes every /tmp/vice_eth_*.rc, see the module docstring),
+            # only if setup started and an interface is still there, and
+            # only after the guard's re-check.  Never the cleanup script.
+            teardown_failures = attempt_steps([
+                (
+                    "bridge teardown",
+                    lambda: guard.teardown(
+                        lambda: _run_sudo_script(TEARDOWN_SCRIPT, timeout=60.0)
+                    ),
+                ),
+            ])
 
             # Release allocator ports (harmless if already freed).
             if allocator is not None:
@@ -328,6 +416,7 @@ class TestBridgeCleanupScoping:
                     except Exception:
                         pass
 
+        raise_teardown_failures("bridge teardown", teardown_failures)
         assert cleanup_ran, "cleanup script never completed"
 
         # 6. Coarse diff: final state should match baseline.
