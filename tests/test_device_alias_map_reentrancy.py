@@ -149,7 +149,7 @@ def test_a_normaliser_that_folds_through_itself_reads_the_map(aliases):
             return da.fold_alias(dl._normalize_spelling(host), folding)
         print(json.dumps({{
             "spellings": da.configured_spellings({UID!r}, folding),
-            "calls": calls,
+            "calls": list(calls),
             "folds": folding("HTTP://{WIFI}/"),
         }}))
     """)
