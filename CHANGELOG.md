@@ -118,6 +118,32 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *What to do:* treat 3 as "power is on at the outlet, the board needs
     its power button", and 2 as refused or failed. See
     `docs/firmware_flashing.md`.
+- **Test gate: the bridge-cleanup live tests skip on a machine that is in
+  use** (PR #600; issue #554).
+  - *What changed:* `tests/test_cleanup_vice_ports_macos_live.py` and
+    `tests/test_cleanup_vice_ports_live.py` (`BRIDGE_CLEANUP_LIVE=1`) used
+    to run the bridge setup script and then the cleanup script
+    unconditionally. They now skip before setup, having run nothing, when
+    any of the bridge interfaces already exists (macOS `feth0`, `feth1`,
+    `bridge10`; Linux `tap-c64-0`, `tap-c64-1`, `br-c64`), when a rig
+    process is alive (macOS: a pid file under `/var/run/c64-harness` names
+    a live process, or cannot be read; Linux: a `dnsmasq` bound to the
+    test interfaces), when a VICE they did not start listens in the port
+    ranges the cleanup script scans, or when the ranges read from that
+    script cannot be read or do not cover the harness's configured VICE
+    port range. If a rig process or a foreign listener appears after
+    setup, the test fails without running the cleanup and leaves the
+    bridge up. On exit the tests stop only the VICEs they started and run
+    the teardown script, which removes the interfaces, only if they set
+    the bridge up; they no longer run the cleanup script a second time.
+    The scripts themselves are unchanged.
+  - *Who is affected:* anyone who runs these two live tests on a shared
+    machine, or who expects them to run while a bridge, a rig or another
+    VICE is up.
+  - *What to do:* run them on a quiet machine with the bridge down. The
+    skip or failure reason names the blocker. After a failure that left
+    the bridge up, take it down by hand once the other user is done. See
+    `docs/development.md` § "Live test gates".
 
 ### Additions
 
