@@ -678,9 +678,29 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
   `product` (#577):
   - "Ultimate 64" and "Ultimate 64 Elite": a graceful
     `poweroff(confirm_irrecoverable=True)`, then the cut (`--no-graceful`
-    skips the poweroff). The source shows only that both switch off
-    through the same power register; that they power up again after the
-    cut is not measured (#576).
+    skips the poweroff). **The board is then expected to stay off until
+    its power button is pressed, with or without the poweroff.** Basis:
+    the repo owner's two statements about the U64E hardware (2026-11-28):
+    a software poweroff is simply off and a power cut after it does not
+    change that; and after a plain cut with no poweroff the board does
+    not power on when power returns. Neither is measured on this bench
+    (#576's paired runs were not made), and the non-Elite "Ultimate 64"
+    is covered only because the source shows both names switching off
+    through the same power register. The run says this before it sends
+    or switches anything and again once the outlet is back on, sets
+    `expect_off_until_button` in its record, and still waits for
+    `/v1/info` (240 s): press the button in that time and it ends `ok`,
+    exit 0 (with `--expect-hash`, only if it answers with that hash). If
+    nothing at all answers, the command prints the record with result
+    `off-awaiting-button` and exits **3**, with the outlet on
+    (`outlet_cycle` raises `OutletStaysOffError`, an `OutletError` that
+    carries the record). In this script 3 means only that; a lock timeout
+    exits 2. An unattended caller must not expect a U64-line board back
+    from a cycle.
+  - A board of any product that answers after the cycle with another
+    hash than `--expect-hash` is running: exit 2, both hashes named, and
+    no advice to press anything (the power button of a running U64
+    switches it off).
   - "C64 Ultimate" and "Ultimate 64-II": the cut only, unless
     `--c64u-poweroff` is given. A poweroff stores last-state OFF in the
     module, so the machine then comes back only with power-on mode ON.
