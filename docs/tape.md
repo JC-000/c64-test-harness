@@ -76,11 +76,19 @@ tests run against a fake built from that reading.
 `tests/test_tape_vice_live.py` checks the TAP encoder against a real KERNAL
 under VICE and had not been run when this page was written.
 
+`tape_capture_cancel` (#594) has never been run on a device. The key that
+cancels the name prompt and what the firmware does after it are read from
+1541ultimate upstream master `9709c50b2`; the offline tests
+(`tests/test_ultimate64_tape_cancel.py`) run against a fake built from that
+reading. The live module has one test for it; like the rest of that module
+it has never run.
+
 ## The pieces
 
 | What | Where |
 |---|---|
 | `tape_require_supported`, `tape_capture_start`, `tape_capture_stop`, `tape_play`, `tape_stop`, `tape_status`, `tape_load_and_verify` | `c64_test_harness.backends.ultimate64_tape` (package-root exports) |
+| `tape_capture_cancel` (#594) | `c64_test_harness.backends.ultimate64_tape` (package-root exports) |
 | `build_tap_from_prg`, `parse_tap`, `build_tap`, `decode_tap_blocks`, `tape_test_program` | `c64_test_harness.tape` (package-root exports) |
 | `build_tape_pulse_stimulus`, `run_tape_stimulus`, `cassette_buffer_reserved` | `c64_test_harness.tape` (package-root exports) |
 
@@ -113,6 +121,10 @@ under VICE and had not been run when this page was written.
 - **One ENTER per change.** The ENTER that creates the capture file, starts
   the tape, or pauses/stops it is sent once and its effect read from a fresh
   connection. It is never resent.
+- **The cancel key goes only into the name prompt.** `tape_capture_cancel`
+  sends one RUN/STOP (`$11`) after it has read an empty name prompt on the
+  screen, reads the screen again, and never sends it twice. In the browser
+  the same key is another command.
 
 ## The menu, as read from source
 
@@ -124,7 +136,8 @@ under VICE and had not been run when this page was written.
 | Tape, a tape playing | `Pause Tape Playback` | `tape_controller.cc:77` |
 | Tape, a tape paused | `Resume Tape Playback`, `Stop Tape Playback` | `tape_controller.cc:78-79` |
 | a `.tap` file's context menu | `Enter (index)`, `Run Tape`, `Write to Tape`, `Start Tape` | `filetype_tap.cc:153-159` |
-| name prompt | `Give name for tap file..` (22 characters) | `tape_recorder.cc:335` |
+| name prompt | `Give name for tap file..` (22 characters) | `tape_recorder.cc:382` |
+| name prompt, cancelled | RUN/STOP (`$11`): no file, no capture | `ui_elements.cc:438-440`, `tape_recorder.cc:382-383` (upstream master `9709c50b2`) |
 | after Finish | popup `Tape capture stopped.` (Ok) | `tape_recorder.cc:75` |
 
 What follows from the source:
@@ -205,6 +218,40 @@ A KERNAL `SAVE` to device 1 also produces a recording (the recorder holds the
 sense line, so the KERNAL sees the keys as pressed). Its pulses are the
 KERNAL's own; decode the capture with `decode_tap_blocks`. If you go that way,
 see the cassette buffer section below.
+
+## Cancelling a capture at the name prompt
+
+`tape_capture_cancel(host, directory)` walks the capture path without
+recording anything: it browses into *directory*, chooses Tape >
+`Capture save to TAP` by name, reads the empty name prompt on the screen,
+cancels it with one RUN/STOP, sees the prompt gone and closes the session.
+Then a fresh connection must show no capture running and the directory must
+hold no name it did not hold before; otherwise it raises
+`TapeCancelVerifyError` (`.status`, `.new_files`) and stops or deletes
+nothing. Nothing is typed into the prompt. The directory rules are those of a
+capture: not `/Temp`, not `/Flash`, and it must exist.
+
+```python
+from c64_test_harness import DeviceLock, tape_capture_cancel
+
+with DeviceLock(host):
+    res = tape_capture_cancel(host, "/USB1/captures")   # TapeCancelResult
+    assert not res.status.recording
+```
+
+The same check runs when the menu step itself fails after its session was
+opened (no prompt appeared, a popup opened instead, the prompt stayed after
+the key): the capture item may have been entered by then. If the check finds
+a capture or a new name, `TapeCancelVerifyError` is raised from the step's
+error; if it finds nothing, the step's error is raised unchanged.
+
+By source, RUN/STOP ends the prompt without a result
+(`UIStringEdit::poll`, `ui_elements.cc:438-440`), and the recorder opens a
+file only for a positive result with a name (`TapeRecorder::request_file`,
+`tape_recorder.cc:382-383`; upstream master `9709c50b2`), so it creates
+nothing and starts nothing.
+
+Not run on a device.
 
 ## Playing a tape and proving it
 

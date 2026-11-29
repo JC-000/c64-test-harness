@@ -18,6 +18,8 @@ What it does, on the first removable volume the device lists (never
 1. reads the Tape task menu (nothing recording, nothing playing);
 2. a dry run of a capture start and of "Start Tape": the items exist under
    the names the source gives and can be highlighted;
+   then a capture cancelled at its name prompt (#594): the prompt opens,
+   one RUN/STOP closes it, nothing records and no file appears;
 3. a capture: starts "Capture save to TAP" to a named file, runs the pulse
    stimulus on the C64, stops the capture and checks the file's size,
    header and pulse lengths;
@@ -62,6 +64,7 @@ from c64_test_harness.backends.ultimate64_tape import (
     TapeCapture,
     TapeCaptureNotOfferedError,
     TapeUnsupportedError,
+    tape_capture_cancel,
     tape_capture_start,
     tape_capture_stop,
     tape_load_and_verify,
@@ -207,6 +210,19 @@ def test_capture_and_start_tape_items_exist_under_their_source_names(rig):
     res = tape_play(_HOST, path, dry_run=True)
     assert "Start Tape" in res.menu, res.menu
     assert not tape_status(_HOST).playing
+
+
+def test_a_capture_cancelled_at_the_name_prompt_records_nothing(rig):
+    """#594, never run. ``tape_capture_cancel`` raises unless the prompt
+    opened empty, went away after one RUN/STOP, and a fresh connection then
+    showed no capture and no new name in the directory. Should it fail with
+    a capture running, the rig's teardown stops it; a file under a name
+    this module does not know is named in the error and is left."""
+    tgt, directory, _ = rig
+    res = tape_capture_cancel(_HOST, directory)
+    assert "Capture save to TAP" in res.menu, res.menu
+    assert not res.status.recording, res.status.items
+    assert not tape_status(_HOST).recording
 
 
 def test_capture_records_the_stimulus_pulses(rig):

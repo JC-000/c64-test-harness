@@ -823,6 +823,13 @@ def test_nothing_is_typed_unless_an_empty_prompt_opened(make, held, mode, exc):
     assert "o" not in [k for s in fake.sessions for k in s.keys]
 
 
+def test_a_popup_instead_of_the_prompt_is_recorded_among_the_seen_messages(make, held):
+    fake, menu, storage = make(capture_prompt="popup:Disk is write protected")
+    with pytest.raises(ut.TapeMenuRejectedError):
+        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+    assert menu._seen_messages[-1] == "Disk is write protected"
+
+
 def test_require_supported_reads_a_running_capture_as_supported(make, held):
     fake, menu, storage = make()
     fake.recording = "/USB1/x.tap"

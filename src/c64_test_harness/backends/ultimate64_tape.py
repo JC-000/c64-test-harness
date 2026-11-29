@@ -44,6 +44,9 @@ Menu (:mod:`.ultimate64_remote_menu`) and checks files with ``storage_*``.
 * :func:`tape_capture_start` / :func:`tape_capture_stop`: record the
   cassette **write** line to a named ``.tap`` file and report the file's
   path, size and status.
+* :func:`tape_capture_cancel`: choose "Capture save to TAP", see the name
+  prompt, and cancel it, so that nothing is recorded and no file is created
+  (#594). Not run on a device.
 * :func:`tape_play` / :func:`tape_stop`: start a ``.tap`` playing and stop it.
 * :func:`tape_status`: what the Tape task menu shows right now.
 * :func:`tape_load_and_verify`: type ``LOAD``, start the tape, wait the load
@@ -69,7 +72,10 @@ Tape, a tape paused          ``Resume Tape Playback``,                   ``tape_
                              ``Stop Tape Playback``
 a ``.tap`` file's menu       ``Enter (index)``, ``Run Tape``,            ``filetype_tap.cc:153-159``
                              ``Write to Tape``, ``Start Tape``
-name prompt                  ``Give name for tap file..``                ``tape_recorder.cc:335``
+name prompt                  ``Give name for tap file..``                ``tape_recorder.cc:382``
+name prompt, cancelled       RUN/STOP (``$11``): no file, no capture     ``ui_elements.cc:438-440``,
+                                                                         ``tape_recorder.cc:382-383``
+                                                                         (upstream master 9709c50b2)
 after Finish                 popup ``Tape capture stopped.`` (Ok)        ``tape_recorder.cc:75``
 ===========================  ==========================================  ==============================
 
@@ -117,6 +123,9 @@ How the firmware behaves, as read:
 * **A name is 1..18 letters, digits,** ``_`` **or** ``-``; the firmware adds
   ``.tap``. Each character typed into the prompt is read back before the
   next, and the ENTER that creates the file is sent once.
+* **The cancel key goes only into the name prompt.** RUN/STOP is sent once,
+  after an empty prompt has been read on the screen, and the screen is read
+  again afterwards; in the browser the same key is another command.
 * **No memory or screen reads while the C64 does cassette I/O** (#573):
   :func:`tape_load_and_verify` sleeps for the tape's playing time and reads
   afterwards.
@@ -171,6 +180,8 @@ from .ultimate64_temp_gc import lock_held_for, lock_shell_refusal
 
 __all__ = [
     "TAPE_NAME_MAX",
+    "TapeCancelResult",
+    "TapeCancelVerifyError",
     "TapeCapture",
     "TapeCaptureNotStoppedError",
     "TapeCaptureResult",
@@ -181,6 +192,7 @@ __all__ = [
     "TapeStatus",
     "TapeUnsupportedError",
     "Ultimate64TapeMenu",
+    "tape_capture_cancel",
     "tape_capture_start",
     "tape_capture_stop",
     "tape_load_and_verify",
@@ -283,6 +295,23 @@ class TapeCaptureNotStoppedError(Ultimate64RemoteMenuError):
     delete it; read :func:`tape_status` and the device's own menu first."""
 
 
+class TapeCancelVerifyError(Ultimate64RemoteMenuError):
+    """The name prompt was cancelled, yet the device does not look untouched.
+
+    :ivar status: the Tape menu a fresh session showed afterwards.
+    :ivar new_files: names in the directory that were not there before.
+
+    Nothing is deleted or stopped for you: if ``status.recording``, stop the
+    capture with the Tape menu before touching a file.
+    """
+
+    def __init__(self, message: str, *, status: "TapeStatus",
+                 new_files: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.status = status
+        self.new_files = new_files
+
+
 @dataclass(frozen=True)
 class TapeStatus:
     """What the Tape task menu shows from the browser root.
@@ -360,6 +389,20 @@ class TapeCaptureResult:
     @property
     def ok(self) -> bool:
         return self.status == "ok"
+
+
+@dataclass(frozen=True)
+class TapeCancelResult:
+    """What :func:`tape_capture_cancel` found once the session was closed.
+
+    *menu* is the Tape submenu as read before the capture item was chosen,
+    *status* the Tape menu on a fresh session afterwards (not recording, or
+    the call would have raised).
+    """
+
+    directory: str
+    menu: tuple[str, ...]
+    status: TapeStatus
 
 
 @dataclass(frozen=True)
@@ -651,6 +694,64 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
             f"{_UNSUPPORTED_HINT}", product=product, screen=view.rows)
 
     # -- capture --------------------------------------------------------------
+    def _highlight_capture(self, sess: Any, parts: list[str], what: str) -> tuple[str, ...]:
+        """Browse into *parts*, open Tape and highlight the capture item."""
+        self._enter_directory(sess, parts)
+        sub = self._open_tape(sess, what)
+        if sub is None:
+            view = self._view(sess)
+            product = _product(view.rows)
+            raise TapeUnsupportedError(
+                f"{what}: {product} lists no 'Tape' category in this directory. "
+                f"{_UNSUPPORTED_HINT} On a product that has a recorder this means the "
+                "directory is not writable.", product=product, screen=view.rows)
+        return _rm._labels(self._highlight(sess, ACTION_CAPTURE, "the Tape task menu"))
+
+    def _enter_capture_prompt(self, sess: Any, what: str) -> None:
+        """ENTER on the highlighted capture item; an empty name prompt must open."""
+        sess.press("ENTER")
+        view = self._view(sess)
+        if view.popup is not None:
+            self._seen_messages.append(view.popup.message)
+            raise TapeMenuRejectedError(
+                f"{what}: the firmware showed {view.popup.message!r} instead of the "
+                "name prompt", popup=view.popup.message, screen=view.rows)
+        if read_string_box(sess.screen, NAME_PROMPT) != "":
+            raise RemoteMenuUnexpectedScreenError(
+                f"{what}: no empty {NAME_PROMPT!r} prompt after choosing "
+                f"{ACTION_CAPTURE!r}; nothing typed, not resending", screen=view.rows)
+
+    def cancel_capture_prompt(self, parts: list[str]) -> tuple[str, ...]:
+        """Tape > "Capture save to TAP" in directory *parts*, cancelled at the prompt.
+
+        Chooses the item by name, reads the empty name prompt on the screen,
+        sends one RUN/STOP, reads the screen again (the prompt must be gone)
+        and closes the session. Nothing is typed and no ENTER follows, so the
+        firmware opens no file and starts nothing
+        (``TapeRecorder::request_file`` needs a positive result and a name;
+        source-read, see the module docstring). Returns the Tape submenu's
+        labels as read.
+
+        The session is closed on every path; closing one abandons a prompt
+        that is still showing. This method does not look at the device
+        afterwards: :func:`tape_capture_cancel` does, on the failure paths
+        too.
+        """
+        what = f"cancelled tape capture prompt in /{'/'.join(parts)}"
+        sess = self._open(what)
+        try:
+            labels = self._highlight_capture(sess, parts, what)
+            self._enter_capture_prompt(sess, what)
+            sess.cancel_box()
+            if read_string_box(sess.screen, NAME_PROMPT) is not None:
+                raise RemoteMenuNavigationError(
+                    f"{what}: the name prompt is still showing after one RUN/STOP; not "
+                    "sending it again. Closing the session abandons the prompt.",
+                    screen=self._view(sess).rows)
+        finally:
+            sess.close()
+        return labels
+
     def start_capture(self, parts: list[str], name: str, *, dry_run: bool = False,
                       verify_timeout: float | None = None) -> tuple[str, ...]:
         """Tape > "Capture save to TAP" in directory *parts*, named *name*.
@@ -664,30 +765,10 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
         once = _rm._Once()
         sess = self._open(what)
         try:
-            self._enter_directory(sess, parts)
-            sub = self._open_tape(sess, what)
-            if sub is None:
-                view = self._view(sess)
-                product = _product(view.rows)
-                raise TapeUnsupportedError(
-                    f"{what}: {product} lists no 'Tape' category in this directory. "
-                    f"{_UNSUPPORTED_HINT} On a product that has a recorder this means the "
-                    "directory is not writable.", product=product, screen=view.rows)
-            menu = self._highlight(sess, ACTION_CAPTURE, "the Tape task menu")
-            labels = _rm._labels(menu)
+            labels = self._highlight_capture(sess, parts, what)
             if dry_run:
                 return labels
-            sess.press("ENTER")
-            view = self._view(sess)
-            if view.popup is not None:
-                self._seen_messages.append(view.popup.message)
-                raise TapeMenuRejectedError(
-                    f"{what}: the firmware showed {view.popup.message!r} instead of the "
-                    "name prompt", popup=view.popup.message, screen=view.rows)
-            if read_string_box(sess.screen, NAME_PROMPT) != "":
-                raise RemoteMenuUnexpectedScreenError(
-                    f"{what}: no empty {NAME_PROMPT!r} prompt after choosing "
-                    f"{ACTION_CAPTURE!r}; nothing typed, not resending", screen=view.rows)
+            self._enter_capture_prompt(sess, what)
             for i, ch in enumerate(name):
                 sess.type_char(ch)
                 # Checked after every character, so also before the next one
@@ -905,6 +986,73 @@ def tape_capture_start(host: str, directory: str, name: str, *, dry_run: bool = 
             "(tape_capture_stop)")
     driver.start_capture(parts, name, dry_run=dry_run, verify_timeout=verify_timeout)
     return TapeCapture(directory, name, path, not dry_run)
+
+
+def tape_capture_cancel(host: str, directory: str, *,
+                        menu: Ultimate64TapeMenu | None = None) -> TapeCancelResult:
+    """Open "Capture save to TAP" in *directory* and cancel at the name prompt (#594).
+
+    Checks, before any menu key: the lock; *directory* (``ValueError`` for
+    ``/Temp``, ``/Flash`` and any path the storage helpers refuse to
+    write); that it exists (``FileNotFoundError``); that no capture is
+    already running. Then it browses into *directory*, chooses Tape >
+    "Capture save to TAP" by name, reads the empty name prompt on the
+    screen, cancels it with one RUN/STOP, sees the prompt gone and closes
+    the session.
+
+    **Afterwards the device is checked from a fresh connection**: the Tape
+    menu must not show a capture running, and *directory* must hold no name
+    it did not hold before. That check also runs when the menu step itself
+    failed after the session was opened (no prompt, a popup instead, a
+    prompt that stayed): the capture item may have been entered by then, so
+    "nothing was recorded" is read from the device on those paths as well.
+    If the check fails there, :class:`TapeCancelVerifyError` is raised from
+    the step's error; if it passes, the step's error is raised unchanged.
+
+    Nothing is typed into the prompt and nothing is stopped or deleted.
+    Not run on a device; the cancel key and what the firmware does with it
+    are read from source (see the module docstring).
+
+    :raises TapeUnsupportedError: the directory lists no Tape category.
+    :raises TapeMenuRejectedError: a popup opened instead of the prompt.
+    :raises RemoteMenuNavigationError: the prompt stayed after the cancel
+        key (not resent; closing the session abandons it).
+    :raises TapeCancelVerifyError: a capture is running or a file appeared
+        (``.status``, ``.new_files``).
+    """
+    _require_lock(host, "tape_capture_cancel")
+    parts, _ = _capture_target(directory, "probe")
+    before = {_ascii_fold(e.name) for e in storage_list_dir(host, directory)}
+    driver = _menu(host, menu)
+    if driver.tape_status().recording:
+        raise Ultimate64RemoteMenuError(
+            f"a tape capture is already running on {host}; the Tape menu offers no "
+            f"{ACTION_CAPTURE!r} until it is stopped (tape_capture_stop)")
+
+    def untouched() -> TapeStatus:
+        status = driver.tape_status()
+        new = tuple(e.name for e in storage_list_dir(host, directory)
+                    if _ascii_fold(e.name) not in before)
+        if status.recording or new:
+            raise TapeCancelVerifyError(
+                f"the name prompt in {directory} on {host} was to be cancelled, yet "
+                f"afterwards the Tape menu shows {list(status.items)} and the "
+                f"directory holds new names {list(new)}. Nothing was stopped or "
+                "deleted.", status=status, new_files=new)
+        return status
+
+    try:
+        labels = driver.cancel_capture_prompt(parts)
+    except Ultimate64RemoteMenuError as step_exc:
+        try:
+            untouched()
+        except TapeCancelVerifyError as verify_exc:
+            raise verify_exc from step_exc
+        except Exception as exc:  # noqa: BLE001 -- the step's error is the one to report
+            _log.error("Remote Menu on %s: the check after the failed cancel step could "
+                       "not be made: %s", host, exc)
+        raise
+    return TapeCancelResult(directory, labels, untouched())
 
 
 def tape_capture_stop(host: str, capture: TapeCapture, *, read_file: bool = True,
