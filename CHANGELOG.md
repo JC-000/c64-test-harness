@@ -44,6 +44,22 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     its argument from the first one's registers included.
   - *What to do:* read results from the dict `jsr()` returns, or pass
     `preserve_state=False` where the routine's registers must carry over.
+- **The alias-map readers no longer hang on `normalize_device_host`** (PR
+  #601, 7ec3e9d; issue #557).
+  - *What changed:* `configured_spellings`, `configured_unique_id` and
+    `fold_alias` in `backends/device_aliases.py` used to hang when given
+    `normalize_device_host` on the first read of the device alias map in a
+    process. The map is now read outside its cache lock and published
+    under it. It is still fixed once per process; threads that race the
+    very first read may each read the file, and the first complete map is
+    the one every thread gets. The docs now state that these readers take
+    `normalize_device_host` or the spelling-only normaliser and nothing
+    else: the map is built with the first caller's normaliser and later
+    callers' are ignored (#602).
+  - *Who is affected:* callers of these three functions, and anyone who
+    worked around the hang.
+  - *What to do:* pass `normalize_device_host`; a workaround is no longer
+    needed. See `docs/device_locking.md` § "Multi-interface devices".
 - **`scripts/ram_run_u64.py` and the `flash_esp` CLI honour a lock shell**
   (PR #587, 9548e9c).
   - *What changed:* a process whose ancestor holds the device's `DeviceLock`
