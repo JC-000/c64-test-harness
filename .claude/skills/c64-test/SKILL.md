@@ -419,7 +419,7 @@ Read `PATTERNS.md` for the full list. The most common mistakes:
 
 2. **PETSCII filename case**: Use **lowercase** `c64_name` in `DiskImage.write_file()` so filenames match what the C64 keyboard generates (unshifted PETSCII $41-$5A).
 
-3. **After direct jsr() tests, the program's RAM state is whatever the routines left** — `jsr()` restores the CPU registers (`PC`/`SP`/`FL`/`A`/`X`/`Y`) by default (`preserve_state=True`), so the CPU resumes the interrupted instruction stream with its own registers, but no byte the routines wrote is restored (and nothing is restored on timeout). To cross-validate with the UI from a known state, restart with `send_text(transport, "RUN")` + `send_key(transport, "\r")`.
+3. **After direct jsr() tests, the program's RAM state is whatever the routines left** — `jsr()` restores the CPU registers (`PC`/`SP`/`FL`/`A`/`X`/`Y`) by default (`preserve_state=True`), so the CPU resumes the interrupted instruction stream with its own registers, but no byte the routines wrote is restored (and nothing is restored on timeout). To cross-validate with the UI afterwards, return to BASIC through the warm start before typing `RUN`: a bare `resume()` continues the running program, which ignores the typing (PATTERNS.md § "Program State After jsr()").
 
 4. **`jsr()` is event-based, not polling** — it uses `wait_for_stopped()` internally. There is no `poll_interval` parameter. The binary monitor pushes async breakpoint events when a checkpoint fires.
 
