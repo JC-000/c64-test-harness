@@ -651,7 +651,7 @@ The reasons for each never-touch store, the precedence rules and the live covera
 hosts = ["192.0.2.81", "192.0.2.83"]
 ```
 
-Every listed spelling then shares one lockfile and one `/Temp` ledger, `uid-abc123`. The map is local configuration, read once per process, with no network I/O on the lock path; a broken map raises `DeviceAliasConfigError` before anything is locked or sent. Once a lane holds the lock, the client and the free `liveness_probe` catch three cases the map alone cannot prevent:
+Every listed spelling then shares one lockfile and one `/Temp` ledger, `uid-abc123`. The map is local configuration, fixed once per process, with no network I/O on the lock path; a broken map raises `DeviceAliasConfigError` before anything is locked or sent. Once a lane holds the lock, the client and the free `liveness_probe` catch three cases the map alone cannot prevent:
 
 - the device is reached under an unlisted second key, held by another lane the device has answered under that key;
 - a listed raw address is held by a process on an older harness, or flocked directly by a wrapper (possibly this process's own parent);
