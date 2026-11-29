@@ -164,6 +164,35 @@ def test_only_a_silent_u64_line_board_gets_the_stay_off_outcome(env, host, befor
     assert not isinstance(e.value, po.OutletStaysOffError) and plug.on
 
 
+def _fake_time():
+    """sleep and clock for a wait that has to run out: the clock moves only when the code under test sleeps."""
+    t = [0.0]
+    return {"sleep": lambda s: t.__setitem__(0, t[0] + s), "clock": lambda: t[0]}
+
+
+@pytest.mark.parametrize("host, before, kw, absent", [
+    ("u64e", u64e("f1a5bed00"), {}, "power button"),
+    ("u64e", u64e("f1a5bed00"), {"graceful": False}, "power button"),
+    ("c64u", info("f1a5bed00"), {}, "power-on mode"),
+    ("c64u", info("f1a5bed00"), {"c64u_poweroff": True}, "power-on mode"),
+], ids=["u64e", "u64e-no-poweroff", "c64u", "c64u-after-poweroff"])
+def test_a_board_that_answers_with_another_hash_is_up_and_is_not_told_to_be_powered_on(env, host, before, kw, absent):
+    """--expect-hash after the cycle, and the bound board answers on another build for the whole wait: it is ON.
+    That is a failed cycle naming both hashes, never the stay-off outcome, and nothing in it sends the operator to
+    the power button (which would switch a running U64 off) or to the power-on mode."""
+    ev = env
+    plug = Plug(ev)
+    after = dict(before, git_commit_hash="0123456789")
+    with pytest.raises(po.OutletError) as e:
+        cycle(ev, plug, Client(ev, plug, before, after), host=host, expect_git_hash="f1a5bed00", up_timeout=10,
+              **_fake_time(), **kw)
+    msg = str(e.value)
+    assert not isinstance(e.value, po.OutletStaysOffError)
+    assert "0123456789" in msg and "f1a5bed00" in msg
+    assert absent not in msg and "powers up by itself" not in msg, msg
+    assert plug.on and ev[-1] == ("release",)
+
+
 def test_a_u64e_that_did_not_answer_before_the_cycle_is_not_called_a_u64e(env):
     """REST down before the cut: the product was never read, so the stay-off outcome is not claimed for it."""
     ev = env
