@@ -44,8 +44,12 @@ VICE the bridge VICEs are root children whose ports ``lsof`` cannot read, so
 there the only proof that ``lsof`` works is the self-listener check, which
 shows it can read this process, not another one; the patched build, which
 runs as this user, gets the cross-process proof.  The range reading has a
-control of the same kind: the cleanup re-check refuses unless every port
-this test started a VICE on lies inside the ranges read from the script.
+control of the same kind, in two parts: setup and every re-check refuse
+unless the ranges read from the script cover the ranges the caller requires
+(the live tests require ``HarnessConfig``'s VICE port range, where other
+lanes' VICEs run), and the cleanup re-check refuses unless every port this
+test started a VICE on lies inside them.  A range the script scans that is
+neither of those would still be missed by a reading that is too narrow.
 
 Residuals, which this cannot close from the test side:
 
@@ -157,9 +161,12 @@ def port_ranges_from_script(text: str) -> list[tuple[int, int]]:
     or one is malformed.
 
     This is a reading of shell source, so it can still be too narrow for a
-    copy that spells its port loop some other way next to an unrelated
-    ``for ... seq`` loop.  The cleanup re-check therefore also requires
-    this test's own VICE ports to lie inside what was read here.
+    copy that spells part of its port loop some other way.  The guard
+    therefore checks the reading against the two ranges it knows the
+    script must scan: the caller's *required_ranges* (the live tests pass
+    ``HarnessConfig``'s VICE port range) at setup and at every re-check,
+    and this test's own VICE ports at the cleanup re-check.  What is left:
+    a range the script scans that is neither of those is still missed.
     """
     ranges: list[tuple[int, int]] = []
 
@@ -189,6 +196,15 @@ def port_ranges_from_script(text: str) -> list[tuple[int, int]]:
 
 def _in_ranges(port: int, ranges: PortRanges) -> bool:
     return any(lo <= port <= hi for lo, hi in ranges)
+
+
+def uncovered_ranges(required: PortRanges, ranges: PortRanges) -> list[tuple[int, int]]:
+    """The *required* ranges that *ranges* do not cover port for port."""
+    return [
+        (lo, hi)
+        for lo, hi in required
+        if not all(_in_ranges(port, ranges) for port in range(lo, hi + 1))
+    ]
 
 
 def foreign_listeners(
@@ -267,6 +283,7 @@ def bench_blockers(
     interfaces: Sequence[str],
     port_ranges: PortRanges,
     owned: Iterable[tuple[int, int]] = (),
+    required_ranges: PortRanges = (),
     check_interfaces: bool,
     expect_owned: bool = False,
 ) -> list[str]:
@@ -276,8 +293,16 @@ def bench_blockers(
     someone else's) and false afterwards (they exist because we made them).
     *expect_owned* is true when this test's VICEs are running: each must
     then appear in the listener reading, or the reading is not trusted.
+    *required_ranges* are ranges the cleanup script is known to scan
+    whatever its source reads as: *port_ranges* must cover them.
     """
     reasons: list[str] = []
+    for lo, hi in uncovered_ranges(required_ranges, port_ranges):
+        reasons.append(
+            f"the port ranges read from the cleanup script ({list(port_ranges)}) "
+            f"do not cover {lo}-{hi}, where other lanes' VICEs run, so that "
+            "reading cannot be trusted"
+        )
     if check_interfaces:
         try:
             present = set(probes.interfaces())
@@ -343,10 +368,12 @@ class SharedBenchGuard:
         *,
         interfaces: Sequence[str],
         port_ranges: PortRanges,
+        required_ranges: PortRanges = (),
     ) -> None:
         self._probes = probes
         self._interfaces = tuple(interfaces)
         self._port_ranges = tuple(port_ranges)
+        self._required_ranges = tuple(required_ranges)
         self._owned: set[tuple[int, int]] = set()
         self.setup_started = False
         #: The reasons of the first refusal, once one has happened.
@@ -362,6 +389,7 @@ class SharedBenchGuard:
             self._probes,
             interfaces=self._interfaces,
             port_ranges=self._port_ranges,
+            required_ranges=self._required_ranges,
             check_interfaces=True,
         )
         if reasons:
@@ -381,6 +409,7 @@ class SharedBenchGuard:
                 interfaces=self._interfaces,
                 port_ranges=self._port_ranges,
                 owned=self._owned,
+                required_ranges=self._required_ranges,
                 check_interfaces=False,
                 expect_owned=expect_owned,
             )

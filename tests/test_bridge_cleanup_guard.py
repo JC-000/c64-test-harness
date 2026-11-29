@@ -230,6 +230,93 @@ def test_cleanup_refused_when_our_own_port_is_outside_the_ranges_read():
     assert calls == []
 
 
+def test_cleanup_refused_when_any_of_our_ports_is_outside_the_ranges_read():
+    # Every registered port is checked, not only the first.
+    bench = Bench()
+    g = SharedBenchGuard(bench.probes(), interfaces=IFACES, port_ranges=[(6560, 6580)])
+    g.setup(lambda: bench.interfaces.update(IFACES))
+    g.own_listener(6560, 100)
+    g.own_listener(6600, 101)
+    bench.listeners = [Listener(6560, 100), Listener(6600, 101)]
+    calls, run = _recorder()
+    with pytest.raises(ForeignActivityError, match="port 6600 is outside"):
+        g.cleanup(run("cleanup"))
+    assert calls == []
+    assert len(g.refused) == 1    # 6560 is in range and is not reported
+
+
+# A copy whose reading covers the bridge range, where this test's own VICEs
+# run, but misses the range other lanes' VICEs run in.
+_MISSES_THE_VICE_RANGE = """\
+#!/bin/bash
+for port in {6511..6531}; do kill_listener "$port"; done
+for port in $(seq 6560 6580); do kill_listener "$port"; done
+"""
+_VICE_RANGE = [(6511, 6531)]
+
+
+def _guard_requiring(bench, ranges, required=_VICE_RANGE):
+    return SharedBenchGuard(
+        bench.probes(), interfaces=IFACES, port_ranges=ranges, required_ranges=required
+    )
+
+
+def test_setup_refused_when_the_ranges_read_do_not_cover_a_required_range():
+    ranges = port_ranges_from_script(_MISSES_THE_VICE_RANGE)
+    assert ranges == [(6560, 6580)]
+    bench = Bench()
+    bench.listeners = [Listener(6511, 555)]     # foreign, outside the reading
+    calls, run = _recorder()
+    g = _guard_requiring(bench, ranges)
+    with pytest.raises(SharedBenchInUse, match="do not cover 6511-6531"):
+        g.setup(run("setup"))
+    assert calls == [] and not g.setup_started
+
+
+@pytest.mark.parametrize(
+    "ranges",
+    [[(6512, 6531), (6560, 6580)], [(6511, 6530)], [(6511, 6520), (6522, 6531)]],
+)
+def test_a_required_range_must_be_covered_port_for_port(ranges):
+    calls, run = _recorder()
+    with pytest.raises(SharedBenchInUse, match="do not cover"):
+        _guard_requiring(Bench(), ranges).setup(run("setup"))
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "ranges", [RANGES, [(6000, 7000)], [(6511, 6520), (6521, 6531)]]
+)
+def test_a_covered_required_range_does_not_block(ranges):
+    calls, run = _recorder()
+    _guard_requiring(Bench(), ranges).setup(run("setup"))
+    assert calls == ["setup"]
+
+
+def test_the_guard_s_recheck_requires_the_required_ranges_by_itself():
+    # Not reachable through setup(), which refuses first; the re-check must
+    # not depend on that.
+    bench = Bench()
+    g = _guard_requiring(bench, [(6560, 6580)])
+    g.setup_started = True
+    bench.interfaces.update(IFACES)
+    calls, run = _recorder()
+    with pytest.raises(ForeignActivityError, match="do not cover 6511-6531"):
+        g.cleanup(run("cleanup"))
+    with pytest.raises(ForeignActivityError, match="do not cover 6511-6531"):
+        g.teardown(run("teardown"))
+    assert calls == []
+
+
+def test_the_recheck_also_requires_the_required_ranges():
+    bench = Bench()
+    reasons = bench_blockers(
+        bench.probes(), interfaces=IFACES, port_ranges=[(6560, 6580)],
+        required_ranges=_VICE_RANGE, check_interfaces=False, expect_owned=True,
+    )
+    assert len(reasons) == 1 and "do not cover 6511-6531" in reasons[0]
+
+
 def test_teardown_does_not_expect_our_stopped_vices_to_listen():
     bench = Bench()
     g = _started(bench)
@@ -893,10 +980,45 @@ def test_live_body_refuses_the_cleanup_when_the_ranges_read_miss_its_own_ports(
     world.module._helper = lambda name: tmp_path / name
     world.listeners[6511] = 555     # foreign, invisible to a (1, 3) reading
     world.alive.add(555)
-    with pytest.raises(ForeignActivityError, match="outside the port ranges"):
-        body()
+    # Stands in for a config whose VICE range the reading does cover, so
+    # that the own-port control is the one under test here.
+    world.module._required_port_ranges = lambda: []
+    try:
+        with pytest.raises(ForeignActivityError, match="outside the port ranges"):
+            body()
+    except pytest.skip.Exception as skipped:   # a skip here is a defect
+        pytest.fail(f"the body skipped instead of refusing the cleanup: {skipped}")
     assert world.scripts == [world.spec.setup]
     assert 555 in world.alive
+
+
+def test_live_body_skips_when_the_ranges_read_miss_the_config_vice_range(live, tmp_path):
+    from c64_test_harness.config import HarnessConfig
+
+    world, body = live
+    cfg = HarnessConfig()
+    for name in (world.spec.setup, world.spec.teardown):
+        (tmp_path / name).write_text("#!/bin/bash\n")
+    (tmp_path / world.spec.cleanup).write_text(_MISSES_THE_VICE_RANGE)
+    world.module._helper = lambda name: tmp_path / name           # macOS
+    world.module.CLEANUP_SCRIPT = tmp_path / world.spec.cleanup   # Linux
+    world.listeners[cfg.vice_port_range_start] = 555    # another lane's VICE
+    world.alive.add(555)
+    expected = f"do not cover {cfg.vice_port_range_start}-{cfg.vice_port_range_end}"
+    with pytest.raises(pytest.skip.Exception, match=expected):
+        body()
+    assert world.scripts == [] and world.vices == []
+    assert 555 in world.alive
+
+
+def test_live_bodies_require_the_config_vice_range(live):
+    from c64_test_harness.config import HarnessConfig
+
+    world, _body = live
+    cfg = HarnessConfig()
+    assert list(world.module._required_port_ranges()) == [
+        (cfg.vice_port_range_start, cfg.vice_port_range_end)
+    ]
 
 
 def test_live_body_skips_when_the_cleanup_script_names_no_ports(live_macos, tmp_path):

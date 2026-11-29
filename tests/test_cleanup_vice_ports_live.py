@@ -69,6 +69,7 @@ from bridge_cleanup_guard import (
 from live_fixture_teardown import attempt_steps, raise_teardown_failures
 
 from c64_test_harness.backends.vice_lifecycle import ViceConfig, ViceProcess
+from c64_test_harness.config import HarnessConfig
 from c64_test_harness.backends.vice_manager import PortAllocator
 
 
@@ -81,6 +82,16 @@ TEARDOWN_SCRIPT = REPO_ROOT / "scripts" / "teardown-bridge-tap.sh"
 def _bench_probes() -> BenchProbes:
     """The shared-bench readings (#554); replaced by fakes offline."""
     return linux_probes()
+
+
+def _required_port_ranges() -> list[tuple[int, int]]:
+    """Ranges the cleanup script must be seen to scan, whatever it reads as.
+
+    The package's VICE port range is where other lanes' VICEs run; a
+    reading of the script that misses it would hide them from the guard.
+    """
+    cfg = HarnessConfig()
+    return [(cfg.vice_port_range_start, cfg.vice_port_range_end)]
 
 
 SENTINEL_PORT = 7031  # outside every harness range (6511-6531, 6560-6580)
@@ -231,6 +242,7 @@ class TestBridgeCleanupScoping:
             _bench_probes(),
             interfaces=LINUX_INTERFACES,
             port_ranges=port_ranges,
+            required_ranges=_required_port_ranges(),
         )
 
         sentinel_vice: ViceProcess | None = None
