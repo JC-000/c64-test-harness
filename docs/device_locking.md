@@ -137,7 +137,7 @@ spelling the holder used (`device_host`) and the folded key
   key, an id that is not a filename-safe `unique_id`, invalid TOML, or a
   file present when no TOML parser is available. A missing file is an
   empty map.
-- **The map is read once per process.** An edit takes effect in new
+- **The map is fixed once per process.** An edit takes effect in new
   processes only. That is deliberate: a held lock, its release `/Temp`
   drain and the client's ledger are each looked up by host at different
   times, and a map that changed in between would key them differently. A
@@ -145,14 +145,18 @@ spelling the holder used (`device_host`) and the folded key
   still held. Install or change the file between runs. Threads that race
   the very first read may each read the file, but the first complete map
   is the one every thread gets, then and for the rest of the process.
-- **Any normaliser may be passed to the map's readers.**
-  `configured_spellings`, `configured_unique_id` and `fold_alias` take the
-  normaliser that reads the listed hosts. `normalize_device_host` is
-  accepted there although it folds aliases itself: no alias exists until
-  the map is published, so inside the read it applies its spelling rules
-  only, and the map is the same as for a spelling-only normaliser
+- **Pass the map's readers `normalize_device_host` or the spelling-only
+  normaliser, nothing else.** `configured_spellings`,
+  `configured_unique_id` and `fold_alias` take the normaliser that reads
+  the listed hosts. Those two give the same map: `normalize_device_host`
+  folds aliases itself, but no alias exists until the map is published,
+  so inside the read it applies its spelling rules only
   ([#557](https://github.com/JC-000/c64-test-harness/issues/557); before
-  that fix this call hung on the first read in a process).
+  that fix this call hung on the first read in a process). The map is
+  built once, with the first caller's normaliser, and every later
+  caller's is ignored, so a normaliser with other spelling rules passed
+  first would key the whole process by them
+  ([#602](https://github.com/JC-000/c64-test-harness/issues/602)).
 
 ### Catching an alias nobody configured
 

@@ -243,12 +243,14 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
     **not** held; the lock covers only the publication (#557).  Two
     consequences:
 
-    * *normalize* may itself fold aliases
-      (:func:`~c64_test_harness.backends.device_lock.normalize_device_host`
-      does).  A lookup made by the reading thread from inside its own read
-      finds no aliases, because none is established until the read is
-      published; so such a normaliser acts as its spelling rules alone
-      there, and the map comes out the same as for the spelling-only one.
+    * :func:`~c64_test_harness.backends.device_lock.normalize_device_host`
+      may be passed although it folds aliases itself.  A lookup made by
+      the reading thread from inside its own read finds no aliases,
+      because none is established until the read is published; so it
+      acts as its spelling rules alone there, and the map comes out the
+      same as for the spelling-only normaliser.  The map is built with
+      the first caller's *normalize* and later callers' are ignored
+      (#602), so no other normaliser belongs here.
     * Threads that race the first read each read the sources, but only the
       first complete map is published and every one of them returns that
       map.  Nothing partial is ever visible, and a racing read that fails
@@ -302,8 +304,12 @@ def fold_alias(key: str, normalize: Callable[[str], str]) -> str:
     A spelling that is not listed is returned unchanged, and so is a
     canonical key, so folding is idempotent. *normalize* is the
     normaliser used to read the configured hosts the same way *key* was
-    produced: its spelling rules are what count, and one that also folds
-    aliases is accepted (see :func:`_alias_map`).
+    produced: the spelling-only normaliser, or
+    :func:`~c64_test_harness.backends.device_lock.normalize_device_host`,
+    which gives the same map (see :func:`_alias_map`). It is used only
+    by the call that reads the map; the map is built once per process,
+    with the first caller's normaliser, and a later caller's is ignored
+    (#602).
     """
     uid = _alias_map(normalize).get(key)
     return canonical_key_for_id(uid) if uid is not None else key
