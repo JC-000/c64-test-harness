@@ -770,6 +770,13 @@ that skipped a step says so in its body.
    checkout (`U64_HOST` unset, no foreign VICE at start), the bridge
    suites with root VICE where networking changed, and the live counts
    from the device with the `DeviceLock` held where hardware changed.
+7. **Behaviour changes go in `CHANGELOG.md`, in the PR that makes them.**
+   A changed default, return value or exception, a new refusal, a removed
+   or renamed public name, a changed script exit code or a changed test
+   gate gets an entry under "Unreleased" in the same PR: what changed, who
+   is affected, what to do. A release moves that section under the new
+   tag. Downstream projects pin tags, and the changelog is what they read
+   when they move one (#552).
 
 The mechanics — worktrees with `PYTHONPATH=<worktree>/src` and an import
 proof, serialised VICE runs, the `DeviceLock`, closing issues with a
