@@ -64,6 +64,14 @@ What it models, and where each behaviour comes from:
   actions is shown and enabled, and it never runs an action on being
   opened, because it holds six actions (``TaskMenu::select_item`` counts
   hidden ones). Enabled with ``tape=True``.
+* **Tape, the name prompt cancelled** (#594; **source-read at 1541ultimate
+  upstream master 9709c50b2, not recorded from a device**): RUN/STOP in the
+  name prompt ends it without a name (``UIStringEdit::poll``,
+  ``ui_elements.cc:438-440``: ``KEY_BREAK`` returns -1; ``KEY_BREAK`` is
+  ``$11``, ``keyboard.h:27``, and the telnet keyboard passes that byte
+  through unchanged, ``keyboard_vt100.cc:48-49``), so
+  ``TapeRecorder::request_file`` opens no file and nothing starts
+  (``tape_recorder.cc:382-383``: ``(res > 0) && (*buffer)``).
 
 Knobs on :class:`FakeUltimate` reproduce the bench facts in #543: the mirror
 that does not redraw after ENTER, the modal "SID changed" dialog on a fresh
@@ -263,6 +271,12 @@ class FakeUltimate:
         ``"popup:<text>"`` (an ``Ok`` popup instead).
     :param popup_after_chars: ``(n, text)``: once *n* characters are in the
         name prompt, an ``Ok`` popup opens over it.
+    :param prompt_cancel: what RUN/STOP in the name prompt does: ``"cancel"``
+        (the firmware as read: the prompt closes, no file, no capture),
+        ``"ignored"`` (the key is lost; the prompt stays) or
+        ``"records:<name>"`` (the prompt closes but a capture file of that
+        name is created and recording starts: not something the source
+        does, only there so the checks after a cancel can be seen to fail).
     """
 
     def __init__(
@@ -312,6 +326,7 @@ class FakeUltimate:
         tape_renames: dict[str, str] | None = None,
         tape_extra_action: str | None = None,
         capture_prompt: str = "normal",
+        prompt_cancel: str = "cancel",
         popup_after_chars: tuple[int, str] | None = None,
     ) -> None:
         self.title = title
@@ -388,6 +403,7 @@ class FakeUltimate:
         self.tape_renames = dict(tape_renames or {})
         self.tape_extra_action = tape_extra_action
         self.capture_prompt = capture_prompt
+        self.prompt_cancel = prompt_cancel
         self.popup_after_chars = popup_after_chars
         #: file contents by path, for the storage side of a test
         self.files: dict[str, bytes] = {}
@@ -801,6 +817,17 @@ class _Session:
     def box_key(self, name: str) -> None:
         """UIStringEdit::poll: printable keys are text, RETURN ends the box."""
         prompt, text, label = self.box
+        if name == "RUNSTOP":             # KEY_BREAK: poll returns -1
+            mode = self.dev.prompt_cancel
+            if mode == "ignored":
+                return
+            self.box = None
+            self.tasks = None
+            self.sub = None
+            if mode.startswith("records:"):
+                self.start_capture(label, mode.split(":", 1)[1])
+            self.redraw()
+            return
         if name == "ENTER":
             self.box = None
             self.tasks = None
