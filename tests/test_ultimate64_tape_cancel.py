@@ -330,6 +330,20 @@ def test_a_check_that_cannot_be_made_leaves_the_steps_error(make, held, caplog):
     assert any("no route (test)" in r.getMessage() for r in caplog.records)
 
 
+def test_an_error_that_is_not_the_menus_passes_through_without_a_check(make, held):
+    """Only a menu error means the capture item may have been entered."""
+    fake, menu, storage = make()
+    reads = _after_the_step(menu, lambda: None)
+
+    def step(parts):
+        raise ValueError("not a menu error (test)")
+
+    menu.cancel_capture_prompt = step
+    with pytest.raises(ValueError, match="not a menu error"):
+        ut.tape_capture_cancel(HOST, DIRECTORY, menu=menu)
+    assert len(reads) == 1 and storage.calls == [("list", DIRECTORY)]
+
+
 def test_a_refusal_before_the_step_is_not_followed_by_a_check(make, held):
     fake, menu, storage = make()
     fake.recording = "/USB1/other.tap"

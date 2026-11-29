@@ -176,6 +176,22 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   (`tape_require_supported`, one call each on an Ultimate 64 Elite and an
   Ultimate 64-II), so no capture, playback or load has run on a device.
   See `docs/tape.md`.
+- `tape_capture_cancel(host, directory)`: opens Tape > "Capture save to
+  TAP", cancels at the name prompt, and then requires from a fresh
+  connection that no capture is running and that the directory holds no
+  new name (`TapeCancelResult`, `TapeCancelVerifyError`). Nothing is typed
+  and nothing is recorded (PR #596, issue #594). Not run on a device. See
+  `docs/tape.md`.
+- `uci_control_command(transport, cmd, params=b"")`: sends one command to
+  the UCI control target and returns its status string and reply data
+  (`UCIControlReply`). It needs the `DeviceLock` and an Ultimate transport
+  (`UCILockError`). Only the target's identify command
+  (`CTRL_CMD_IDENTIFY`) is named and sent by default; any other needs
+  `allow_unlisted=True` and is the caller's responsibility. A reply longer
+  than 255 bytes raises `UCIError`. `build_uci_command` gains a
+  keyword-only `count_reply_overflow`, off by default, so the routines it
+  built before are byte for byte the same (PR #596, issue #594). Not run
+  on a device. See `docs/uci_networking.md`.
 
 ## 0.15.0 (tag `v0.15.0`, 2026-11-21)
 
