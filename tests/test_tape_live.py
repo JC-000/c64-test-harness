@@ -54,11 +54,15 @@ command.
 
 **One session per capture** (GideonZ/1541ultimate#1166): the capture is
 started and finished by ``tape_capture``'s one session. If that session is
-lost, nothing here finishes the capture from another session: the teardown
-reports the capture as left running and its file as not deleted.
+lost, or the driver refuses to drive it further and leaves it open, nothing
+here finishes the capture from another session: the teardown reports the
+capture as left running and its file as not deleted.
 
 It resets the C64 and writes RAM (allowed on ``U64_HOST`` alone, #333),
-and leaves the C64 reset when it is done, pass or fail. It writes **no
+and leaves the C64 reset when it is done, pass or fail, unless a capture is
+still recording then (a reset is a REST call; the teardown says so). Every
+test that touches C64 memory first reads the Tape menu over telnet and
+fails, before any REST call, if a capture is recording. It writes **no
 configuration**: "Telnet Remote Menu" and "FTP File Service" must already
 be enabled, and the test fails with the error that names the setting when
 one is not. This module's own RAM writes (the stimulus, under 200 bytes,
@@ -147,7 +151,33 @@ def _work_parent() -> str:
     return parent
 
 
+def _require_not_recording() -> None:
+    """Fail, over telnet and before any REST call, if a capture is recording.
+
+    A reset, a RAM write or a screen read stops the 6510 while the recorder's
+    clock runs on (#573). A capture an earlier test left running must not
+    get any of them: every test that touches C64 memory starts here.
+    """
+    status = tape_status(_HOST)
+    if status.recording:
+        pytest.fail(f"{_HOST} shows a capture recording ({status.items}); nothing is "
+                    "reset, written or read while it does. An earlier test left it "
+                    "running: see that test's failure and the teardown report.")
+
+
+def _reset_when_not_recording(transport) -> None:
+    """The teardown's reset: a REST call, so not while a capture records."""
+    status = tape_status(_HOST)
+    if status.recording:
+        raise RuntimeError(
+            f"{_HOST} still shows a capture recording ({status.items}); the C64 was "
+            "NOT reset, because a reset is a REST call (#573). Reset it once the "
+            "capture has been finished.")
+    transport.reset()
+
+
 def _ready(transport, timeout: float = 25.0) -> None:
+    _require_not_recording()
     transport.reset()
     if wait_for_text(transport, "READY.", timeout=timeout, poll_interval=0.3,
                      verbose=False) is None:
@@ -197,10 +227,23 @@ class _Made:
         self.directory = None
 
     def finish_open_capture(self) -> None:
+        """Finish a capture this module still holds, on its own session.
+
+        A session the driver refused to drive further (``"stuck"``) is left
+        open and reported: it is not driven again, not closed, and nothing
+        finishes the capture from another session.
+        """
         cap, self.capture = self.capture, None
-        if cap is not None and cap.state == "recording":
+        if cap is None:
+            return
+        if cap.state == "recording":
             cap.read_file = False
             cap.finish()                       # on the session that started it
+        elif cap.state == "stuck":
+            raise RuntimeError(
+                f"the capture to {cap.path} was not shown finished and its Remote Menu "
+                "session was left open (TapeCaptureSessionStuckError); it is not driven "
+                "again. Finish it at the device's own menu.")
 
 
 @pytest.fixture(scope="module")
@@ -216,9 +259,10 @@ def rig():
 
     Teardown runs on every path out, each step on its own: finish a capture
     this module still has open (on its own session), stop the tape, reset
-    the C64, delete the files this module created (the capture only once
-    the device reads "not recording") and remove its subdirectory. What
-    could not be cleaned up is raised, by name, after the lock is released.
+    the C64 (not while the device still reads "recording"), delete the
+    files this module created (the capture only once the device reads "not
+    recording") and remove its subdirectory. What could not be cleaned up
+    is raised, by name, after the lock is released.
     """
     assert _HOST is not None
     parent = _work_parent()
@@ -229,8 +273,14 @@ def rig():
             try:
                 storage_list_dir(_HOST, parent)          # it must exist; never created here
                 directory = f"{parent}/h584-{uuid.uuid4().hex[:8]}"
-                storage_mkdir(_HOST, directory, exist_ok=False)
+                # Ours from here on, also if the call fails after creating it;
+                # only a name that was already taken is not.
                 made.directory = directory
+                try:
+                    storage_mkdir(_HOST, directory, exist_ok=False)
+                except FileExistsError:
+                    made.directory = None
+                    raise
                 tap_path = f"{directory}/{_TAP_NAME}"
                 # The .tap lets the check ask the player too, so a directory the
                 # firmware will not write to is not taken for a device that offers
@@ -251,7 +301,7 @@ def rig():
                 failures = attempt_steps([
                     ("finish capture", made.finish_open_capture),
                     ("stop tape", lambda: tape_stop(_HOST)),
-                    ("reset C64", tgt.transport.reset),
+                    ("reset C64", lambda: _reset_when_not_recording(tgt.transport)),
                     ("delete created files", made.delete_files),
                     ("remove created directory", made.remove_directory),
                 ])
@@ -329,7 +379,7 @@ def test_a_known_program_loads_from_tape(rig):
     tgt, directory, _, made = rig
     prg = tape_test_program()
     path = f"{directory}/{_TAP_NAME}"            # uploaded by the rig
-    _ready(tgt.transport)
+    _ready(tgt.transport)                        # telnet first: fails if a capture records
     res = tape_load_and_verify(tgt.transport, _HOST, path, prg)
     assert res.play.status is not None and res.play.status.playing
     assert res.check.end_pointer == res.check.expected_end, res.check

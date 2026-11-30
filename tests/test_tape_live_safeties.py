@@ -11,6 +11,8 @@ Nothing here contacts a device.
 """
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 
 import test_tape_live as live
@@ -35,11 +37,25 @@ def test_a_directory_below_a_volume_is_accepted(monkeypatch, parent, want):
     assert live._work_parent() == want
 
 
-def test_the_module_skips_without_a_named_directory():
-    reasons = [m.kwargs.get("reason", "") for m in live.pytestmark]
-    assert any("TAPE_LIVE_DIR not set" in r for r in reasons)
-    conditions = {m.kwargs["reason"].split()[0]: m.args[0] for m in live.pytestmark}
-    assert conditions["TAPE_LIVE_DIR"] is (not live._PARENT)
+def _gates(monkeypatch, **env):
+    """The module's skip conditions, as they come out under *env*."""
+    for name in ("TAPE_LIVE", "U64_HOST", "TAPE_LIVE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    spec = importlib.util.spec_from_file_location("tape_live_under_env", live.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return [bool(m.args[0]) for m in module.pytestmark if m.name == "skipif"]
+
+
+@pytest.mark.parametrize("directory,skipped", [(None, True), ("", True), ("   ", True),
+                                               ("/USB1/work", False)])
+def test_the_module_is_skipped_unless_a_directory_is_named(monkeypatch, directory, skipped):
+    env = {"TAPE_LIVE": "1", "U64_HOST": "192.0.2.1"}
+    if directory is not None:
+        env["TAPE_LIVE_DIR"] = directory
+    assert _gates(monkeypatch, **env) == [False, False, skipped]
 
 
 class _Device:
@@ -115,6 +131,7 @@ def test_a_module_that_created_nothing_deletes_nothing(monkeypatch):
 class _Capture:
     def __init__(self, state) -> None:
         self.state = state
+        self.path = "/USB1/work/h584-0a1b2c3d/h584cap.tap"
         self.read_file = True
         self.finished = 0
 
@@ -131,3 +148,43 @@ def test_teardown_finishes_only_a_capture_that_still_holds_its_session(monkeypat
     made.capture = cap
     made.finish_open_capture()
     assert cap.finished == finishes and made.capture is None
+
+
+def test_teardown_reports_a_stuck_capture_and_does_not_drive_it(monkeypatch):
+    _Device(monkeypatch)
+    made, cap = live._Made(), _Capture("stuck")
+    made.capture = cap
+    with pytest.raises(RuntimeError, match="left open"):
+        made.finish_open_capture()
+    assert cap.finished == 0
+
+
+class _Target:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def reset(self):
+        self.calls.append("reset")
+
+    def read_memory(self, addr, length):
+        self.calls.append("read")
+        return bytes(length)
+
+
+def test_no_rest_call_is_made_while_a_capture_is_recording(monkeypatch):
+    """The gate every memory-touching live test starts with, and the
+    teardown's reset: telnet first, and nothing over REST while recording."""
+    _Device(monkeypatch, items=("Finish Rec. to TAP",))
+    t = _Target()
+    with pytest.raises(pytest.fail.Exception, match="recording"):
+        live._ready(t)
+    with pytest.raises(RuntimeError, match="NOT reset"):
+        live._reset_when_not_recording(t)
+    assert t.calls == []
+
+
+def test_an_idle_device_is_reset(monkeypatch):
+    _Device(monkeypatch)
+    t = _Target()
+    live._reset_when_not_recording(t)
+    assert t.calls == ["reset"]

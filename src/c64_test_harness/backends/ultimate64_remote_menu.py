@@ -954,6 +954,8 @@ class _Session:
         self.received = 0
         self.keys: list[str] = []
         self.sel_attr: tuple[str, bool] | None = None
+        #: True once :meth:`close` has been called on this session.
+        self.closed = False
         sock.setblocking(False)
 
     def drain(self, *, expect: bool, max_drain: float | None = None) -> int:
@@ -1049,6 +1051,7 @@ class _Session:
         return self.drain(expect=True)
 
     def close(self) -> None:
+        self.closed = True
         try:
             self.sock.close()
         except OSError:

@@ -160,8 +160,12 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `tape_capture` (a context manager, `TapeCaptureSession`: it records the
   cassette write line to a named `.tap`, starting on entry and finishing on
   exit on one Remote Menu session that stays open in between, because of
-  GideonZ/1541ultimate#1166; a session that is lost raises
-  `TapeCaptureSessionLostError` and no other session finishes for it; the
+  GideonZ/1541ultimate#1166, and is closed only once nothing records
+  behind it; a session that is gone raises `TapeCaptureSessionLostError`,
+  one the driver cannot drive further is left open and raises
+  `TapeCaptureSessionStuckError`, and no other session finishes for either
+  (`tape_capture_in_progress(host)` returns a capture this process still
+  holds); the
   recorder's "Error during tape capture." popup is answered and raised as
   `TapeCaptureFailedError`), `tape_play` / `tape_stop`, and
   `tape_load_and_verify` (type `LOAD`, start the tape, wait the load out,

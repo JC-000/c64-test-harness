@@ -1335,7 +1335,7 @@ Capture what the C64 writes to the cassette port:
 tape_require_supported(host, "/USB1/captures")                # raises if none is offered
 stim = build_tape_pulse_stimulus(3000, tap_value=0x30,        # 3000 pulses, 384 cycles each (CPU at 1 MHz)
                                  lead_in_units=120)           # after about 40 s of waiting
-run = start_tape_stimulus(target, stim, reset=True)           # typed SYS: the last RAM write
+run = start_tape_stimulus(target, stim)                       # at a BASIC prompt; typed SYS: the last RAM write
 with tape_capture(host, "/USB1/captures", "run1") as cap:     # Tape > "Capture save to TAP"
     in_time = run.seconds_to_first_pulse()                    # > 0: the capture was in time
     run.wait()                                                # a sleep; no read, no write
@@ -1363,10 +1363,14 @@ Rules:
 - **One Remote Menu session per capture (GideonZ/1541ultimate#1166).** The
   recorder keeps the user interface of the session that sent it its last
   command, and a session's user interface is deleted when the session ends.
-  `tape_capture` keeps the starting session open and finishes on it. If the
-  session is lost it raises `TapeCaptureSessionLostError` and finishes from no
-  other session; the capture may still be recording (`docs/tape.md`
-  § "One session per capture" has the ways out). `Error during tape capture.`
+  `tape_capture` keeps the starting session open, finishes on it, and closes
+  it only once nothing records behind it. If the session is gone it raises
+  `TapeCaptureSessionLostError`; if it is connected but shows something the
+  driver does not act on it raises `TapeCaptureSessionStuckError`, leaves the
+  session open and does not drive it again. Either way no other session
+  finishes, and the capture may still be recording (`docs/tape.md`
+  § "One session per capture" has the ways out). If entering the `with` raised
+  after the capture began, `tape_capture_in_progress(host)` returns the handle. `Error during tape capture.`
   on the session is answered with Ok and raised as `TapeCaptureFailedError`.
   Never send a UCI Finish (`uci_control_command`) after a Remote Menu capture
   or cancel on firmware without #1167.

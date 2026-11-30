@@ -69,9 +69,11 @@ Finish that has no user interface of its own (the UCI
 tape capture." popup (``tape_recorder.cc:324-327``). The sequence was not
 run on hardware without the fix, so what the call on freed memory does on
 a device is not known. So :class:`TapeCaptureSession` keeps the session
-that starts a capture open until that same session has finished it, never
-finishes from another session by itself, and nothing in this module sends
-a UCI command.
+that starts a capture open until that same session has finished it and a
+fresh connection has shown that recording ended, never finishes from
+another session by itself, and nothing in this module sends a UCI command.
+A session that is still connected but shows something the driver does not
+act on is left open (:class:`TapeCaptureSessionStuckError`), not closed.
 
 What stays on firmware without #1167, whatever a client does:
 
@@ -79,7 +81,9 @@ What stays on firmware without #1167, whatever a client does:
   the network goes away for longer than the firmware's keepalive allows)
   leaves the recorder recording with a deleted user interface, the state
   the issue describes. The handle reports it
-  (:class:`TapeCaptureSessionLostError`) and does not paper over it.
+  (:class:`TapeCaptureSessionLostError`) and does not paper over it. The
+  process ending is the same thing: a capture that is still recording, or
+  stuck, when the process exits loses its session then.
 * **After any capture or cancelled capture the stored pointer stays**,
   because every session ends eventually. Nothing uses it while nothing
   records and no UCI Finish arrives.
@@ -162,7 +166,8 @@ How the firmware behaves, as read:
   ``.tap``. Each character typed into the prompt is read back before the
   next, and the ENTER that creates the file is sent once.
 * **A capture is finished by the session that started it**, which stays
-  open in between; a lost session is reported, never replaced.
+  open in between and is closed only once nothing records behind it; a
+  lost session is reported, never replaced.
 * **The cancel key goes only into the name prompt.** RUN/STOP is sent once,
   after an empty prompt has been read on the screen, and the screen is read
   again afterwards; in the browser the same key is another command.
@@ -209,6 +214,7 @@ from . import ultimate64_remote_menu as _rm
 from .ultimate64_remote_menu import (
     MenuBox,
     Popup,
+    RemoteMenuConnectError,
     RemoteMenuLockError,
     RemoteMenuNavigationError,
     RemoteMenuNotFoundError,
@@ -235,6 +241,7 @@ __all__ = [
     "TapeCaptureResult",
     "TapeCaptureSession",
     "TapeCaptureSessionLostError",
+    "TapeCaptureSessionStuckError",
     "TapeCaptureNotOfferedError",
     "TapeLoadResult",
     "TapeMenuRejectedError",
@@ -244,6 +251,7 @@ __all__ = [
     "Ultimate64TapeMenu",
     "tape_capture",
     "tape_capture_cancel",
+    "tape_capture_in_progress",
     "tape_load_and_verify",
     "tape_play",
     "tape_require_supported",
@@ -350,12 +358,14 @@ class TapeCaptureNotStoppedError(Ultimate64RemoteMenuError):
 
 
 class TapeCaptureSessionLostError(Ultimate64RemoteMenuError):
-    """The session that started a capture can no longer finish it.
+    """The session that started a capture is gone, and the capture was not
+    finished by it.
 
-    The Remote Menu session was closed by the device, stopped answering, or
-    showed a screen the driver does not act on, before the Finish was sent.
-    **The capture was not finished and may still be recording**
-    (:func:`tape_status` says; ``path`` is its file). The session is closed.
+    The device closed the Remote Menu session, or a key could not be sent
+    on it, before a fresh connection had shown that recording ended.
+    **The capture may still be recording** (:func:`tape_status` says;
+    ``path`` is its file). ``enter_sent`` says whether the Finish ENTER had
+    gone out by then.
 
     No Finish is sent from another session for you. On firmware without
     GideonZ/1541ultimate#1167 the recorder still holds the user interface
@@ -372,9 +382,35 @@ class TapeCaptureSessionLostError(Ultimate64RemoteMenuError):
     * run firmware that carries #1167.
     """
 
-    def __init__(self, message: str, *, path: str,
+    def __init__(self, message: str, *, path: str, enter_sent: bool = False,
                  screen: tuple[str, ...] | None = None) -> None:
-        super().__init__(message, screen=screen)
+        super().__init__(message, enter_sent=enter_sent, screen=screen)
+        self.path = path
+
+
+class TapeCaptureSessionStuckError(Ultimate64RemoteMenuError):
+    """The session that started a capture is still connected, but the driver
+    will not drive it any further, and the capture was not shown finished.
+
+    It showed a screen the driver does not act on (a popup it does not
+    know, no browser, no task menu after the task key, a Tape menu with an
+    unknown label), or something failed after the Finish ENTER
+    (``enter_sent``). Nothing was resent. **The session has been left
+    open**, so the recorder still holds a live user interface
+    (GideonZ/1541ultimate#1166); it stays open for as long as this process
+    runs or until :meth:`TapeCaptureSession.abandon`. ``path`` is the
+    capture's file; :func:`tape_status` says whether it still records.
+
+    :meth:`TapeCaptureSession.finish` refuses to drive a stuck session
+    again. To end the capture: stop producing pulses and finish it at the
+    device's own menu while the session is still open; or
+    :meth:`~TapeCaptureSession.abandon` it and then choose among the ways
+    out that :class:`TapeCaptureSessionLostError` lists.
+    """
+
+    def __init__(self, message: str, *, path: str, enter_sent: bool = False,
+                 screen: tuple[str, ...] | None = None) -> None:
+        super().__init__(message, enter_sent=enter_sent, screen=screen)
         self.path = path
 
 
@@ -867,7 +903,16 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
 
         A dry run stops with the menu item highlighted, closes its session
         (no tape command was sent, so the recorder holds nothing of it) and
-        returns ``(labels, None)``. On any error the session is closed.
+        returns ``(labels, None)``. An error before the name's ENTER closes
+        the session (no file exists yet).
+
+        **Once that ENTER has been sent this method never closes the
+        session**, whatever happens next (a popup, a failed read, a
+        ``KeyboardInterrupt``): a capture may be recording, and closing
+        would leave it behind a deleted user interface. The exception then
+        carries the open session as its ``capture_session`` attribute, and
+        whoever catches it owns the session. :meth:`TapeCaptureSession.start`
+        does that.
         """
         what = f"tape capture to /{'/'.join(parts)}/{name}.tap"
         once = _rm._Once()
@@ -893,13 +938,17 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
             popup = self._await_popup(sess, self.timing.first_byte_timeout, expected=False)
             if popup is not None:
                 raise TapeMenuRejectedError(
-                    f"{what}: the firmware answered {popup.message!r}; no capture is "
-                    "running. The popup was left open.", popup=popup.message,
+                    f"{what}: the firmware answered {popup.message!r} instead of starting "
+                    "the capture. The popup was left open.", popup=popup.message,
                     screen=self._view(sess).rows)
             keep = True
             return labels, sess
-        except Ultimate64RemoteMenuError as exc:
-            exc.enter_sent = once.sent
+        except BaseException as exc:
+            if isinstance(exc, Ultimate64RemoteMenuError):
+                exc.enter_sent = once.sent
+            if once.sent:
+                keep = True
+                exc.capture_session = sess      # type: ignore[attr-defined]
             raise
         finally:
             if not keep:
@@ -991,16 +1040,27 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
         ``(was_recording, popup, error)`` as :meth:`_finish_on` describes.
         Nothing is sent when the menu does not offer the item.
 
-        The lock is checked before any key; without it
-        ``RemoteMenuLockError`` is raised and **the session is left open**,
-        so the call can be repeated once the lock is held. On every other
-        path the session is closed before this returns or raises:
+        **The session is closed only when nothing is recording behind it**:
+        after its own Tape menu offered no Finish, or after a fresh
+        connection showed that recording ended. It is also closed when it is
+        already gone. On every other path it is left open, because closing
+        a connected session over a running capture is what
+        GideonZ/1541ultimate#1166 describes:
 
-        * the session is gone, or anything goes wrong before the Finish
-          ENTER: :class:`TapeCaptureSessionLostError`. No other session is
-          tried.
-        * after the ENTER, a fresh connection must show that recording
-          ended (``RemoteMenuVerifyError`` otherwise).
+        * no lock: ``RemoteMenuLockError`` before any key; call again once
+          it is held.
+        * the device closed the session, or a key could not be sent:
+          :class:`TapeCaptureSessionLostError` (the session is closed; it
+          was gone). No other session is tried.
+        * a screen the driver does not act on before the Finish ENTER, or a
+          failure after it: :class:`TapeCaptureSessionStuckError`. Session
+          open; not to be driven again.
+        * the Finish ENTER was sent and fresh connections still show a
+          capture: ``RemoteMenuVerifyError``. Session open.
+        * anything else that interrupts it (``KeyboardInterrupt``): session
+          open.
+
+        ``sess.closed`` tells the caller which it was.
         """
         what = f"finish tape capture to {path}"
         self._require_lock(what)
@@ -1008,36 +1068,55 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
 
         def lost(why: str, screen: tuple[str, ...] | None = None) -> TapeCaptureSessionLostError:
             return TapeCaptureSessionLostError(
-                f"{what} on {self.host}: {why}. The capture was NOT finished and may "
-                "still be recording; the session is closed and no Finish was sent from "
-                "another session. On firmware without GideonZ/1541ultimate#1167 the "
-                "recorder still holds that session's deleted user interface (#1166): "
-                "stop the C64 writing pulses, read tape_status(), and see "
-                "TapeCaptureSessionLostError for the ways to end the capture.",
-                path=path, screen=screen)
+                f"{what} on {self.host}: {why}. The capture was not shown finished and may "
+                "still be recording; no Finish was sent from another session. On firmware "
+                "without GideonZ/1541ultimate#1167 the recorder still holds that session's "
+                "deleted user interface (#1166): stop the C64 writing pulses, read "
+                "tape_status(), and see TapeCaptureSessionLostError for the ways to end "
+                "the capture.", path=path, enter_sent=once.sent, screen=screen)
+
+        def stuck(why: str, screen: tuple[str, ...] | None = None) -> TapeCaptureSessionStuckError:
+            return TapeCaptureSessionStuckError(
+                f"{what} on {self.host}: {why}. Nothing was resent. The session that "
+                "started the capture is still connected and has been LEFT OPEN, so the "
+                "recorder still holds a live user interface; it will not be driven again. "
+                "The capture was not shown finished: read tape_status(), stop the C64 "
+                "writing pulses, and see TapeCaptureSessionStuckError.",
+                path=path, enter_sent=once.sent, screen=screen)
 
         try:
-            try:
-                sess.drain(expect=False)
-                if sess.eof:
-                    raise lost("the device closed the Remote Menu session that started "
-                               "the capture")
-                was_recording, popup, error = self._finish_on(sess, what, once, settle_timeout)
-            except TapeCaptureSessionLostError:
-                raise
-            except Ultimate64RemoteMenuError as exc:
-                exc.enter_sent = once.sent
-                if once.sent:
-                    raise
-                why = ("the device closed the Remote Menu session that started the capture"
-                       if sess.eof else
-                       "the session that started the capture could not be driven to "
-                       f"Finish ({exc})")
-                raise lost(why, exc.screen) from exc
-        finally:
+            sess.drain(expect=False)
+            if sess.eof:
+                raise lost("the device closed the Remote Menu session that started "
+                           "the capture")
+            was_recording, popup, error = self._finish_on(sess, what, once, settle_timeout)
+            if was_recording:
+                # Before the session is closed: only a fresh connection that
+                # shows no capture makes closing it safe.
+                self._poll_status(lambda s: not s.recording, what, verify_timeout)
+        except TapeCaptureSessionLostError:
             sess.close()
-        if was_recording:
-            self._poll_status(lambda s: not s.recording, what, verify_timeout)
+            raise
+        except RemoteMenuLockError:
+            raise
+        except RemoteMenuVerifyError as exc:
+            if sess.eof:
+                sess.close()
+                raise lost(f"the session ended after the Finish ENTER and the capture "
+                           f"could not be shown finished ({exc})", exc.screen) from exc
+            raise RemoteMenuVerifyError(
+                f"{exc} The session that started the capture has been left open.",
+                enter_sent=True, screen=exc.screen) from exc
+        except Ultimate64RemoteMenuError as exc:
+            exc.enter_sent = once.sent
+            if sess.eof or isinstance(exc, RemoteMenuConnectError):
+                sess.close()
+                raise lost("the Remote Menu session that started the capture is gone "
+                           f"({exc})", exc.screen) from exc
+            raise stuck(("after the Finish ENTER: " if once.sent else
+                         "the session could not be driven to Finish: ") + str(exc),
+                        exc.screen) from exc
+        sess.close()
         return was_recording, popup, error
 
     def finish_orphaned_capture(self, *, settle_timeout: float = 30.0,
@@ -1062,8 +1141,20 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
 
         Returns ``(was_recording, popup, error)``; nothing is sent when the
         menu offers no Finish. Check the file with ``storage_*`` afterwards.
+
+        Refused, before any connection, while this process still holds the
+        open session of a capture on this host (recording or stuck): that
+        capture is not orphaned. Finish it with its handle, or
+        :meth:`TapeCaptureSession.abandon` it first.
         """
         what = "finish orphaned tape capture"
+        live = tape_capture_in_progress(self.host)
+        if live is not None:
+            raise Ultimate64RemoteMenuError(
+                f"{what} on {self.host}: this process still holds the open session of "
+                f"the capture to {live.path} (state {live.state!r}), so it is not "
+                "orphaned. Finish it with its own handle "
+                "(tape_capture_in_progress(host).finish()), or abandon() it first.")
         _log.warning("Remote Menu on %s: finishing a capture from a new session "
                      "(recovery; see GideonZ/1541ultimate#1166)", self.host)
         once = _rm._Once()
@@ -1271,9 +1362,21 @@ class TapeCaptureSession:
     interface of its own (the UCI one). So the session stays open for as
     long as the capture runs.
 
-    ``state`` is ``"new"``, ``"dry-run"``, ``"recording"``, ``"finished"``
-    or ``"lost"`` (the session is gone and the capture was not finished by
-    it: :class:`TapeCaptureSessionLostError`).
+    ``state`` is ``"new"``, ``"dry-run"``, ``"recording"``, ``"finished"``,
+    ``"stuck"`` (the session is connected and left open, but the driver will
+    not drive it again: :class:`TapeCaptureSessionStuckError`) or ``"lost"``
+    (the session is gone and the capture was not shown finished:
+    :class:`TapeCaptureSessionLostError`).
+
+    **When the session is closed.** By this class, only once nothing
+    records behind it: after its own Tape menu offered no Finish, or after
+    a fresh connection showed that recording ended; and, at a start the
+    firmware answered with a popup, after a fresh connection showed no
+    capture. A session that is already gone is closed too. The one call
+    that closes a connected session over a capture that may be recording is
+    :meth:`abandon`. While it is ``"recording"`` or ``"stuck"`` this process
+    holds the object (:func:`tape_capture_in_progress`), so dropping the
+    handle does not close the connection; ending the process does.
 
     **While it records**
 
@@ -1326,7 +1429,30 @@ class TapeCaptureSession:
     @property
     def started(self) -> bool:
         """Whether a capture was started (``False`` for a dry run)."""
-        return self.state in ("recording", "finished", "lost")
+        return self.state in ("recording", "stuck", "finished", "lost")
+
+    # -- the open session -------------------------------------------------------
+    def _hold(self, sess: Any) -> None:
+        """Take ownership of the capture's open session. The registry keeps
+        this object, and so the connection, alive even if the caller drops
+        it: only an explicit close ends the session while the process runs."""
+        self._sess = sess
+        self.state = "recording"
+        for key in {self.host, self._driver.host}:
+            _HELD[key] = self
+
+    def _settle(self) -> None:
+        """After a finish attempt that raised: the state the session is in."""
+        if self._sess is None or self._sess.closed:
+            self._release("lost")
+        else:
+            self.state = "stuck"
+
+    def _release(self, state: str) -> None:
+        self._sess = None
+        self.state = state
+        for key in [k for k, v in _HELD.items() if v is self]:
+            del _HELD[key]
 
     # -- start ----------------------------------------------------------------
     def start(self) -> "TapeCaptureSession":
@@ -1340,13 +1466,20 @@ class TapeCaptureSession:
         *name* into the prompt, keeps that session open, and confirms from
         fresh connections that "Finish Rec. to TAP" shows.
 
-        If that confirmation fails after the ENTER was sent, the starting
-        session is asked once to finish whatever it started (Finish is
-        chosen only if its Tape menu offers it) and is then closed, so that
-        no capture is left recording behind a closed session; the
-        ``RemoteMenuVerifyError`` says which happened.
+        **From the name's ENTER on, nothing here closes the session over a
+        capture that may be recording.** If anything goes wrong after it (the
+        confirmation fails, the lock is lost, a ``KeyboardInterrupt``), the
+        starting session is asked once to finish whatever it started (Finish
+        is chosen only if its Tape menu offers it), and is closed only once
+        nothing records behind it; the exception that propagates says what
+        happened (in its message, or in a note). If that cannot be done the
+        session stays open, held by this process, and
+        :func:`tape_capture_in_progress` returns this object, also when
+        ``with`` never bound it.
 
-        :raises TapeMenuRejectedError: the firmware showed an error popup.
+        :raises TapeMenuRejectedError: the firmware showed a popup instead
+            of starting. A fresh connection is then asked whether a capture
+            runs; only if none does is the session closed.
         :raises RemoteMenuVerifyError: the ENTER was sent but no capture shows.
         """
         if self.state != "new":
@@ -1365,38 +1498,79 @@ class TapeCaptureSession:
             raise Ultimate64RemoteMenuError(
                 f"a tape capture is already running on {self.host}; it must be finished "
                 "first, by the session that started it")
-        self.menu, sess = driver.open_capture(self._parts, self.name, dry_run=self.dry_run)
+        try:
+            self.menu, sess = driver.open_capture(self._parts, self.name, dry_run=self.dry_run)
+        except BaseException as exc:
+            sess = getattr(exc, "capture_session", None)
+            if sess is None:
+                raise                       # before the name's ENTER: nothing can record
+            self._hold(sess)
+            if isinstance(exc, TapeMenuRejectedError):
+                self._after_rejection(exc)
+            else:
+                self._note(exc, self._finish_unconfirmed())
+            raise
         if sess is None:
             self.state = "dry-run"
             return self
-        self._sess = sess
-        self.state = "recording"
+        self._hold(sess)
         try:
             driver.confirm_recording(f"tape capture to {self.path}", self.verify_timeout)
         except RemoteMenuVerifyError as exc:
             raise RemoteMenuVerifyError(
                 f"{exc} {self._finish_unconfirmed()}",
                 enter_sent=True, screen=exc.screen) from exc
+        except BaseException as exc:
+            self._note(exc, self._finish_unconfirmed())
+            raise
         return self
 
+    def _note(self, exc: BaseException, text: str) -> None:
+        _log.error("%s: tape capture to %s: %r. %s", self.host, self.path, exc, text)
+        if hasattr(exc, "add_note"):
+            exc.add_note(text)
+
+    def _after_rejection(self, exc: TapeMenuRejectedError) -> None:
+        """A popup came instead of a started capture. A file error means no
+        capture; a message that only happened to be queued does not. Ask a
+        fresh connection, and close the session only on "not recording"."""
+        try:
+            recording: bool | None = self._driver.tape_status().recording
+        except Exception as status_exc:  # noqa: BLE001 -- the popup is the error to raise
+            recording = None
+            self._note(exc, f"Whether a capture runs could not be read ({status_exc}).")
+        if recording is False:
+            self._sess.close()
+            self._release("new")
+            return
+        self.state = "stuck"
+        self._note(exc, "The session has been left open: "
+                   + ("a capture IS recording." if recording else "a capture may be recording.")
+                   + " See TapeCaptureSessionStuckError.")
+
     def _finish_unconfirmed(self) -> str:
-        """After an unconfirmed start: have the starting session finish what
-        it may have started, close it, and say what happened."""
-        sess, self._sess = self._sess, None
-        self.state = "lost"
+        """After a start that did not complete: have the starting session
+        finish what it may have started, and say what happened. The session
+        is closed only by :meth:`Ultimate64TapeMenu.finish_capture`'s own
+        rule (nothing recording behind it)."""
         try:
             outcome = self._driver.finish_capture(
-                sess, self.path, settle_timeout=self.settle_timeout,
+                self._sess, self.path, settle_timeout=self.settle_timeout,
                 verify_timeout=self.verify_timeout)
         except RemoteMenuLockError:
-            sess.close()
-            return ("The starting session was closed without a Finish (the lock is no "
-                    "longer held); a capture may be recording.")
-        except Exception as exc:  # noqa: BLE001 -- the start's error is the one to raise
+            return ("The starting session has been LEFT OPEN without a Finish, because the "
+                    "DeviceLock is no longer held; a capture may be recording. Take the "
+                    f"lock and call tape_capture_in_progress({self.host!r}).finish().")
+        except BaseException as exc:
+            self._settle()
+            if not isinstance(exc, Exception):
+                raise
+            left = ("its session is gone" if self.state == "lost"
+                    else "its session has been left open")
             return (f"The starting session could not finish it either ({exc}); a capture "
-                    "may be recording.")
+                    f"may be recording; {left}.")
         self._outcome = outcome
-        self.state = "finished"
+        self._release("finished")
         if outcome[0]:
             return ("The starting session's Tape menu did offer Finish: it was chosen, so "
                     f"no capture is left running. {self.path} may exist.")
@@ -1408,10 +1582,10 @@ class TapeCaptureSession:
 
         Reads what the device has sent; sends nothing. ``False`` once the
         device has closed the connection (and always outside
-        ``"recording"``). A peer that vanished without closing shows only
-        when a key is sent, at :meth:`finish`.
+        ``"recording"`` and ``"stuck"``). A peer that vanished without
+        closing shows only when a key is sent, at :meth:`finish`.
         """
-        if self.state != "recording" or self._sess is None:
+        if self.state not in ("recording", "stuck") or self._sess is None:
             return False
         try:
             self._sess.drain(expect=False)
@@ -1422,18 +1596,18 @@ class TapeCaptureSession:
     def abandon(self) -> None:
         """Close the session without finishing. The capture keeps recording.
 
-        This is the state GideonZ/1541ultimate#1166 describes: afterwards
-        the recorder holds a deleted user interface while it records. Only
-        for a caller that has decided to end the capture another way; see
-        :class:`TapeCaptureSessionLostError`.
+        The only call that closes a connected session over a capture that
+        may be recording. This is the state GideonZ/1541ultimate#1166
+        describes: afterwards the recorder holds a deleted user interface
+        while it records. Only for a caller that has decided to end the
+        capture another way; see :class:`TapeCaptureSessionLostError`.
         """
-        if self.state == "recording" and self._sess is not None:
+        if self.state in ("recording", "stuck") and self._sess is not None:
             _log.warning("Remote Menu on %s: closing the session that started the capture "
                          "to %s without finishing it (GideonZ/1541ultimate#1166)",
                          self.host, self.path)
             self._sess.close()
-            self._sess = None
-            self.state = "lost"
+            self._release("lost")
 
     # -- finish ---------------------------------------------------------------
     def finish(self) -> TapeCaptureResult:
@@ -1441,8 +1615,8 @@ class TapeCaptureSession:
 
         Chooses Tape > "Finish Rec. to TAP" by name on that session (nothing
         is sent if its menu does not offer it), reads the popup the firmware
-        shows there and answers it with Ok, closes the session, confirms on
-        a fresh connection that recording ended, then lists the directory
+        shows there and answers it with Ok, confirms on a fresh connection
+        that recording ended, closes the session, then lists the directory
         for the file's size and, with *read_file*, reads it back and checks
         its TAP header (FTP). See :class:`TapeCaptureResult`.
 
@@ -1453,9 +1627,18 @@ class TapeCaptureSession:
 
         :raises RemoteMenuLockError: the lock is not held. Nothing was sent
             and the session is still open: take the lock, call again.
-        :raises TapeCaptureSessionLostError: the session is gone or could
-            not be driven to Finish. The capture was not finished; no other
-            session was tried.
+        :raises TapeCaptureSessionLostError: the session is gone (the device
+            closed it, or a key could not be sent). The capture was not
+            shown finished; no other session was tried. State ``"lost"``.
+        :raises TapeCaptureSessionStuckError: the session is connected but
+            showed something the driver does not act on, or failed after
+            the Finish ENTER. Nothing was resent, **the session is left
+            open**, and this method will not drive it again (it raises this
+            again without sending). State ``"stuck"``; :meth:`abandon` is
+            the only close.
+        :raises RemoteMenuVerifyError: Finish was sent, but fresh
+            connections still show a capture. Session left open, state
+            ``"stuck"``.
         :raises TapeCaptureFailedError: the recorder showed "Error during
             tape capture." on the session, during the capture or after the
             Finish. The popup was answered first; ``.popup`` is its text.
@@ -1469,26 +1652,29 @@ class TapeCaptureSession:
         if (self.state == "finished" and self.result is not None
                 and self.result.capture_error is None):
             return self.result
+        if self.state == "stuck":
+            raise TapeCaptureSessionStuckError(
+                f"the capture to {self.path} on {self.host} is not driven again: its "
+                "session already showed something the driver does not act on. Nothing "
+                "is sent. The session is still open; abandon() is the only close. See "
+                "TapeCaptureSessionStuckError.", path=self.path)
         if self.state not in ("recording", "finished"):
             raise Ultimate64RemoteMenuError(
                 f"the capture to {self.path} cannot be finished from here: its state is "
                 f"{self.state!r}")
         _require_lock(self.host, "tape capture finish")
         if self.state == "recording":
-            sess = self._sess
             try:
                 outcome = self._driver.finish_capture(
-                    sess, self.path, settle_timeout=self.settle_timeout,
+                    self._sess, self.path, settle_timeout=self.settle_timeout,
                     verify_timeout=self.verify_timeout)
             except RemoteMenuLockError:
                 raise                      # nothing sent; the session stays open
             except BaseException:
-                self._sess = None
-                self.state = "lost"
+                self._settle()
                 raise
-            self._sess = None
             self._outcome = outcome
-            self.state = "finished"
+            self._release("finished")
         assert self._outcome is not None
         was_recording, popup, error = self._outcome
         if error is not None:
@@ -1525,18 +1711,37 @@ class TapeCaptureSession:
         try:
             self.finish()
         except Exception as fin:  # noqa: BLE001 -- the body's exception is the one to raise
+            if self.state == "recording":
+                left = ("THE CAPTURE IS STILL RECORDING and its session is kept open: call "
+                        "finish() on this handle once the DeviceLock is held, or abandon()")
+            elif self.state == "stuck":
+                left = ("the capture was not shown finished and its session is kept open; "
+                        "it will not be driven again (see TapeCaptureSessionStuckError)")
+            else:
+                left = f"the handle's state is {self.state!r}"
             _log.error("%s: finishing the capture to %s failed while the block was "
-                       "raising %r: %r", self.host, self.path, exc, fin)
+                       "raising %r: %r; %s", self.host, self.path, exc, fin, left)
             if hasattr(exc, "add_note"):
-                exc.add_note(f"finishing the tape capture to {self.path} also failed: {fin!r}")
+                exc.add_note(f"finishing the tape capture to {self.path} also failed: "
+                             f"{fin!r}; {left}")
         return False
 
-    def __del__(self) -> None:
-        if getattr(self, "state", None) == "recording":
-            _log.warning("a TapeCaptureSession for %s was dropped while recording: its "
-                         "session closes with it and the capture runs on "
-                         "(GideonZ/1541ultimate#1166). Use it as a context manager.",
-                         getattr(self, "path", "?"))
+
+#: Captures whose session this process holds open (recording or stuck), by
+#: host. Strong references on purpose: a handle the caller dropped must not
+#: close its connection by being collected.
+_HELD: dict[str, TapeCaptureSession] = {}
+
+
+def tape_capture_in_progress(host: str) -> TapeCaptureSession | None:
+    """The capture on *host* whose Remote Menu session this process holds
+    open, or ``None``. Its ``state`` is ``"recording"`` or ``"stuck"``.
+
+    The way back to a capture that ``with tape_capture(...)`` started but
+    never bound, because entering raised after the capture had begun.
+    Contacts nothing.
+    """
+    return _HELD.get(host)
 
 
 def tape_capture(host: str, directory: str, name: str, *, dry_run: bool = False,

@@ -25,6 +25,7 @@ No test here talks to a device or spawns VICE.
 
 from __future__ import annotations
 
+import gc
 import time
 
 import pytest
@@ -118,10 +119,10 @@ def make(monkeypatch):
 
     yield _make
     for cap in _OPENED:
-        if cap._sess is not None:
-            cap._sess.close()
-            cap.state = "lost"
+        cap.abandon()
     _OPENED.clear()
+    for cap in list(getattr(ut, "_HELD", {}).values()):
+        cap.abandon()
     for f in fakes:
         for s in f.sessions:
             assert set(s.keys) <= _NAV_KEYS | _TEXT, f"disallowed key sent: {s.keys}"
@@ -342,6 +343,9 @@ def test_a_file_error_popup_is_reported_and_nothing_records(make, held):
     assert err.value.popup == "DISK FULL" and err.value.enter_sent is True
     assert fake.recording is None
     assert "o" not in [k for s in fake.sessions for k in s.keys]
+    # Nothing records (a fresh connection said so), so the session was closed.
+    _wait(lambda: all(s.ended for s in fake.sessions))
+    assert fake.orphaned_captures == [] and _OPENED[-1].state == "new"
 
 
 def test_a_lost_commit_is_a_verify_error_and_is_never_resent(make, held):
@@ -476,6 +480,11 @@ def test_a_finish_that_does_not_take_is_a_verify_error_and_is_not_resent(make, h
         cap.finish()
     assert err.value.enter_sent is True
     assert _enters(fake) == before + 1 and fake.recording is not None
+    # Still recording, so the session that started it was not closed over it.
+    gc.collect()
+    time.sleep(0.2)
+    assert fake.orphaned_captures == [] and not fake.sessions[fake.capture_started_by].ended
+    assert cap.state == "stuck" and cap.session_open()
 
 
 def test_finish_without_a_popup_still_reports_the_file(make, held):
@@ -821,10 +830,11 @@ def test_a_renamed_finish_item_raises_instead_of_reading_as_idle(make, held):
     before = _enters(fake)
     with pytest.raises(RemoteMenuUnexpectedScreenError, match="Finish Recording"):
         ut.tape_status(HOST, menu=menu)
-    with pytest.raises(ut.TapeCaptureSessionLostError, match="Finish Recording") as err:
+    with pytest.raises(Ultimate64RemoteMenuError, match="Finish Recording") as err:
         cap.finish()
     assert isinstance(err.value.__cause__, RemoteMenuUnexpectedScreenError)
     assert fake.recording == cap.path and _enters(fake) == before
+    _still_held(fake, cap, err)
 
 
 def test_an_unknown_extra_tape_item_stops_every_tape_call(make, held):
@@ -1003,6 +1013,25 @@ def _keys(fake, index):
     return list(fake.sessions[index].keys)
 
 
+def _still_held(fake, cap, err):
+    """A refusal on a connected session: the capture still records, and the
+    session that started it was not closed over it."""
+    gc.collect()
+    time.sleep(0.2)                         # an ended session would have shown by now
+    owner = fake.capture_started_by
+    assert fake.recording == cap.path
+    assert fake.orphaned_captures == [] and not fake.sessions[owner].ended
+    assert type(err.value).__name__ == "TapeCaptureSessionStuckError"
+    assert err.value.path == cap.path
+    assert cap.state == "stuck" and cap.session_open()
+    assert ut.tape_capture_in_progress(HOST) is cap
+    # It is not driven again: no key, no new connection.
+    keys, sessions = _keys(fake, owner), len(fake.sessions)
+    with pytest.raises(ut.TapeCaptureSessionStuckError):
+        cap.finish()
+    assert _keys(fake, owner) == keys and len(fake.sessions) == sessions
+
+
 def test_the_capture_is_finished_by_the_session_that_started_it(make, held):
     fake, menu, storage = make(capture_data=bytes([0x30]) * 100)
     cap = _started(fake, menu)
@@ -1012,8 +1041,10 @@ def test_the_capture_is_finished_by_the_session_that_started_it(make, held):
     assert ut.tape_status(HOST, menu=menu).recording
     assert ut.tape_status(HOST, menu=menu).recording
     assert fake.recorder_ui == owner and not fake.sessions[owner].ended
+    sess = cap._sess                        # held, so that only close() ends the connection
     res = cap.finish()
     assert res.status == "ok" and cap.state == "finished"
+    assert sess.closed and ut.tape_capture_in_progress(HOST) is None
     assert fake.capture_finished_by == owner
     assert [i for i, s in enumerate(fake.sessions) if s.commits] == [owner]
     _wait(lambda: fake.sessions[owner].ended)
@@ -1051,6 +1082,7 @@ def test_a_dropped_session_is_reported_and_no_other_session_finishes(make, held)
     fake, menu, storage = make()
     cap = _started(fake, menu)
     owner = fake.capture_started_by
+    sess = cap._sess
     fake.drop_session(owner)
     _wait(lambda: fake.sessions[owner].ended)
     assert not cap.session_open()
@@ -1058,7 +1090,8 @@ def test_a_dropped_session_is_reported_and_no_other_session_finishes(make, held)
     storage.calls.clear()
     with pytest.raises(ut.TapeCaptureSessionLostError, match="1541ultimate#1167") as err:
         cap.finish()
-    assert err.value.path == cap.path and "NOT finished" in str(err.value)
+    assert err.value.path == cap.path and err.value.enter_sent is False
+    assert sess.closed and ut.tape_capture_in_progress(HOST) is None
     # The capture is still running and nobody chose Finish, from any session.
     assert fake.recording == cap.path
     assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
@@ -1080,7 +1113,7 @@ def test_a_body_exception_wins_over_a_lost_session_and_nothing_else_finishes(mak
             raise KeyError("boom")
     assert cap.state == "lost" and fake.recording == cap.path
     assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
-    assert any("also failed" in n for n in getattr(err.value, "__notes__", ["also failed"]))
+    assert any("also failed" in n for n in err.value.__notes__)
 
 
 def test_a_finish_without_the_lock_sends_nothing_and_keeps_the_session(make, held, monkeypatch):
@@ -1103,7 +1136,8 @@ def test_a_finish_without_the_lock_sends_nothing_and_keeps_the_session(make, hel
         time.sleep(0.2)
         assert _keys(fake, owner) == keys and len(fake.sessions) == sessions
         assert not fake.sessions[owner].ended and cap.state == "recording"
-        assert fake.recording == cap.path
+        assert fake.recording == cap.path and fake.orphaned_captures == []
+        assert ut.tape_capture_in_progress(HOST) is cap
     finally:
         assert held.acquire(timeout=5)
     assert cap.session_open()
@@ -1156,9 +1190,12 @@ def test_an_error_popup_that_stays_after_one_ok_is_not_answered_again(make, held
     keys = _keys(fake, owner)
     # The key does not reach the popup (on the firmware another task may read it).
     monkeypatch.setattr(rmf._Session, "key", lambda self, name: self.log.keys.append(name))
-    with pytest.raises(ut.TapeCaptureSessionLostError, match="not pressing again"):
+    with pytest.raises(Ultimate64RemoteMenuError, match="not pressing again") as err:
         cap.finish()
     assert _keys(fake, owner) == keys + ["o"]
+    monkeypatch.undo()
+    assert fake.orphaned_captures == [] and not fake.sessions[owner].ended
+    assert type(err.value).__name__ == "TapeCaptureSessionStuckError" and cap.state == "stuck"
 
 
 @pytest.mark.parametrize("text,buttons", [("Something else", ("Ok",)),
@@ -1170,12 +1207,18 @@ def test_any_other_popup_on_the_session_stops_the_finish_without_a_key(make, hel
     fake.popup_on_session(owner, text, buttons)
     time.sleep(0.2)
     keys = _keys(fake, owner)
-    with pytest.raises(ut.TapeCaptureSessionLostError) as err:
+    with pytest.raises(Ultimate64RemoteMenuError) as err:
         cap.finish()
     assert isinstance(err.value.__cause__, RemoteMenuUnexpectedScreenError)
     assert _keys(fake, owner) == keys                  # not one key after the popup
-    assert fake.recording == cap.path
     assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
+    _still_held(fake, cap, err)
+    held_open = cap._sess
+    cap.abandon()                                      # the one explicit close
+    assert held_open.closed and cap.state == "lost"
+    _wait(lambda: fake.sessions[owner].ended)
+    assert fake.orphaned_captures == [cap.path]
+    assert ut.tape_capture_in_progress(HOST) is None
 
 
 def test_a_session_that_no_longer_answers_is_lost_and_the_key_is_not_resent(make, held):
@@ -1184,9 +1227,11 @@ def test_a_session_that_no_longer_answers_is_lost_and_the_key_is_not_resent(make
     owner = fake.capture_started_by
     fake.task_key_ignored = True
     sent = _keys(fake, owner).count("F5")
-    with pytest.raises(ut.TapeCaptureSessionLostError, match="opened no task menu"):
+    with pytest.raises(Ultimate64RemoteMenuError, match="opened no task menu") as err:
         cap.finish()
-    assert _keys(fake, owner).count("F5") == sent + 1 and fake.recording == cap.path
+    assert _keys(fake, owner).count("F5") == sent + 1
+    _still_held(fake, cap, err)
+    assert _keys(fake, owner).count("F5") == sent + 1
 
 
 def test_nothing_is_read_over_ftp_until_the_finish_has_been_chosen(make, held, monkeypatch):
@@ -1238,7 +1283,8 @@ def test_abandon_closes_the_session_and_says_so(make, held, caplog):
     assert fake.recording == cap.path and fake.orphaned_captures == [cap.path]
 
 
-def test_an_orphaned_capture_can_be_finished_from_a_new_session_on_request(make, held):
+def test_an_orphaned_capture_can_be_finished_from_a_new_session_on_request(make, held,
+                                                                           monkeypatch):
     fake, menu, storage = make()
     cap = _started(fake, menu)
     owner = fake.capture_started_by
@@ -1247,8 +1293,13 @@ def test_an_orphaned_capture_can_be_finished_from_a_new_session_on_request(make,
     with pytest.raises(ut.TapeCaptureSessionLostError):
         cap.finish()
     assert fake.recording == cap.path
+    opened, real_open = [], menu._open
+    # Kept referenced, so that only close() can end a connection.
+    monkeypatch.setattr(menu, "_open", lambda op: opened.append(real_open(op)) or opened[-1])
     was_recording, popup, error = menu.finish_orphaned_capture()
     assert (was_recording, popup, error) == (True, rmf.TAPE_STOPPED, None)
+    assert opened and all(s.closed for s in opened)
+    _wait(lambda: all(s.ended for s in fake.sessions))
     assert fake.recording is None and fake.capture_finished_by != owner
     # A Finish that brings its own session replaces the stored one before using it.
     assert fake.dead_ui_uses == []
@@ -1290,6 +1341,172 @@ def test_a_session_that_does_not_show_the_browser_gets_no_task_key(make, held):
     owner = fake.capture_started_by
     cap._sess.press("ENTER")            # a context menu is now open on the session
     keys = _keys(fake, owner)
-    with pytest.raises(ut.TapeCaptureSessionLostError, match="does not show the browser"):
+    with pytest.raises(Ultimate64RemoteMenuError, match="does not show the browser") as err:
         cap.finish()
-    assert _keys(fake, owner) == keys and fake.recording == cap.path
+    assert _keys(fake, owner) == keys
+    _still_held(fake, cap, err)
+
+
+# ---------------------------------------------------------------------------
+# The start never leaves a capture recording behind a closed session
+# ---------------------------------------------------------------------------
+
+def _no_orphan(fake):
+    gc.collect()
+    time.sleep(0.2)                         # an ended session would have shown by now
+    assert fake.orphaned_captures == []
+
+
+def test_an_interrupt_while_the_start_is_confirmed_finishes_on_the_starting_session(
+        make, held, monkeypatch):
+    fake, menu, storage = make()
+
+    def interrupted(what, verify_timeout=None):
+        assert fake.recording is not None           # the capture is running by now
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(menu, "confirm_recording", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu):
+            raise AssertionError("the block must not run")
+    _no_orphan(fake)
+    assert fake.recording is None
+    assert fake.capture_finished_by == fake.capture_started_by is not None
+
+
+def test_an_interrupt_right_after_the_names_enter_does_not_close_over_the_capture(
+        make, held, monkeypatch):
+    fake, menu, storage = make()
+    real, calls = menu._await_popup, []
+
+    def await_popup(sess, timeout, *, expected):
+        calls.append(expected)
+        if len(calls) == 1:                         # the read that follows the name's ENTER
+            _wait(lambda: fake.recording is not None)
+            raise KeyboardInterrupt
+        return real(sess, timeout, expected=expected)
+
+    monkeypatch.setattr(menu, "_await_popup", await_popup)
+    with pytest.raises(KeyboardInterrupt):
+        with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu):
+            raise AssertionError("the block must not run")
+    _no_orphan(fake)
+    assert fake.recording is None
+    assert fake.capture_finished_by == fake.capture_started_by is not None
+
+
+def test_a_lock_lost_while_the_start_is_confirmed_keeps_the_session_open(
+        make, held, monkeypatch):
+    fake, menu, storage = make()
+
+    def lock_gone(what, verify_timeout=None):
+        held.release()
+        raise RemoteMenuLockError("the lock went away")
+
+    monkeypatch.setattr(menu, "confirm_recording", lock_gone)
+    try:
+        with pytest.raises(RemoteMenuLockError):
+            with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu):
+                raise AssertionError("the block must not run")
+        owner = fake.capture_started_by
+        _no_orphan(fake)                            # nobody holds the handle; it is not collected
+        assert fake.recording == "/USB1/Backups/cap.tap" and not fake.sessions[owner].ended
+        assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
+    finally:
+        assert held.acquire(timeout=5)
+    cap = ut.tape_capture_in_progress(HOST)
+    assert cap is not None and cap.state == "recording" and cap.session_open()
+    res = cap.finish()                              # the same session, once the lock is back
+    assert res.was_recording and fake.capture_finished_by == owner
+    assert fake.orphaned_captures == [] and ut.tape_capture_in_progress(HOST) is None
+
+
+def test_a_popup_over_a_capture_that_did_start_leaves_the_session_open(make, held):
+    """A popup after the name's ENTER is not proof that nothing records."""
+    fake, menu, storage = make(capture_message="Disk B changed")
+    cap = ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu)
+    with pytest.raises(ut.TapeMenuRejectedError) as err:
+        cap.start()
+    assert err.value.popup == "Disk B changed"
+    _no_orphan(fake)
+    owner = fake.capture_started_by
+    assert fake.recording == cap.path and not fake.sessions[owner].ended
+    assert cap.state == "stuck" and ut.tape_capture_in_progress(HOST) is cap
+    assert "o" not in _keys(fake, owner)            # the popup was not answered
+
+
+def test_an_interrupt_during_the_finish_leaves_the_session_open(make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+
+    def interrupted(*a, **kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(menu, "_finish_on", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cap.finish()
+    _no_orphan(fake)
+    assert fake.recording == cap.path and not fake.sessions[owner].ended
+    assert cap.state == "stuck"
+
+
+def test_the_stopped_popup_followed_by_the_error_popup_are_both_answered(make, held):
+    fake, menu, storage = make(finish_error_follows=True)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    with pytest.raises(ut.TapeCaptureFailedError) as err:
+        cap.finish()
+    assert err.value.popup == rmf.TAPE_ERROR
+    assert err.value.result.popup == rmf.TAPE_STOPPED and err.value.result.was_recording
+    assert _keys(fake, owner).count("o") == 2       # one each, on the capture's session
+    assert fake.recording is None and fake.orphaned_captures == []
+
+
+def test_a_capture_whose_session_this_process_holds_is_not_finished_as_an_orphan(make, held):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    sessions = len(fake.sessions)
+    with pytest.raises(Ultimate64RemoteMenuError, match=r"not\s+orphaned"):
+        menu.finish_orphaned_capture()
+    assert len(fake.sessions) == sessions and fake.recording == cap.path
+    res = cap.finish()
+    assert res.was_recording and fake.capture_finished_by == owner
+
+
+def test_a_body_exception_with_the_lock_gone_leaves_the_capture_held_and_says_so(make, held):
+    fake, menu, storage = make()
+    try:
+        with pytest.raises(KeyError, match="boom") as err:
+            with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu) as cap:
+                held.release()
+                raise KeyError("boom")
+        owner = fake.capture_started_by
+        _no_orphan(fake)
+        assert cap.state == "recording" and not fake.sessions[owner].ended
+        assert fake.recording == cap.path
+        # The note tells the caller which of the two it is: still recording, session kept.
+        assert any("STILL RECORDING" in n for n in err.value.__notes__)
+    finally:
+        assert held.acquire(timeout=5)
+    assert cap.finish().was_recording and fake.capture_finished_by == owner
+
+
+def test_a_session_that_ends_while_it_is_driven_to_finish_is_lost_not_stuck(make, held,
+                                                                           monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    sess, real = cap._sess, menu._open_tape
+
+    def open_tape(s, what):
+        fake.drop_session(owner)                    # after the first read found it alive
+        _wait(lambda: fake.sessions[owner].ended)
+        return real(s, what)
+
+    monkeypatch.setattr(menu, "_open_tape", open_tape)
+    with pytest.raises(ut.TapeCaptureSessionLostError) as err:
+        cap.finish()
+    assert sess.closed and cap.state == "lost" and err.value.enter_sent is False
+    assert ut.tape_capture_in_progress(HOST) is None

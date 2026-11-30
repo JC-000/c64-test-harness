@@ -118,9 +118,11 @@ commit.
   the way out), keep it short, and use a volume with ample free space. Do not
   use a capture to fill a volume.
 - **One session per capture.** The Remote Menu session that starts a capture
-  stays open until that same session has finished it. A session that is lost
-  is reported (`TapeCaptureSessionLostError`); no other session finishes for
-  it. See "One session per capture" below.
+  stays open until that same session has finished it and a fresh connection
+  has shown that recording ended. A session that is gone is reported
+  (`TapeCaptureSessionLostError`), one the driver cannot drive further is
+  left open and reported (`TapeCaptureSessionStuckError`), and no other
+  session finishes for either. See "One session per capture" below.
 - **Never overwrite.** The target name must be free (compared without case).
 - **Menu items by name.** The driver reads the menu, finds the label, moves
   the highlight one key at a time and reads it back. It never counts cursor
@@ -200,7 +202,8 @@ with DeviceLock(host):
     tape_require_supported(host, "/USB1/captures")           # TapeUnsupportedError if none is offered
     stim = build_tape_pulse_stimulus(3000, tap_value=0x30,   # 3000 short pulses,
                                      lead_in_units=120)      # after about 40 s of waiting
-    run = start_tape_stimulus(target, stim, reset=True)      # the last RAM write
+    # The machine is at a BASIC prompt (reset it and wait for READY. first).
+    run = start_tape_stimulus(target, stim)                  # the last RAM write
     with tape_capture(host, "/USB1/captures", "run1") as cap:   # -> /USB1/captures/run1.tap
         in_time = run.seconds_to_first_pulse()
         run.wait()                                           # a sleep; no read
@@ -252,8 +255,9 @@ when this was written) reports, for upstream master `9709c50b2`:
 
 So a capture that is started in one session and finished in another runs,
 in between, with the recorder holding a deleted object. `TapeCaptureSession`
-therefore keeps the starting session open and finishes on it, and the tape
-helpers send no UCI command at all.
+therefore keeps the starting session open, finishes on it, closes it only
+once nothing records behind it, and the tape helpers send no UCI command at
+all.
 
 **The session while it waits** (source-read at `9709c50b2`; other firmware
 not read, nothing measured): the firmware has no idle timeout for a Remote
@@ -283,21 +287,51 @@ device has closed it.
   and choose nothing, so they send the recorder no command and do not replace
   the session it holds (source-read).
 
-**If the session is lost** (the device closed it, it stopped answering, or
-it shows a screen the driver does not act on), `cap.finish()` raises
-`TapeCaptureSessionLostError` and the block's exit raises it too. The capture
-was not finished and may still be recording; `tape_status(host)` says. The
-handle does **not** finish it from a new session by itself, because that
-would hide the state the issue describes: until some command gives the
-recorder a live user interface again, a capture error calls into the deleted
-one. Choose one:
+**When the session is closed.** The handle closes it only once nothing
+records behind it: after its own Tape menu offered no Finish, or after a
+fresh connection showed that recording ended (and, at a start the firmware
+answered with a popup, after a fresh connection showed no capture). A session
+that is already gone is closed too. `cap.abandon()` is the one call that
+closes a connected session over a capture that may still be recording. While
+a capture is recording or stuck the process itself holds the handle
+(`tape_capture_in_progress(host)` returns it), so a handle the caller dropped
+does not close its connection by being collected; the process ending does.
+
+**If the start does not complete** after the name's ENTER (the confirmation
+fails, the lock goes, a `KeyboardInterrupt`), the starting session is asked
+once to finish whatever it started, and the exception that propagates says
+what happened. If it could not (no lock, a stuck session), the session stays
+open and `tape_capture_in_progress(host)` is the way back to it, also when
+`with` never bound the handle.
+
+**If the session is gone** (the device closed it, or a key could not be
+sent), `cap.finish()` raises `TapeCaptureSessionLostError` and the block's
+exit raises it too. State `lost`.
+
+**If the session is connected but shows something the driver does not act
+on** (a popup it does not know, no browser, no task menu after the task key,
+a Tape menu with an unknown label), or something fails after the Finish
+ENTER, `cap.finish()` raises `TapeCaptureSessionStuckError`. Nothing is
+resent, **the session is left open**, and `finish()` will not drive it again.
+State `stuck`. A Finish that was sent while fresh connections still show a
+capture raises `RemoteMenuVerifyError` and leaves the handle `stuck` as well.
+While the session is open the recorder still holds a live user interface, so
+this is not the state the issue describes; it becomes that state when the
+process ends or `cap.abandon()` is called.
+
+In both cases the capture was not shown finished and may still be recording;
+`tape_status(host)` says. The handle does **not** finish it from a new
+session by itself, because that would hide what happened from the caller,
+who is the one who can stop the C64 writing pulses first. Choose one:
 
 - stop the C64 writing pulses, then finish the capture at the device's own
-  menu, or call `Ultimate64TapeMenu(host).finish_orphaned_capture()`. By the
-  source a Finish chosen in a Remote Menu session carries that session's user
+  menu (with a stuck session, while that session is still open).
+- call `Ultimate64TapeMenu(host).finish_orphaned_capture()`. By the source a
+  Finish chosen in a Remote Menu session carries that session's user
   interface and the recorder stores it before the Finish branch uses it
   (`tape_recorder.cc:60-63`), so that Finish shows its popup on a live
-  session. Not run on a device.
+  session. It refuses while this process still holds the capture's own
+  session, so a stuck capture must be abandoned first. Not run on a device.
 - power-cycle the device. Nothing else clears what the recorder holds;
   `reboot()` restarts the C64, not the firmware.
 - run firmware that carries #1167.
@@ -308,6 +342,9 @@ one. Choose one:
   harness (the process is killed, the network is away for longer than the
   keepalive allows), leaves the recorder recording with a deleted user
   interface. The harness can report this and cannot prevent it.
+- A process that ends while a capture is still recording or stuck ends the
+  session with it. That includes a capture the handle could not finish (no
+  lock, a stuck session) and nobody finished at the device before the exit.
 - After every capture and every cancelled capture the stored pointer remains,
   because every session ends eventually. By the issue, the uses are a UCI
   Finish and the capture-error popup; nothing in the tape helpers sends the
@@ -345,7 +382,9 @@ the pulses without a memory write inside it:
 
 - `start_tape_stimulus(target, stim)` writes the program with
   `run_prg_via_sys` (a typed `SYS`, no `jsr()` trampoline) and returns a
-  `TapeStimulusRun` without waiting. Call it **before** the capture starts.
+  `TapeStimulusRun` without waiting. Call it **before** the capture starts,
+  with the machine already at a BASIC prompt: `reset=True` works, but the
+  boot wait then counts against the lead-in in `seconds_to_first_pulse()`.
 - `run.seconds_to_first_pulse()` is a lower bound on the time left before the
   first pulse. Read it once the capture is running: zero or less means the
   capture was not shown to be in time, so lengthen the lead-in. How long a
@@ -459,8 +498,8 @@ What runs between a capture's start and its Finish, in the helpers:
 | `TapeCaptureSession.session_open` | a read of the capture's telnet socket |
 | `TapeCaptureSession.finish`: Finish and its popup | telnet, the capture's session |
 
-After the Finish: a fresh telnet session confirms that recording ended, then
-FTP lists the directory and reads the file. Between `Start Tape` and the
+After the Finish: a fresh telnet session confirms that recording ended, the
+capture's session is closed, then FTP lists the directory and reads the file. Between `Start Tape` and the
 tape's stop, `tape_load_and_verify` makes telnet calls and sleeps; its two
 clearing writes and the typed `LOAD` come before the tape starts and
 `verify_load` after it has stopped.

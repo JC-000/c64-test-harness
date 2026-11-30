@@ -281,6 +281,14 @@ class FakeUltimate:
     :param finish_writes_length: ``False`` leaves the TAP header's length
         field at zero when the capture is finished.
     :param finish_popup: the popup Finish shows (``None``: none at all).
+    :param finish_error_follows: once Finish's popup has been answered, the
+        recorder's task shows "Error during tape capture." on the same
+        session (a write that failed while the capture was being ended:
+        ``end_capture`` leaves the error for the task to show,
+        ``tape_recorder.cc:292-293`` and ``:322-327`` at 9709c50b2).
+    :param capture_message: a popup that opens on the committing session
+        right after a capture has started (a queued device message the
+        browser shows next): the capture is recording all the same.
     :param tap_start: what "Start Tape" does: ``"ok"`` or ``"popup:<text>"``.
     :param box_drops: characters the name prompt drops (a key lost on the way).
     :param tape_category_runs_capture: opening the Tape category opens the
@@ -344,6 +352,8 @@ class FakeUltimate:
         capture_data: bytes = bytes([0x30]) * 64,
         finish_writes_length: bool = True,
         finish_popup: str | None = TAPE_STOPPED,
+        finish_error_follows: bool = False,
+        capture_message: str | None = None,
         tap_start: str = "ok",
         box_drops: str = "",
         tape_category_runs_capture: bool = False,
@@ -421,6 +431,8 @@ class FakeUltimate:
         self.capture_data = capture_data
         self.finish_writes_length = finish_writes_length
         self.finish_popup = finish_popup
+        self.finish_error_follows = finish_error_follows
+        self.capture_message = capture_message
         self.tap_start = tap_start
         self.box_drops = box_drops
         self.tape_category_runs_capture = tape_category_runs_capture
@@ -657,6 +669,7 @@ class _Session:
         self.menu: list[str] | None = None
         self.menu_index = 0
         self.popup: tuple[str, list[str]] | None = None
+        self.next_popup: tuple[str, list[str]] | None = None   # shown once this one is answered
         self.popup_esp = False   # the popup is the ESP flash result: its Ok restarts the module
         self.tasks: list | None = None     # the task menu, when open
         self.task_index = 0
@@ -781,7 +794,7 @@ class _Session:
         self.log.keys.append(name)
         if self.popup is not None:
             if name == "o" and "Ok" in self.popup[1]:
-                self.popup = None
+                self.popup, self.next_popup = self.next_popup, None
                 if self.popup_esp:
                     self.popup_esp = False
                     self.dev.esp_restart()
@@ -953,6 +966,8 @@ class _Session:
                 listing.append(Entry(fname, "TAP", "0K"))
             dev.recording = path
             dev.capture_started_by = self.log.index
+        if dev.capture_message is not None:
+            self.popup = (dev.capture_message, ["Ok"])
 
     def run_tape_action(self, label: str) -> None:
         dev = self.dev
@@ -1000,6 +1015,8 @@ class _Session:
                     dev.tape_paused = False
         if label == "Finish Rec. to TAP" and dev.finish_popup is not None:
             self.popup = (dev.finish_popup, ["Ok"])
+            if dev.finish_error_follows:
+                self.next_popup = (TAPE_ERROR, ["Ok"])
         if dev.redraw_after_commit:
             self.redraw()
 
