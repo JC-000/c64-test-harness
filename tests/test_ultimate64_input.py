@@ -464,6 +464,9 @@ def test_a_build_without_the_route_raises_route_unavailable(device, host, call):
     assert excinfo.value.route == ROUTE
     assert excinfo.value.status == 404
     assert not isinstance(excinfo.value, Ultimate64InputUnavailableError)
+    # The device's own answer stays attached as the cause.
+    assert type(excinfo.value.__cause__) is Ultimate64Error
+    assert excinfo.value.__cause__.status == 404
 
 
 @pytest.mark.parametrize("call", _CALLS)

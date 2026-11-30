@@ -441,7 +441,10 @@ def input_release_all_or_reset(client: Any) -> str:
     ``/Temp`` hygiene uses, any lock directory).  Without the lock the
     release failure is re-raised and nothing more is sent: on leak-prone
     firmware the refusal of an unlocked POST means it is not this process's
-    turn, and the program a reset would end may be another lane's.
+    turn, and the program a reset would end may be another lane's.  A child
+    process of a shell that holds the lock is treated as not holding it, as
+    the hygiene treats it: it gets the release error back and no reset,
+    which is the safe direction.
 
     The release failure is also re-raised, with no reset, when:
 
