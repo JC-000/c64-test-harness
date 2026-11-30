@@ -51,7 +51,8 @@ Presses persist on the device until released (measured), so ``release_all``
 is sent when the module's client is set up, before and after every test, and
 in the client's teardown.  If the teardown release fails or is refused, the
 teardown **resets the machine** instead, which by source releases every hold
-(``input_release_all_or_reset``).  ``/Temp``: each POST is counted as one
+(``input_release_all_or_reset``; it resets only because this fixture holds
+the device's lock).  ``/Temp``: each POST is counted as one
 attachment by the harness (by source it leaves none), so on leak-prone
 firmware the hygiene sweeps as it goes, and a failed sweep refuses the next
 POST, the release included -- hence the reset fallback.

@@ -410,7 +410,8 @@ def input_session(client: Any) -> Iterator[Any]:
     error is raised, not swallowed.  The remedy that does not need the
     POST is a machine reset, which releases every hold by source and is a
     bodyless PUT: :func:`input_release_all_or_reset` does release-else-reset
-    in one call.  This context manager does not reset on its own, because a
+    in one call, for a process that holds the device's ``DeviceLock``.
+    This context manager does not reset on its own, because a
     reset ends the program under test.
     """
     client.input_release_all()
@@ -425,15 +426,30 @@ def input_release_all_or_reset(client: Any) -> str:
 
     For teardown, where leaving an input held for the next user of the
     device is worse than a reset.  Sends ``release_all``; when that raises
-    (the device refused it, or the ``/Temp`` hygiene refused the POST before
-    it was sent), sends ``client.reset()``, which by source
-    (``route_machine.cc``, upstream master) releases everything the route
-    holds and, being a bodyless PUT, is not subject to the hygiene gate.
-    **The reset is a 6510 reset: the running program is gone.**
+    (the device refused it, the request failed, or the ``/Temp`` hygiene
+    refused the POST before it was sent), sends ``client.reset()``, which by
+    source (``route_machine.cc``, upstream master) releases everything the
+    route holds and, being a bodyless PUT, is not subject to the hygiene
+    gate.  **The reset is a 6510 reset: the running program is gone.**
 
-    Returns ``"released"`` or ``"reset"``.  A device without the route
-    raises ``Ultimate64InputUnavailableError`` and is not reset: nothing can
-    be held through a route it does not have.  If the reset fails too, its
+    **It resets only a device this process holds.**  The reset is sent only
+    while this process holds the device's ``DeviceLock`` (the check the
+    ``/Temp`` hygiene uses, any lock directory).  Without the lock the
+    release failure is re-raised and nothing more is sent: on leak-prone
+    firmware the refusal of an unlocked POST means it is not this process's
+    turn, and the program a reset would end may be another lane's.
+
+    The release failure is also re-raised, with no reset, when:
+
+    * the device has no input route (``Ultimate64InputUnavailableError``):
+      nothing can be held through a route it does not have.  The one edge is
+      a 404 on the POST from a degraded POST path on a build that does have
+      the route (#107), where a hold could remain; the error message says
+      how to tell;
+    * the release was answered but the answer had an unexpected shape
+      (``Ultimate64ProtocolError``): the device applied it.
+
+    Returns ``"released"`` or ``"reset"``.  If the reset fails too, its
     error is raised with the release failure as its context.
 
     That a reset releases the holds is source-read, not measured.
@@ -442,9 +458,14 @@ def input_release_all_or_reset(client: Any) -> str:
         client.input_release_all()
     except Exception as exc:
         # Late import: the client module imports this one.
-        from .ultimate64_client import Ultimate64InputUnavailableError
+        from .ultimate64_client import (
+            Ultimate64InputUnavailableError,
+            Ultimate64ProtocolError,
+        )
 
-        if isinstance(exc, Ultimate64InputUnavailableError):
+        if isinstance(exc, (Ultimate64InputUnavailableError, Ultimate64ProtocolError)):
+            raise
+        if not client._temp_lock_held():
             raise
         client.reset()
         return "reset"

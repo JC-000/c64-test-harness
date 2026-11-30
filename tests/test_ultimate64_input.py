@@ -766,15 +766,38 @@ def test_input_session_raises_the_release_failure_over_the_blocks_exception(devi
 
 
 # ---------------------------------------------- input_release_all_or_reset
-def test_release_or_reset_releases_when_it_can(device, host):
+class _RefusingFTP(EmptyTempFTP):
+    """FTP that will not come up, so every ``/Temp`` sweep fails."""
+
+    def connect(self, host, port=21, timeout=None):
+        EmptyTempFTP.sessions.append(host)
+        raise ConnectionRefusedError(61, "Connection refused")
+
+
+@pytest.fixture
+def locked(host, tmp_path):
+    """This process holds the device's ``DeviceLock``."""
+    lock = DeviceLock(host, lock_dir=tmp_path, heartbeat_interval=None)
+    assert lock.acquire(timeout=1.0)
+    try:
+        yield lock
+    finally:
+        lock.release()
+
+
+def _resets(device) -> list[tuple]:
+    return [e for e in device.log if e[1] == "/v1/machine:reset"]
+
+
+def test_release_or_reset_releases_when_it_can(device, host, locked):
     c = _client(host)
     c.joystick_press(1, "up")
     assert inp.input_release_all_or_reset(c) == "released"
     assert device.joy[1] == []
-    assert "/v1/machine:reset" not in [e[1] for e in device.log]
+    assert _resets(device) == []
 
 
-def test_release_or_reset_resets_when_the_device_refuses_the_release(device, host):
+def test_release_or_reset_resets_when_the_device_refuses_the_release(device, host, locked):
     c = _client(host)
     c.joystick_press(1, "up")
     device.input_status = 500
@@ -784,34 +807,76 @@ def test_release_or_reset_resets_when_the_device_refuses_the_release(device, hos
     assert (method, path, body) == ("PUT", "/v1/machine:reset", None)
 
 
-def test_release_or_reset_resets_when_the_hygiene_refuses_the_post(device, host):
-    """Leak-prone and unlocked: the release POST is refused before it is
-    sent; the bodyless reset is not a counted request and still goes."""
+def test_release_or_reset_resets_when_the_lock_holders_sweep_fails(
+    device, host, locked, monkeypatch
+):
+    """Leak-prone, lock held, FTP down: the hygiene refuses the release POST
+    before it is sent.  It is this process's turn, so the bodyless reset goes."""
     device.info = dict(LEAK_PRONE)
     device.joy[2] = ["fire"]              # left by an earlier process
+    monkeypatch.setattr(gc_mod, "FTP", _RefusingFTP)
     c = _client(host)
+    with pytest.raises(Ultimate64TempHygieneError):
+        c.input_release_all()             # the control: the release is refused
     assert inp.input_release_all_or_reset(c) == "reset"
     assert device.input_requests() == []
+    assert len(_resets(device)) == 1
     assert device.joy[2] == []
-    assert c.pending_temp_attachments == 0
 
 
-def test_release_or_reset_raises_the_reset_failure_with_the_release_failure_behind_it(device, host):
+def test_release_or_reset_never_resets_a_device_this_process_does_not_hold(device, host):
+    """Leak-prone and unlocked: the refusal means it is not this process's
+    turn, and a reset would end another lane's program.  Nothing is sent."""
+    device.info = dict(LEAK_PRONE)
+    device.joy[2] = ["fire"]
+    c = _client(host)
+    with pytest.raises(Ultimate64TempHygieneError, match="DeviceLock"):
+        inp.input_release_all_or_reset(c)
+    assert device.input_requests() == []
+    assert _resets(device) == []
+    assert device.joy[2] == ["fire"]
+
+
+def test_release_or_reset_does_not_reset_unlocked_on_a_post_safe_device_either(device, host):
+    c = _client(host)
+    c.joystick_press(1, "up")
+    device.input_status = 500
+    with pytest.raises(Ultimate64Error, match="HTTP 500"):
+        inp.input_release_all_or_reset(c)
+    assert _resets(device) == []
+
+
+def test_release_or_reset_does_not_reset_after_a_release_that_was_answered(device, host, locked):
+    """An answer of the wrong shape is still an answer: the release was
+    applied, so ending the running program would buy nothing."""
+    c = _client(host)
+    c.joystick_press(1, "up")
+    device.input_reply = b"[]"
+    with pytest.raises(Ultimate64ProtocolError):
+        inp.input_release_all_or_reset(c)
+    assert device.joy[1] == []            # the fake applied the release
+    assert _resets(device) == []
+
+
+def test_release_or_reset_raises_the_reset_failure_with_the_release_failure_behind_it(
+    device, host, locked
+):
     c = _client(host)
     device.input_status = 500
     device.reset_fails = True
     with pytest.raises(Ultimate64Error, match="machine:reset") as excinfo:
         inp.input_release_all_or_reset(c)
     assert "machine:input" in str(excinfo.value.__context__)
+    assert not excinfo.value.__suppress_context__
 
 
 @pytest.mark.parametrize("status", [404, 501])
-def test_release_or_reset_does_not_reset_a_device_without_the_route(device, host, status):
+def test_release_or_reset_does_not_reset_a_device_without_the_route(device, host, locked, status):
     """Nothing can be held through a route the device does not have."""
     device.input_status = status
     with pytest.raises(Ultimate64InputUnavailableError):
         inp.input_release_all_or_reset(_client(host))
-    assert "/v1/machine:reset" not in [e[1] for e in device.log]
+    assert _resets(device) == []
 
 
 def test_input_session_on_a_device_without_the_route_raises_on_entry(device, host):
