@@ -95,6 +95,11 @@ from .backends.ultimate64_input import (
     read_joystick_cia,
     read_joystick_pots,
 )
+from .backends.ultimate64_diagnostics import (
+    HeapStats,
+    MenuScreen,
+    Ultimate64RouteUnavailableError,
+)
 from .backends.ultimate64_helpers import (
     get_turbo_mhz,
     set_turbo_mhz,
@@ -640,6 +645,10 @@ __all__ = [
     "input_session",
     "read_joystick_cia",
     "read_joystick_pots",
+    # Menu screen and heap read-outs (#606)
+    "MenuScreen",
+    "HeapStats",
+    "Ultimate64RouteUnavailableError",
     "CPU_SPEED_VALUES",
     "CPU_SPEED_BY_MHZ",
     "TURBO_CONTROL_VALUES",
