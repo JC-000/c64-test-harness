@@ -6,6 +6,13 @@ with ``tape=True``. That part of the fake is built from the firmware source
 with the menus as read, not that a device draws them this way.
 ``tests/test_tape_live.py`` is the device check.
 
+Safety, one session per capture (GideonZ/1541ultimate#1166): the session
+that starts a capture stays open until that same session has finished it,
+also when the ``with`` body raises; a session the device drops is reported
+and no other session finishes for it; a finish without the lock sends
+nothing and keeps the session. The fake records which session started and
+which finished, and every capture left recording behind an ended session.
+
 Safety: every call refuses without the ``DeviceLock`` before any
 connection; a capture to ``/Temp`` or ``/Flash`` is refused before any menu
 key; an existing file is never overwritten; menu items are chosen by name
@@ -17,6 +24,8 @@ No test here talks to a device or spawns VICE.
 """
 
 from __future__ import annotations
+
+import time
 
 import pytest
 
@@ -108,11 +117,27 @@ def make(monkeypatch):
         return fake, menu, storage
 
     yield _make
+    for cap in _OPENED:
+        if cap._sess is not None:
+            cap._sess.close()
+            cap.state = "lost"
+    _OPENED.clear()
     for f in fakes:
         for s in f.sessions:
             assert set(s.keys) <= _NAV_KEYS | _TEXT, f"disallowed key sent: {s.keys}"
             assert b"\n" not in bytes(s.raw)
         f.stop()
+
+
+#: Captures the tests started, so the fixture can close what one left open.
+_OPENED: list = []
+
+
+def _start(menu, directory="/USB1/Backups", name="cap", **kw):
+    """``tape_capture(...).start()``: the capture is running, its session open."""
+    cap = ut.tape_capture(HOST, directory, name, menu=menu, **kw)
+    _OPENED.append(cap)
+    return cap.start()
 
 
 def _enters(fake) -> int:
@@ -155,10 +180,8 @@ def _put_tap(fake, prg=None, path="/USB1/", name="known.tap"):
 
 @pytest.mark.parametrize("call", [
     lambda m, t: ut.tape_status(HOST, menu=m),
-    lambda m, t: ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=m),
-    lambda m, t: ut.tape_capture_start(HOST, "/USB1/Backups", "cap", dry_run=True, menu=m),
-    lambda m, t: ut.tape_capture_stop(
-        HOST, ut.TapeCapture("/USB1/Backups", "cap", "/USB1/Backups/cap.tap", True), menu=m),
+    lambda m, t: _start(m, "/USB1/Backups", "cap"),
+    lambda m, t: _start(m, "/USB1/Backups", "cap", dry_run=True),
     lambda m, t: ut.tape_play(HOST, "/USB1/known.tap", menu=m),
     lambda m, t: ut.tape_stop(HOST, menu=m),
     lambda m, t: ut.tape_load_and_verify(t, HOST, "/USB1/known.tap", tp.tape_test_program(),
@@ -166,10 +189,12 @@ def _put_tap(fake, prg=None, path="/USB1/", name="known.tap"):
     lambda m, t: m.tape_status(),
     lambda m, t: m.start_tape("/USB1/known.tap"),
     lambda m, t: m.stop_tape(),
-    lambda m, t: m.finish_capture(),
-    lambda m, t: m.start_capture(["USB1", "Backups"], "cap"),
-], ids=["status", "capture_start", "capture_dry", "capture_stop", "play", "stop", "load",
-        "m.status", "m.start_tape", "m.stop_tape", "m.finish", "m.start_capture"])
+    lambda m, t: m.finish_orphaned_capture(),
+    lambda m, t: m.open_capture(["USB1", "Backups"], "cap"),
+    lambda m, t: m.confirm_recording("x", 0.1),
+], ids=["status", "capture_start", "capture_dry", "play", "stop", "load",
+        "m.status", "m.start_tape", "m.stop_tape", "m.finish_orphaned", "m.open_capture",
+        "m.confirm_recording"])
 def test_every_call_refuses_without_the_lock_before_touching_anything(make, call):
     fake, menu, storage = make()
     _put_tap(fake)
@@ -189,10 +214,10 @@ def test_every_call_refuses_without_the_lock_before_touching_anything(make, call
 def test_capture_to_temp_or_flash_is_refused_before_any_menu_action(make, held, directory):
     fake, menu, storage = make()
     with pytest.raises(ValueError, match="refusing to write"):
-        ut.tape_capture_start(HOST, directory, "cap", menu=menu)
+        _start(menu, directory, "cap")
     assert fake.connect_attempts == 0 and storage.calls == []
     with pytest.raises(ValueError, match="refusing to write"):
-        ut.tape_capture_stop(HOST, ut.TapeCapture(directory, "cap", "x", True), menu=menu)
+        ut.tape_capture(HOST, directory, "cap", menu=menu)      # refused before it is entered
     assert fake.connect_attempts == 0 and storage.calls == []
 
 
@@ -205,7 +230,7 @@ def test_capture_to_temp_or_flash_is_refused_before_any_menu_action(make, held, 
 def test_bad_capture_targets_are_refused_before_any_connection(make, held, directory, name):
     fake, menu, storage = make()
     with pytest.raises(ValueError):
-        ut.tape_capture_start(HOST, directory, name, menu=menu)
+        _start(menu, directory, name)
     assert fake.connect_attempts == 0 and storage.calls == []
 
 
@@ -214,7 +239,7 @@ def test_an_existing_file_is_never_overwritten(make, held):
     fake.tree["/USB1/Backups/"].append(Entry("CAP.TAP", "TAP", "1K"))
     fake.files["/USB1/Backups/CAP.TAP"] = b"keep me"
     with pytest.raises(FileExistsError, match="CAP.TAP"):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert fake.connect_attempts == 0
     assert fake.files["/USB1/Backups/CAP.TAP"] == b"keep me"
 
@@ -222,7 +247,7 @@ def test_an_existing_file_is_never_overwritten(make, held):
 def test_a_missing_directory_is_refused_before_the_menu(make, held):
     fake, menu, storage = make()
     with pytest.raises(FileNotFoundError):
-        ut.tape_capture_start(HOST, "/USB1/nowhere", "cap", menu=menu)
+        _start(menu, "/USB1/nowhere", "cap")
     assert fake.connect_attempts == 0
 
 
@@ -230,7 +255,7 @@ def test_a_second_capture_is_refused_while_one_runs(make, held):
     fake, menu, storage = make()
     fake.recording = "/USB1/other.tap"
     with pytest.raises(Ultimate64RemoteMenuError, match="already running"):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert fake.all_commits() == [] and _enters(fake) == 0
     assert fake.recording == "/USB1/other.tap"
 
@@ -241,8 +266,10 @@ def test_a_second_capture_is_refused_while_one_runs(make, held):
 
 def test_capture_start_types_the_name_and_creates_the_file_in_that_directory(make, held):
     fake, menu, storage = make()
-    cap = ut.tape_capture_start(HOST, "/USB1/Backups", "cap-1_A", menu=menu)
-    assert cap == ut.TapeCapture("/USB1/Backups", "cap-1_A", "/USB1/Backups/cap-1_A.tap", True)
+    cap = _start(menu, "/USB1/Backups", "cap-1_A")
+    assert (cap.directory, cap.name, cap.path) == (
+        "/USB1/Backups", "cap-1_A", "/USB1/Backups/cap-1_A.tap")
+    assert cap.started and cap.state == "recording"
     assert fake.all_commits() == [(f"Tape/{CAPTURE}:cap-1_A.tap", "/USB1/Backups/")]
     assert fake.recording == "/USB1/Backups/cap-1_A.tap"
     assert _typed(fake) == "cap-1_A"
@@ -259,25 +286,33 @@ def test_the_capture_item_is_chosen_by_name_wherever_it_sits(make, held, recorde
     if playing:
         fake.playing = "/USB1/known.tap"
     items = [label for label, _ in fake.tape_actions("/USB1/Backups/")]
-    ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+    _start(menu, "/USB1/Backups", "cap")
     assert fake.all_commits() == [(f"Tape/{CAPTURE}:cap.tap", "/USB1/Backups/")]
     # The positions really differed between the parametrised cases.
     assert items.index(CAPTURE) == (1 if recorder_first or not playing else 2)
     assert fake.playing == ("/USB1/known.tap" if playing else None)
 
 
-def test_capture_dry_run_highlights_the_item_and_sends_no_enter(make, held):
+def test_capture_dry_run_highlights_the_item_and_sends_no_enter(make, held, monkeypatch):
     fake, menu, storage = make()
-    cap = ut.tape_capture_start(HOST, "/USB1/Backups", "cap", dry_run=True, menu=menu)
-    assert cap.started is False
+    opened, real_open = [], menu._open
+    # Kept referenced, so that only close() can end a connection.
+    monkeypatch.setattr(menu, "_open", lambda op: opened.append(real_open(op)) or opened[-1])
+    with ut.tape_capture(HOST, "/USB1/Backups", "cap", dry_run=True, menu=menu) as cap:
+        assert cap.started is False and cap.state == "dry-run"
+        assert not cap.session_open()
+    assert cap.result is None
     assert _enters(fake) == 0 and _typed(fake) == ""
     assert fake.all_commits() == [] and fake.recording is None and fake.files == {}
+    # No tape command was sent, so the recorder holds nothing of the closed session.
+    assert fake.recorder_ui is None and fake.orphaned_captures == []
+    _wait(lambda: len(opened) == len(fake.sessions) and all(s.ended for s in fake.sessions))
 
 
 def test_a_directory_that_is_not_writable_offers_no_capture(make, held):
     fake, menu, storage = make(readonly_paths=("/USB1/Backups/",))
     with pytest.raises(ut.TapeUnsupportedError, match="not writable"):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert _enters(fake) == 0 and fake.files == {}
 
 
@@ -285,7 +320,7 @@ def test_a_disabled_capture_item_is_not_entered(make, held):
     fake, menu, storage = make(readonly_paths=("/USB1/Backups/",))
     fake.playing = "/USB1/known.tap"       # keeps the Tape category listed
     with pytest.raises(RemoteMenuNavigationError) as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert err.value.enter_sent is False
     assert _enters(fake) == 0 and fake.all_commits() == [] and fake.files == {}
 
@@ -293,7 +328,7 @@ def test_a_disabled_capture_item_is_not_entered(make, held):
 def test_a_dropped_character_stops_the_call_and_creates_nothing(make, held):
     fake, menu, storage = make(box_drops="p")
     with pytest.raises(RemoteMenuNavigationError, match="prompt shows 'ca'") as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "capture", menu=menu)
+        _start(menu, "/USB1/Backups", "capture")
     assert err.value.enter_sent is False
     assert _typed(fake) == "cap"                     # stopped at the first mismatch
     assert _enters(fake) == 1                        # only the one that opened the prompt
@@ -303,7 +338,7 @@ def test_a_dropped_character_stops_the_call_and_creates_nothing(make, held):
 def test_a_file_error_popup_is_reported_and_nothing_records(make, held):
     fake, menu, storage = make(capture_error="DISK FULL")
     with pytest.raises(ut.TapeMenuRejectedError) as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert err.value.popup == "DISK FULL" and err.value.enter_sent is True
     assert fake.recording is None
     assert "o" not in [k for s in fake.sessions for k in s.keys]
@@ -312,8 +347,9 @@ def test_a_file_error_popup_is_reported_and_nothing_records(make, held):
 def test_a_lost_commit_is_a_verify_error_and_is_never_resent(make, held):
     fake, menu, storage = make(commit_takes_effect=False)
     with pytest.raises(RemoteMenuVerifyError, match="Not resent") as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", verify_timeout=0.2, menu=menu)
+        _start(menu, "/USB1/Backups", "cap", verify_timeout=0.2)
     assert err.value.enter_sent is True
+    assert "offered no Finish" in str(err.value)
     assert len(fake.all_commits()) == 1 and _enters(fake) == 2
     assert _typed(fake) == "cap"
 
@@ -321,7 +357,7 @@ def test_a_lost_commit_is_a_verify_error_and_is_never_resent(make, held):
 def test_a_category_that_runs_an_action_when_opened_stops_the_call(make, held):
     fake, menu, storage = make(tape_category_runs_capture=True)
     with pytest.raises(RemoteMenuUnexpectedScreenError, match="file-name prompt"):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert _typed(fake) == "" and _enters(fake) == 0
     assert fake.all_commits() == [] and fake.files == {}
 
@@ -330,14 +366,14 @@ def test_a_category_that_runs_an_action_when_opened_stops_the_call(make, held):
 # Stopping a capture: the file's path, size and status
 # ---------------------------------------------------------------------------
 
-def _started(fake, menu, name="cap"):
-    return ut.tape_capture_start(HOST, "/USB1/Backups", name, menu=menu)
+def _started(fake, menu, name="cap", **kw):
+    return _start(menu, "/USB1/Backups", name, **kw)
 
 
 def test_capture_stop_reports_path_size_and_status(make, held):
     fake, menu, storage = make(capture_data=bytes([0x30]) * 100)
     cap = _started(fake, menu)
-    res = ut.tape_capture_stop(HOST, cap, menu=menu)
+    res = cap.finish()
     assert res.path == "/USB1/Backups/cap.tap"
     assert (res.size, res.declared_length, res.data_length) == (120, 100, 100)
     assert res.status == "ok" and res.ok and res.was_recording
@@ -351,51 +387,63 @@ def test_capture_stop_reports_path_size_and_status(make, held):
 
 def test_a_length_field_left_at_zero_is_a_length_mismatch(make, held):
     fake, menu, storage = make(finish_writes_length=False)
-    res = ut.tape_capture_stop(HOST, _started(fake, menu), menu=menu)
+    res = _started(fake, menu).finish()
     assert res.status == "length-mismatch" and not res.ok
     assert (res.size, res.declared_length, res.data_length) == (84, 0, 64)
 
 
 def test_a_capture_with_no_pulses_is_empty(make, held):
     fake, menu, storage = make(capture_data=b"")
-    res = ut.tape_capture_stop(HOST, _started(fake, menu), menu=menu)
+    res = _started(fake, menu).finish()
     assert (res.status, res.size, res.data_length) == ("empty", 20, 0)
 
 
-def test_stop_without_a_running_capture_sends_nothing_and_reports_missing(make, held):
+def _ended_elsewhere(fake, *, keep_file=False):
+    """The capture is over without this session's Finish (the device's own
+    menu finished it): the Tape menu offers no Finish any more."""
+    path, fake.recording = fake.recording, None
+    if not keep_file:
+        del fake.files[path]
+        directory, _, name = path.rpartition("/")
+        fake.tree[directory + "/"] = [e for e in fake.tree[directory + "/"] if e.name != name]
+
+
+def test_finish_without_a_running_capture_sends_nothing_and_reports_missing(make, held):
     fake, menu, storage = make()
-    cap = ut.TapeCapture("/USB1/Backups", "cap", "/USB1/Backups/cap.tap", True)
-    res = ut.tape_capture_stop(HOST, cap, menu=menu)
+    cap = _started(fake, menu)
+    _ended_elsewhere(fake)
+    before = _enters(fake), fake.all_commits()
+    res = cap.finish()
     assert (res.status, res.size, res.was_recording, res.popup) == ("missing", None, False, None)
-    assert _enters(fake) == 0 and fake.all_commits() == []
+    assert (_enters(fake), fake.all_commits()) == before
 
 
-def test_stop_with_only_a_tape_playing_sends_nothing(make, held):
+def test_finish_with_only_a_tape_playing_sends_nothing(make, held):
     """The Tape menu is listed (a tape plays) but offers no Finish."""
     fake, menu, storage = make()
+    cap = _started(fake, menu)
+    _ended_elsewhere(fake)
     fake.playing = "/USB1/known.tap"
-    cap = ut.TapeCapture("/USB1/Backups", "cap", "/USB1/Backups/cap.tap", True)
-    res = ut.tape_capture_stop(HOST, cap, menu=menu)
+    before = _enters(fake)
+    res = cap.finish()
     assert (res.status, res.was_recording) == ("missing", False)
-    assert _enters(fake) == 0 and fake.playing == "/USB1/known.tap"
+    assert _enters(fake) == before and fake.playing == "/USB1/known.tap"
 
 
 def test_a_file_that_is_not_a_tap_is_bad_header(make, held):
     fake, menu, storage = make()
     cap = _started(fake, menu)
-    fake.capture_data = b""
-    res_path = "/USB1/Backups/cap.tap"
-    ut.tape_capture_stop(HOST, cap, menu=menu)
-    fake.files[res_path] = b"not a tape at all, but long enough"
-    res = ut.tape_capture_stop(HOST, cap, menu=menu)
+    _ended_elsewhere(fake, keep_file=True)
+    fake.files[cap.path] = b"not a tape at all, but long enough"
+    res = cap.finish()
     assert (res.status, res.size, res.tap) == ("bad-header", 34, None)
 
 
 def test_read_file_false_sizes_the_file_without_reading_it(make, held):
     fake, menu, storage = make()
-    cap = _started(fake, menu)
+    cap = _started(fake, menu, read_file=False)
     storage.calls.clear()
-    res = ut.tape_capture_stop(HOST, cap, read_file=False, menu=menu)
+    res = cap.finish()
     assert (res.status, res.size) == ("unread", 84)
     assert [c[0] for c in storage.calls] == ["list"]
 
@@ -405,16 +453,16 @@ def test_finish_is_chosen_by_name_next_to_the_player_items(make, held, recorder_
     fake, menu, storage = make(tape_recorder_first=recorder_first)
     cap = _started(fake, menu)
     fake.playing = "/USB1/known.tap"
-    res = ut.tape_capture_stop(HOST, cap, menu=menu)
+    res = cap.finish()
     assert res.was_recording and fake.recording is None
     assert fake.all_commits()[-1] == (f"Tape/{FINISH}", "tasks")
     assert fake.playing == "/USB1/known.tap" and fake.tape_paused is False
 
 
 def test_an_unexpected_popup_after_finish_is_returned_and_not_answered(make, held):
-    fake, menu, storage = make(finish_popup="Error during tape capture.")
-    res = ut.tape_capture_stop(HOST, _started(fake, menu), menu=menu)
-    assert res.popup == "Error during tape capture."
+    fake, menu, storage = make(finish_popup="Something this driver does not know")
+    res = _started(fake, menu).finish()
+    assert res.popup == "Something this driver does not know"
     assert "o" not in [k for s in fake.sessions for k in s.keys]
 
 
@@ -423,15 +471,16 @@ def test_a_finish_that_does_not_take_is_a_verify_error_and_is_not_resent(make, h
     cap = _started(fake, menu)
     fake.commit_takes_effect = False
     before = _enters(fake)
+    cap.verify_timeout = 0.2
     with pytest.raises(RemoteMenuVerifyError, match="Not resent") as err:
-        ut.tape_capture_stop(HOST, cap, verify_timeout=0.2, menu=menu)
+        cap.finish()
     assert err.value.enter_sent is True
     assert _enters(fake) == before + 1 and fake.recording is not None
 
 
 def test_finish_without_a_popup_still_reports_the_file(make, held):
     fake, menu, storage = make(finish_popup=None)
-    res = ut.tape_capture_stop(HOST, _started(fake, menu), settle_timeout=0.3, menu=menu)
+    res = _started(fake, menu, settle_timeout=0.3).finish()
     assert res.popup is None and res.status == "ok"
 
 
@@ -711,7 +760,7 @@ def test_a_forged_lock_shell_is_refused_before_any_connection(make, monkeypatch,
     fake, menu, storage = make()
     forge(monkeypatch, HOST, kw)
     with pytest.raises(RemoteMenuLockError):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert fake.connect_attempts == 0 and storage.calls == []
 
 
@@ -724,7 +773,7 @@ def test_a_device_without_a_recorder_is_unsupported_not_idle(make, held):
     assert err.value.product == NO_TAPE_PRODUCT
     assert _enters(fake) == 0 and _typed(fake) == ""
     with pytest.raises(ut.TapeUnsupportedError):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert _enters(fake) == 0 and fake.files == {}
 
 
@@ -766,17 +815,16 @@ def test_load_and_verify_on_an_unsupported_device_types_nothing(make, held):
 # -- labels the driver does not know ------------------------------------------
 
 def test_a_renamed_finish_item_raises_instead_of_reading_as_idle(make, held):
-    fake, menu, storage = make(tape_renames={FINISH: "Finish Recording"})
-    cap_path = "/USB1/Backups/cap.tap"
-    fake.recording = cap_path
-    fake.files[cap_path] = rmf.TAP_HEADER
-    fake.tree["/USB1/Backups/"].append(Entry("cap.tap", "TAP", "0K"))
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    fake.tape_renames = {FINISH: "Finish Recording"}
+    before = _enters(fake)
     with pytest.raises(RemoteMenuUnexpectedScreenError, match="Finish Recording"):
         ut.tape_status(HOST, menu=menu)
-    with pytest.raises(RemoteMenuUnexpectedScreenError, match="Finish Recording"):
-        ut.tape_capture_stop(HOST, ut.TapeCapture("/USB1/Backups", "cap", cap_path, True),
-                             menu=menu)
-    assert fake.recording == cap_path and _enters(fake) == 0
+    with pytest.raises(ut.TapeCaptureSessionLostError, match="Finish Recording") as err:
+        cap.finish()
+    assert isinstance(err.value.__cause__, RemoteMenuUnexpectedScreenError)
+    assert fake.recording == cap.path and _enters(fake) == before
 
 
 def test_an_unknown_extra_tape_item_stops_every_tape_call(make, held):
@@ -784,7 +832,7 @@ def test_an_unknown_extra_tape_item_stops_every_tape_call(make, held):
     fake.playing = "/USB1/known.tap"
     for call in (lambda: ut.tape_status(HOST, menu=menu),
                  lambda: ut.tape_stop(HOST, menu=menu),
-                 lambda: ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)):
+                 lambda: _start(menu, "/USB1/Backups", "cap")):
         with pytest.raises(RemoteMenuUnexpectedScreenError, match="Rewind Tape"):
             call()
     assert _enters(fake) == 0 and fake.playing == "/USB1/known.tap"
@@ -794,15 +842,16 @@ def test_stop_raises_when_finish_is_not_offered_but_the_file_is_still_open(make,
     """No Finish item, yet the file's length field is still zero with data
     after it or nothing at all: the recorder writes the length when it closes."""
     fake, menu, storage = make()
-    cap = ut.TapeCapture("/USB1/Backups", "cap", "/USB1/Backups/cap.tap", True)
-    fake.tree["/USB1/Backups/"].append(Entry("cap.tap", "TAP", "0K"))
+    cap = _started(fake, menu)
+    _ended_elsewhere(fake, keep_file=True)
+    before = _enters(fake)
     fake.files[cap.path] = rmf.TAP_HEADER + bytes([0x30]) * 512
     with pytest.raises(ut.TapeCaptureNotStoppedError, match="cap.tap"):
-        ut.tape_capture_stop(HOST, cap, menu=menu)
+        cap.finish()
     fake.files[cap.path] = rmf.TAP_HEADER
     with pytest.raises(ut.TapeCaptureNotStoppedError):
-        ut.tape_capture_stop(HOST, cap, menu=menu)
-    assert _enters(fake) == 0
+        cap.finish()                     # the file check alone, repeated
+    assert _enters(fake) == before and cap.result is None
 
 
 # -- the name prompt ------------------------------------------------------------
@@ -815,7 +864,7 @@ def test_stop_raises_when_finish_is_not_offered_but_the_file_is_still_open(make,
 def test_nothing_is_typed_unless_an_empty_prompt_opened(make, held, mode, exc):
     fake, menu, storage = make(capture_prompt=mode)
     with pytest.raises(exc) as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert err.value.enter_sent is False
     assert _typed(fake) == ""
     assert _enters(fake) == 1                # the one that chose the item; none after it
@@ -826,7 +875,7 @@ def test_nothing_is_typed_unless_an_empty_prompt_opened(make, held, mode, exc):
 def test_a_popup_instead_of_the_prompt_is_recorded_among_the_seen_messages(make, held):
     fake, menu, storage = make(capture_prompt="popup:Disk is write protected")
     with pytest.raises(ut.TapeMenuRejectedError):
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert menu._seen_messages[-1] == "Disk is write protected"
 
 
@@ -839,7 +888,7 @@ def test_require_supported_reads_a_running_capture_as_supported(make, held):
 def test_a_popup_over_the_prompt_stops_the_typing(make, held):
     fake, menu, storage = make(popup_after_chars=(1, "Some device message"))
     with pytest.raises(RemoteMenuUnexpectedScreenError, match="Some device message") as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "foo", menu=menu)
+        _start(menu, "/USB1/Backups", "foo")
     assert err.value.enter_sent is False
     assert _typed(fake) == "f"               # the next letter would have answered the popup
     assert _enters(fake) == 1 and fake.files == {}
@@ -848,7 +897,7 @@ def test_a_popup_over_the_prompt_stops_the_typing(make, held):
 def test_a_popup_before_the_committing_enter_stops_it(make, held):
     fake, menu, storage = make(popup_after_chars=(3, "Some device message"))
     with pytest.raises(RemoteMenuUnexpectedScreenError, match="Some device message") as err:
-        ut.tape_capture_start(HOST, "/USB1/Backups", "cap", menu=menu)
+        _start(menu, "/USB1/Backups", "cap")
     assert err.value.enter_sent is False
     assert _enters(fake) == 1 and fake.files == {} and fake.recording is None
 
@@ -856,7 +905,7 @@ def test_a_popup_before_the_committing_enter_stops_it(make, held):
 @pytest.mark.parametrize("name", ["Ok", "No", "Nomad", "Yes", "All", "Cancel", "Okay"])
 def test_a_name_that_starts_like_a_button_is_typed_in_full(make, held, name):
     fake, menu, storage = make()
-    ut.tape_capture_start(HOST, "/USB1/Backups", name, menu=menu)
+    _start(menu, "/USB1/Backups", name)
     assert _typed(fake) == name
     assert fake.recording == f"/USB1/Backups/{name}.tap"
 
@@ -937,3 +986,310 @@ def test_a_malformed_tap_path_is_refused_before_any_connection(make, held):
     with pytest.raises(RemoteMenuNotFoundError):
         ut.tape_require_supported(HOST, "/USB1/Backups", tap_path="USB1/known.tap", menu=menu)
     assert fake.connect_attempts == 0
+
+
+# ---------------------------------------------------------------------------
+# One session per capture (GideonZ/1541ultimate#1166)
+# ---------------------------------------------------------------------------
+
+def _wait(cond, timeout=3.0):
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, "the fake did not get there in time"
+        time.sleep(0.01)
+
+
+def _keys(fake, index):
+    return list(fake.sessions[index].keys)
+
+
+def test_the_capture_is_finished_by_the_session_that_started_it(make, held):
+    fake, menu, storage = make(capture_data=bytes([0x30]) * 100)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    assert owner is not None and cap.session_open()
+    # Status reads in between use sessions of their own and choose nothing.
+    assert ut.tape_status(HOST, menu=menu).recording
+    assert ut.tape_status(HOST, menu=menu).recording
+    assert fake.recorder_ui == owner and not fake.sessions[owner].ended
+    res = cap.finish()
+    assert res.status == "ok" and cap.state == "finished"
+    assert fake.capture_finished_by == owner
+    assert [i for i, s in enumerate(fake.sessions) if s.commits] == [owner]
+    _wait(lambda: fake.sessions[owner].ended)
+    assert fake.sessions[owner].closed_by_client
+    # No capture was ever recording behind an ended session, and the
+    # recorder never reached for one.
+    assert fake.orphaned_captures == [] and fake.dead_ui_uses == []
+    assert not cap.session_open()
+    assert cap.finish() is res                      # nothing more is sent
+    assert fake.all_commits().count((f"Tape/{FINISH}", "tasks")) == 1
+
+
+def test_the_with_block_starts_on_entry_and_finishes_on_exit(make, held):
+    fake, menu, storage = make(capture_data=bytes([0x30]) * 8)
+    with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu) as cap:
+        assert cap.state == "recording" and fake.recording == cap.path
+        owner = fake.capture_started_by
+    assert cap.result is not None and cap.result.status == "ok"
+    assert fake.recording is None and fake.capture_finished_by == owner
+    assert fake.orphaned_captures == []
+
+
+def test_a_body_that_raises_still_finishes_on_the_same_session(make, held):
+    fake, menu, storage = make()
+    with pytest.raises(KeyError, match="boom"):
+        with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu) as cap:
+            owner = fake.capture_started_by
+            raise KeyError("boom")
+    assert fake.recording is None and fake.capture_finished_by == owner
+    assert cap.state == "finished" and cap.result.was_recording
+    assert fake.orphaned_captures == []
+
+
+def test_a_dropped_session_is_reported_and_no_other_session_finishes(make, held):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.drop_session(owner)
+    _wait(lambda: fake.sessions[owner].ended)
+    assert not cap.session_open()
+    sessions_before = len(fake.sessions)
+    storage.calls.clear()
+    with pytest.raises(ut.TapeCaptureSessionLostError, match="1541ultimate#1167") as err:
+        cap.finish()
+    assert err.value.path == cap.path and "NOT finished" in str(err.value)
+    # The capture is still running and nobody chose Finish, from any session.
+    assert fake.recording == cap.path
+    assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
+    assert len(fake.sessions) == sessions_before and storage.calls == []
+    assert cap.state == "lost" and cap.result is None
+    with pytest.raises(Ultimate64RemoteMenuError, match="'lost'"):
+        cap.finish()
+    assert len(fake.sessions) == sessions_before
+    # What the drop itself left behind on 9709c50b2: recording, behind an ended session.
+    assert fake.orphaned_captures == [cap.path]
+
+
+def test_a_body_exception_wins_over_a_lost_session_and_nothing_else_finishes(make, held):
+    fake, menu, storage = make()
+    with pytest.raises(KeyError, match="boom") as err:
+        with ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu) as cap:
+            fake.drop_session(fake.capture_started_by)
+            _wait(lambda: fake.sessions[fake.capture_started_by].ended)
+            raise KeyError("boom")
+    assert cap.state == "lost" and fake.recording == cap.path
+    assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
+    assert any("also failed" in n for n in getattr(err.value, "__notes__", ["also failed"]))
+
+
+def test_a_finish_without_the_lock_sends_nothing_and_keeps_the_session(make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    keys = _keys(fake, owner)
+    sessions = len(fake.sessions)
+    held.release()
+    try:
+        with pytest.raises(RemoteMenuLockError):
+            cap.finish()
+        with pytest.raises(RemoteMenuLockError):
+            menu.finish_capture(cap._sess, cap.path)        # the driver's own gate
+        with monkeypatch.context() as m:
+            # The lock goes between the handle's gate and the driver's.
+            m.setattr(ut, "_require_lock", lambda *a, **kw: None)
+            with pytest.raises(RemoteMenuLockError):
+                cap.finish()
+        time.sleep(0.2)
+        assert _keys(fake, owner) == keys and len(fake.sessions) == sessions
+        assert not fake.sessions[owner].ended and cap.state == "recording"
+        assert fake.recording == cap.path
+    finally:
+        assert held.acquire(timeout=5)
+    assert cap.session_open()
+    res = cap.finish()                                      # the same session, later
+    assert res.was_recording and fake.capture_finished_by == owner
+    assert fake.orphaned_captures == []
+
+
+def test_a_capture_error_during_the_capture_is_answered_and_raised(make, held):
+    fake, menu, storage = make(capture_data=bytes([0x30]) * 4)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.fail_capture()                 # the recorder's task: stop, close, popup
+    time.sleep(0.2)                     # ... which it has drawn before the finish begins
+    enters = _enters(fake)
+    with pytest.raises(ut.TapeCaptureFailedError) as err:
+        cap.finish()
+    assert err.value.popup == rmf.TAPE_ERROR
+    # Answered once, on the session that started the capture, before anything else.
+    after_start = _keys(fake, owner)[_keys(fake, owner).index("ENTER", 0):]
+    assert after_start.count("o") == 1
+    assert [k for i, s in enumerate(fake.sessions) if i != owner for k in s.keys].count("o") == 0
+    assert _enters(fake) == enters                     # no Finish: nothing was recording
+    assert fake.dead_ui_uses == []                     # the popup had a live session
+    res = err.value.result
+    assert res is cap.result and res.capture_error == rmf.TAPE_ERROR
+    assert (res.status, res.was_recording, res.ok) == ("ok", False, False)
+    assert cap.state == "finished"
+    with pytest.raises(ut.TapeCaptureFailedError):
+        cap.finish()                                   # still an error, nothing resent
+    assert _keys(fake, owner).count("o") == 1
+
+
+def test_a_capture_error_shown_after_finish_is_answered_and_raised(make, held):
+    fake, menu, storage = make(finish_popup=rmf.TAPE_ERROR)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    with pytest.raises(ut.TapeCaptureFailedError) as err:
+        cap.finish()
+    assert err.value.popup == rmf.TAPE_ERROR and err.value.result.was_recording
+    assert _keys(fake, owner).count("o") == 1 and fake.capture_finished_by == owner
+
+
+def test_an_error_popup_that_stays_after_one_ok_is_not_answered_again(make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.fail_capture()
+    time.sleep(0.2)
+    keys = _keys(fake, owner)
+    # The key does not reach the popup (on the firmware another task may read it).
+    monkeypatch.setattr(rmf._Session, "key", lambda self, name: self.log.keys.append(name))
+    with pytest.raises(ut.TapeCaptureSessionLostError, match="not pressing again"):
+        cap.finish()
+    assert _keys(fake, owner) == keys + ["o"]
+
+
+@pytest.mark.parametrize("text,buttons", [("Something else", ("Ok",)),
+                                          (rmf.TAPE_ERROR, ("Yes", "No"))])
+def test_any_other_popup_on_the_session_stops_the_finish_without_a_key(make, held, text, buttons):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.popup_on_session(owner, text, buttons)
+    time.sleep(0.2)
+    keys = _keys(fake, owner)
+    with pytest.raises(ut.TapeCaptureSessionLostError) as err:
+        cap.finish()
+    assert isinstance(err.value.__cause__, RemoteMenuUnexpectedScreenError)
+    assert _keys(fake, owner) == keys                  # not one key after the popup
+    assert fake.recording == cap.path
+    assert (f"Tape/{FINISH}", "tasks") not in fake.all_commits()
+
+
+def test_a_session_that_no_longer_answers_is_lost_and_the_key_is_not_resent(make, held):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.task_key_ignored = True
+    sent = _keys(fake, owner).count("F5")
+    with pytest.raises(ut.TapeCaptureSessionLostError, match="opened no task menu"):
+        cap.finish()
+    assert _keys(fake, owner).count("F5") == sent + 1 and fake.recording == cap.path
+
+
+def test_nothing_is_read_over_ftp_until_the_finish_has_been_chosen(make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    seen = []
+    monkeypatch.setattr(ut, "storage_list_dir", lambda host, path, **kw: (
+        seen.append(("list", fake.recording)), storage.list_dir(host, path))[1])
+    monkeypatch.setattr(ut, "storage_get_file", lambda host, path, **kw: (
+        seen.append(("get", fake.recording)), storage.get_file(host, path))[1])
+    assert cap.session_open() and seen == []
+    cap.finish()
+    assert seen == [("list", None), ("get", None)]
+
+
+def test_an_unconfirmed_start_is_finished_by_its_own_session(make, held, monkeypatch):
+    """Fresh connections cannot confirm the capture, but it is running: the
+    starting session finishes it instead of closing over it."""
+    fake, menu, storage = make()
+    real = menu.tape_status
+    calls = []
+
+    def status():
+        calls.append(fake.recording)
+        if fake.recording is not None and len(calls) > 1:
+            raise ut._rm.RemoteMenuConnectError("Too many connections")
+        return real()
+
+    monkeypatch.setattr(menu, "tape_status", status)
+    cap = ut.tape_capture(HOST, "/USB1/Backups", "cap", verify_timeout=0.2, menu=menu)
+    with pytest.raises(RemoteMenuVerifyError, match="it was chosen") as err:
+        cap.start()
+    assert err.value.enter_sent is True
+    assert fake.recording is None
+    assert fake.capture_finished_by == fake.capture_started_by is not None
+    assert fake.orphaned_captures == [] and cap._sess is None
+
+
+def test_abandon_closes_the_session_and_says_so(make, held, caplog):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    held_open = cap._sess               # so that only close() can end the connection
+    with caplog.at_level("WARNING"):
+        cap.abandon()
+    assert held_open is not None
+    assert cap.state == "lost" and "1541ultimate#1166" in caplog.text
+    _wait(lambda: fake.sessions[owner].ended)
+    assert fake.recording == cap.path and fake.orphaned_captures == [cap.path]
+
+
+def test_an_orphaned_capture_can_be_finished_from_a_new_session_on_request(make, held):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.drop_session(owner)
+    _wait(lambda: fake.sessions[owner].ended)
+    with pytest.raises(ut.TapeCaptureSessionLostError):
+        cap.finish()
+    assert fake.recording == cap.path
+    was_recording, popup, error = menu.finish_orphaned_capture()
+    assert (was_recording, popup, error) == (True, rmf.TAPE_STOPPED, None)
+    assert fake.recording is None and fake.capture_finished_by != owner
+    # A Finish that brings its own session replaces the stored one before using it.
+    assert fake.dead_ui_uses == []
+
+
+def test_a_handle_is_started_once(make, held):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    sessions = len(fake.sessions)
+    with pytest.raises(Ultimate64RemoteMenuError, match="already started"):
+        cap.start()
+    assert len(fake.sessions) == sessions
+    cap.finish()
+
+
+def test_the_file_check_alone_also_needs_the_lock(make, held):
+    """A finish that only repeats the file check opens no session, so the
+    driver's gate is not in its way: the handle's own is."""
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    _ended_elsewhere(fake, keep_file=True)
+    with pytest.raises(ut.TapeCaptureNotStoppedError):
+        cap.finish()
+    storage.calls.clear()
+    held.release()
+    try:
+        with pytest.raises(RemoteMenuLockError):
+            cap.finish()
+        assert storage.calls == []
+    finally:
+        assert held.acquire(timeout=5)
+
+
+def test_a_session_that_does_not_show_the_browser_gets_no_task_key(make, held):
+    """The task key means something else outside the browser, so it is sent
+    only when the browser shows."""
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    cap._sess.press("ENTER")            # a context menu is now open on the session
+    keys = _keys(fake, owner)
+    with pytest.raises(ut.TapeCaptureSessionLostError, match="does not show the browser"):
+        cap.finish()
+    assert _keys(fake, owner) == keys and fake.recording == cap.path

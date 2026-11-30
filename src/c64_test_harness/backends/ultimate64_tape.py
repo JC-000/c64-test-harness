@@ -41,12 +41,14 @@ Menu (:mod:`.ultimate64_remote_menu`) and checks files with ``storage_*``.
 
 **What it does**
 
-* :func:`tape_capture_start` / :func:`tape_capture_stop`: record the
-  cassette **write** line to a named ``.tap`` file and report the file's
-  path, size and status.
+* :func:`tape_capture`: record the cassette **write** line to a named
+  ``.tap`` file and report the file's path, size and status. A context
+  manager: the capture starts on entry and is finished on exit, on one
+  Remote Menu session that stays open in between (see "One session per
+  capture" below).
 * :func:`tape_capture_cancel`: choose "Capture save to TAP", see the name
   prompt, and cancel it, so that nothing is recorded and no file is created
-  (#594). Not run on a device.
+  (#594).
 * :func:`tape_play` / :func:`tape_stop`: start a ``.tap`` playing and stop it.
 * :func:`tape_status`: what the Tape task menu shows right now.
 * :func:`tape_load_and_verify`: type ``LOAD``, start the tape, wait the load
@@ -55,6 +57,40 @@ Menu (:mod:`.ultimate64_remote_menu`) and checks files with ``storage_*``.
 For a capture to hold data the C64 has to write pulses:
 :func:`c64_test_harness.tape.build_tape_pulse_stimulus`, or a ``SAVE`` to
 device 1 from your own program.
+
+**One session per capture** (GideonZ/1541ultimate#1166, fix in #1167, both
+open when this was written). As the issue reports for upstream master
+9709c50b2: the recorder stores the user interface of the last tape command
+that had one and never clears it (``tape_recorder.cc:60-62``); a Remote
+Menu session deletes its user interface when the session ends
+(``socket_gui.cc:205``); the recorder then uses the stored pointer for a
+Finish that has no user interface of its own (the UCI
+``CTRL_CMD_FINISH_CAPTURE``) and, from its own task, for the "Error during
+tape capture." popup (``tape_recorder.cc:324-327``). The sequence was not
+run on hardware without the fix, so what the call on freed memory does on
+a device is not known. So :class:`TapeCaptureSession` keeps the session
+that starts a capture open until that same session has finished it, never
+finishes from another session by itself, and nothing in this module sends
+a UCI command.
+
+What stays on firmware without #1167, whatever a client does:
+
+* **A session that drops in the middle of a capture** (the process dies,
+  the network goes away for longer than the firmware's keepalive allows)
+  leaves the recorder recording with a deleted user interface, the state
+  the issue describes. The handle reports it
+  (:class:`TapeCaptureSessionLostError`) and does not paper over it.
+* **After any capture or cancelled capture the stored pointer stays**,
+  because every session ends eventually. Nothing uses it while nothing
+  records and no UCI Finish arrives.
+* **A capture error while the session is open** is shown on that session
+  from the recorder's own task, while the session's own task runs the
+  browser on the same screen and keyboard. Whether two tasks driving one
+  session at once is safe is not established: the issue does not say, and
+  #1167 lists popups from the recorder's task on a telnet session among
+  the things it does not cover. The driver answers that popup with one
+  ``o`` before it does anything else and raises
+  :class:`TapeCaptureFailedError`.
 
 **Menu items, all chosen by name** (read from firmware source, not yet
 seen on a wire; see "Evidence" below):
@@ -77,6 +113,8 @@ name prompt, cancelled       RUN/STOP (``$11``): no file, no capture     ``ui_el
                                                                          ``tape_recorder.cc:382-383``
                                                                          (upstream master 9709c50b2)
 after Finish                 popup ``Tape capture stopped.`` (Ok)        ``tape_recorder.cc:75``
+capture error                popup ``Error during tape capture.`` (Ok)   ``tape_recorder.cc:327``
+                                                                         (upstream master 9709c50b2)
 ===========================  ==========================================  ==============================
 
 How the firmware behaves, as read:
@@ -123,12 +161,15 @@ How the firmware behaves, as read:
 * **A name is 1..18 letters, digits,** ``_`` **or** ``-``; the firmware adds
   ``.tap``. Each character typed into the prompt is read back before the
   next, and the ENTER that creates the file is sent once.
+* **A capture is finished by the session that started it**, which stays
+  open in between; a lost session is reported, never replaced.
 * **The cancel key goes only into the name prompt.** RUN/STOP is sent once,
   after an empty prompt has been read on the screen, and the screen is read
   again afterwards; in the browser the same key is another command.
 * **No memory or screen reads while the C64 does cassette I/O** (#573):
   :func:`tape_load_and_verify` sleeps for the tape's playing time and reads
-  afterwards.
+  afterwards, and a :class:`TapeCaptureSession` makes no REST request
+  between its start and its Finish.
 * **The cassette buffer** ``$033C-$03FB`` **belongs to the KERNAL during a
   load.** :func:`tape_load_and_verify` reserves it in the transport's
   ``MemoryPolicy`` for the duration
@@ -140,8 +181,15 @@ How the firmware behaves, as read:
 **Evidence.** Every menu name, prompt and popup above is read from the
 1541ultimate source tree at 69a5f83eb (a working tree on a development
 branch of the 3.x Ultimate line; the tape files were not compared with a
-release tag). The only device contact so far is the read-only support check
-described above; the live module ``tests/test_tape_live.py`` has never run.
+release tag), except where upstream master 9709c50b2 is named. Device
+contact so far: the read-only support check described above, and one run
+of :func:`tape_capture_cancel` (2026-11-29, n=1, an Ultimate 64 Elite,
+firmware 3.15a, core 1.50, running a work-in-progress firmware build
+loaded into RAM; driven by a bench runner, not the pytest module): in a
+writable directory it returned with the Tape items "Sample tape to TAP"
+and "Capture save to TAP" read, nothing recording and no file created.
+A capture's start and finish and playback have not been run on any
+device, and the live module ``tests/test_tape_live.py`` has never run.
 A Tape menu
 with a label outside the ones above stops the call
 (``RemoteMenuUnexpectedScreenError``) rather than being read as a state.
@@ -182,9 +230,11 @@ __all__ = [
     "TAPE_NAME_MAX",
     "TapeCancelResult",
     "TapeCancelVerifyError",
-    "TapeCapture",
+    "TapeCaptureFailedError",
     "TapeCaptureNotStoppedError",
     "TapeCaptureResult",
+    "TapeCaptureSession",
+    "TapeCaptureSessionLostError",
     "TapeCaptureNotOfferedError",
     "TapeLoadResult",
     "TapeMenuRejectedError",
@@ -192,9 +242,8 @@ __all__ = [
     "TapeStatus",
     "TapeUnsupportedError",
     "Ultimate64TapeMenu",
+    "tape_capture",
     "tape_capture_cancel",
-    "tape_capture_start",
-    "tape_capture_stop",
     "tape_load_and_verify",
     "tape_play",
     "tape_require_supported",
@@ -219,7 +268,12 @@ KNOWN_TAPE_ACTIONS = frozenset({
 #: What the player adds to a ``.tap`` file's context menu.
 TAP_FILE_ACTIONS = frozenset({"Enter (index)", "Run Tape", "Write to Tape", ACTION_START_TAPE})
 NAME_PROMPT = "Give name for tap file.."
+#: The two popups the recorder shows on its stored user interface, as
+#: upstream master 9709c50b2 words them: after Finish
+#: (``tape_recorder.cc:75``) and, from its own task, after a capture error
+#: (``tape_recorder.cc:327``). The driver tells success from error by these.
 CAPTURE_STOPPED = "Tape capture stopped."
+CAPTURE_ERROR = "Error during tape capture."
 
 #: Longest capture name: the prompt takes 22 characters and the firmware
 #: appends ``.tap`` (``TapeRecorder::request_file``).
@@ -289,10 +343,56 @@ class TapeCaptureNotOfferedError(Ultimate64RemoteMenuError):
 
 
 class TapeCaptureNotStoppedError(Ultimate64RemoteMenuError):
-    """``tape_capture_stop`` found no "Finish Rec. to TAP" to choose, but the
+    """Finishing a capture found no "Finish Rec. to TAP" to choose, but the
     capture's file still has a zero length field: the recorder writes that
     field when it closes the file, so the file may still be open. Do not
     delete it; read :func:`tape_status` and the device's own menu first."""
+
+
+class TapeCaptureSessionLostError(Ultimate64RemoteMenuError):
+    """The session that started a capture can no longer finish it.
+
+    The Remote Menu session was closed by the device, stopped answering, or
+    showed a screen the driver does not act on, before the Finish was sent.
+    **The capture was not finished and may still be recording**
+    (:func:`tape_status` says; ``path`` is its file). The session is closed.
+
+    No Finish is sent from another session for you. On firmware without
+    GideonZ/1541ultimate#1167 the recorder still holds the user interface
+    of the session that is gone (issue #1166), and by the source it uses it
+    for the "Error during tape capture." popup: a capture error in this
+    state calls into freed memory. What that does on a device is not known.
+    The ways out, none of them taken automatically:
+
+    * stop producing pulses, then finish the capture at the device's own
+      menu, or with :meth:`Ultimate64TapeMenu.finish_orphaned_capture` (a
+      Finish chosen in a new Remote Menu session; read its docstring);
+    * power-cycle the device, which is the only thing that clears what the
+      recorder holds (a ``reboot()`` restarts the C64, not the firmware);
+    * run firmware that carries #1167.
+    """
+
+    def __init__(self, message: str, *, path: str,
+                 screen: tuple[str, ...] | None = None) -> None:
+        super().__init__(message, screen=screen)
+        self.path = path
+
+
+class TapeCaptureFailedError(Ultimate64RemoteMenuError):
+    """The recorder reported a capture error on the session that started it.
+
+    ``popup`` is the firmware's text ("Error during tape capture."); it was
+    answered with Ok on that session before this was raised. By the source
+    the recorder has then already stopped and closed the file (a FIFO
+    overflow, a failed write, a medium that went away). ``result`` is the
+    file as found afterwards, or ``None`` when it could not be read.
+    """
+
+    def __init__(self, message: str, *, popup: str,
+                 result: "TapeCaptureResult | None") -> None:
+        super().__init__(message, enter_sent=True)
+        self.popup = popup
+        self.result = result
 
 
 class TapeCancelVerifyError(Ultimate64RemoteMenuError):
@@ -343,19 +443,8 @@ class TapeStatus:
 
 
 @dataclass(frozen=True)
-class TapeCapture:
-    """A capture started by :func:`tape_capture_start`; pass it to
-    :func:`tape_capture_stop`. ``started`` is ``False`` for a dry run."""
-
-    directory: str
-    name: str
-    path: str
-    started: bool
-
-
-@dataclass(frozen=True)
 class TapeCaptureResult:
-    """The capture file after :func:`tape_capture_stop`.
+    """The capture file after :meth:`TapeCaptureSession.finish`.
 
     ``status`` is one of:
 
@@ -374,7 +463,9 @@ class TapeCaptureResult:
     ``was_recording`` says whether the menu offered "Finish Rec. to TAP";
     ``popup`` is the popup the firmware showed after it (answered with Ok
     when it is the expected "Tape capture stopped."). ``tap`` is the parsed
-    file when it has a header.
+    file when it has a header. ``capture_error`` is the recorder's error
+    popup text when one was shown and answered; such a result is only ever
+    seen on :class:`TapeCaptureFailedError`.
     """
 
     path: str
@@ -385,10 +476,11 @@ class TapeCaptureResult:
     was_recording: bool
     popup: str | None
     tap: TapFile | None = None
+    capture_error: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.status == "ok"
+        return self.status == "ok" and self.capture_error is None
 
 
 @dataclass(frozen=True)
@@ -496,12 +588,18 @@ def _capture_target(directory: str, name: str) -> tuple[list[str], str]:
 class Ultimate64TapeMenu(Ultimate64RemoteMenu):
     """The Remote Menu driver with the tape actions.
 
-    The module-level functions (:func:`tape_capture_start` and the rest)
+    The module-level functions (:func:`tape_capture` and the rest)
     are the public way in: they add the path and storage checks. These
     methods only drive the menu. All of them keep the base driver's rules:
     the lock is checked before every connection, the highlight is read back
     after every key, and each state-changing ENTER is sent once and its
     effect read from a fresh connection.
+
+    One exception to "no session outlives a call": :meth:`open_capture`
+    returns its session open, and :meth:`finish_capture` takes it back,
+    because a capture must be finished by the session that started it
+    (GideonZ/1541ultimate#1166). :class:`TapeCaptureSession` owns that
+    session in between.
     """
 
     # -- navigation ---------------------------------------------------------
@@ -730,7 +828,9 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
         firmware opens no file and starts nothing
         (``TapeRecorder::request_file`` needs a positive result and a name;
         source-read, see the module docstring). Returns the Tape submenu's
-        labels as read.
+        labels as read. The recorder has stored this session's user
+        interface by then (GideonZ/1541ultimate#1166; see
+        :func:`tape_capture_cancel`).
 
         The session is closed on every path; closing one abandons a prompt
         that is still showing. This method does not look at the device
@@ -752,22 +852,31 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
             sess.close()
         return labels
 
-    def start_capture(self, parts: list[str], name: str, *, dry_run: bool = False,
-                      verify_timeout: float | None = None) -> tuple[str, ...]:
+    def open_capture(self, parts: list[str], name: str, *,
+                     dry_run: bool = False) -> tuple[tuple[str, ...], Any]:
         """Tape > "Capture save to TAP" in directory *parts*, named *name*.
 
-        Returns the Tape submenu's labels as read. The ENTER on the menu
-        item only opens the name prompt; the file is created by the ENTER
-        that ends the name, which is the one sent once. A dry run stops
-        with the menu item highlighted.
+        Returns ``(labels, session)``: the Tape submenu's labels as read, and
+        **the session that sent the command, still open**. The caller keeps
+        it until the capture is finished and passes it to
+        :meth:`finish_capture`: by GideonZ/1541ultimate#1166 the recorder
+        keeps this session's user interface, and a session's user interface
+        is deleted when the session ends. The ENTER on the menu item only
+        opens the name prompt; the file is created by the ENTER that ends
+        the name, which is the one sent once.
+
+        A dry run stops with the menu item highlighted, closes its session
+        (no tape command was sent, so the recorder holds nothing of it) and
+        returns ``(labels, None)``. On any error the session is closed.
         """
         what = f"tape capture to /{'/'.join(parts)}/{name}.tap"
         once = _rm._Once()
         sess = self._open(what)
+        keep = False
         try:
             labels = self._highlight_capture(sess, parts, what)
             if dry_run:
-                return labels
+                return labels, None
             self._enter_capture_prompt(sess, what)
             for i, ch in enumerate(name):
                 sess.type_char(ch)
@@ -787,44 +896,188 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
                     f"{what}: the firmware answered {popup.message!r}; no capture is "
                     "running. The popup was left open.", popup=popup.message,
                     screen=self._view(sess).rows)
+            keep = True
+            return labels, sess
         except Ultimate64RemoteMenuError as exc:
             exc.enter_sent = once.sent
             raise
         finally:
-            sess.close()
-        self._poll_status(lambda s: s.recording, what, verify_timeout)
-        return labels
+            if not keep:
+                sess.close()
 
-    def finish_capture(self, *, settle_timeout: float = 30.0,
-                       verify_timeout: float | None = None) -> tuple[bool, str | None]:
-        """Tape > "Finish Rec. to TAP". Returns ``(was_recording, popup)``.
+    def confirm_recording(self, what: str, verify_timeout: float | None = None) -> TapeStatus:
+        """Fresh connections must show "Finish Rec. to TAP" within the timeout.
 
-        Nothing is sent when the menu does not offer the item. The expected
-        "Tape capture stopped." popup is answered with one ``o``; any other
-        popup is returned and left open.
+        They open the Tape menu and choose nothing, so they send the
+        recorder no command and do not replace the session it holds.
         """
-        what = "finish tape capture"
+        return self._poll_status(lambda s: s.recording, what, verify_timeout)
+
+    def _answer_recorder_popup(self, sess: Any, popup: Popup, what: str) -> Popup | None:
+        """One ``o`` on a recorder popup; return the popup the screen shows next."""
+        sess.press("OK")
+        nxt = self._view(sess).popup
+        if nxt is not None and nxt.message == popup.message:
+            raise RemoteMenuUnexpectedScreenError(
+                f"{what}: the popup {popup.message!r} is still showing after one 'o'; "
+                "not pressing again", screen=self._view(sess).rows)
+        if nxt is not None:
+            self._seen_messages.append(nxt.message)
+        return nxt
+
+    def _finish_on(self, sess: Any, what: str, once: Any,
+                   settle_timeout: float) -> tuple[bool, str | None, str | None]:
+        """Choose Finish on *sess*, whose browser shows.
+
+        Returns ``(was_recording, popup, error)``. The two popups the
+        recorder is known to show (:data:`CAPTURE_STOPPED`,
+        :data:`CAPTURE_ERROR`, each with Ok alone) are answered with one
+        ``o`` each; *error* is the error popup's text when it was shown,
+        before or after the Finish. Any other popup before the Finish stops
+        the call without a key; one after it is returned and left open.
+        """
+        error: str | None = None
+        view = self._view(sess)
+        before = view.popup
+        if before is not None:
+            self._seen_messages.append(before.message)
+            if before.message != CAPTURE_ERROR or before.buttons != ("Ok",):
+                raise RemoteMenuUnexpectedScreenError(
+                    f"{what}: a popup {before.message!r} {list(before.buttons)} is on the "
+                    "session that started the capture; stopping without a key",
+                    screen=view.rows)
+            error = before.message
+            _log.error("Remote Menu on %s: %s: the recorder reported %r; answering with Ok",
+                       self.host, what, before.message)
+            if self._answer_recorder_popup(sess, before, what) is not None:
+                raise RemoteMenuUnexpectedScreenError(
+                    f"{what}: another popup followed {before.message!r}; stopping "
+                    "without a key", screen=self._view(sess).rows)
+            view = self._view(sess)
+        if view.path is None or view.menu is not None:
+            raise RemoteMenuUnexpectedScreenError(
+                f"{what}: the session that started the capture does not show the browser; "
+                "stopping without a key", screen=view.rows)
+        sub = self._open_tape(sess, what)
+        if sub is None or ACTION_FINISH not in _rm._labels(sub):
+            return False, None, error
+        self._highlight(sess, ACTION_FINISH, "the Tape task menu")
+        once.enter(sess, what, self.host)
+        popup = self._await_popup(sess, settle_timeout, expected=True)
+        shown: str | None = None
+        for _ in range(2):
+            if (popup is None or popup.buttons != ("Ok",)
+                    or popup.message not in (CAPTURE_STOPPED, CAPTURE_ERROR)):
+                break
+            if popup.message == CAPTURE_ERROR:
+                error = popup.message
+                _log.error("Remote Menu on %s: %s: the recorder reported %r; answering "
+                           "with Ok", self.host, what, popup.message)
+            else:
+                shown = popup.message
+            popup = self._answer_recorder_popup(sess, popup, what)
+        if popup is not None:
+            shown = popup.message
+            _log.warning("Remote Menu on %s: %s: unexpected popup %r %s left open",
+                         self.host, what, popup.message, list(popup.buttons))
+        return True, shown, error
+
+    def finish_capture(self, sess: Any, path: str, *, settle_timeout: float = 30.0,
+                       verify_timeout: float | None = None
+                       ) -> tuple[bool, str | None, str | None]:
+        """Tape > "Finish Rec. to TAP" **on the session that started the capture**.
+
+        *sess* is what :meth:`open_capture` returned. Returns
+        ``(was_recording, popup, error)`` as :meth:`_finish_on` describes.
+        Nothing is sent when the menu does not offer the item.
+
+        The lock is checked before any key; without it
+        ``RemoteMenuLockError`` is raised and **the session is left open**,
+        so the call can be repeated once the lock is held. On every other
+        path the session is closed before this returns or raises:
+
+        * the session is gone, or anything goes wrong before the Finish
+          ENTER: :class:`TapeCaptureSessionLostError`. No other session is
+          tried.
+        * after the ENTER, a fresh connection must show that recording
+          ended (``RemoteMenuVerifyError`` otherwise).
+        """
+        what = f"finish tape capture to {path}"
+        self._require_lock(what)
+        once = _rm._Once()
+
+        def lost(why: str, screen: tuple[str, ...] | None = None) -> TapeCaptureSessionLostError:
+            return TapeCaptureSessionLostError(
+                f"{what} on {self.host}: {why}. The capture was NOT finished and may "
+                "still be recording; the session is closed and no Finish was sent from "
+                "another session. On firmware without GideonZ/1541ultimate#1167 the "
+                "recorder still holds that session's deleted user interface (#1166): "
+                "stop the C64 writing pulses, read tape_status(), and see "
+                "TapeCaptureSessionLostError for the ways to end the capture.",
+                path=path, screen=screen)
+
+        try:
+            try:
+                sess.drain(expect=False)
+                if sess.eof:
+                    raise lost("the device closed the Remote Menu session that started "
+                               "the capture")
+                was_recording, popup, error = self._finish_on(sess, what, once, settle_timeout)
+            except TapeCaptureSessionLostError:
+                raise
+            except Ultimate64RemoteMenuError as exc:
+                exc.enter_sent = once.sent
+                if once.sent:
+                    raise
+                why = ("the device closed the Remote Menu session that started the capture"
+                       if sess.eof else
+                       "the session that started the capture could not be driven to "
+                       f"Finish ({exc})")
+                raise lost(why, exc.screen) from exc
+        finally:
+            sess.close()
+        if was_recording:
+            self._poll_status(lambda s: not s.recording, what, verify_timeout)
+        return was_recording, popup, error
+
+    def finish_orphaned_capture(self, *, settle_timeout: float = 30.0,
+                                verify_timeout: float | None = None
+                                ) -> tuple[bool, str | None, str | None]:
+        """Finish a capture from a **new** session. Recovery only; never automatic.
+
+        For a capture whose starting session is gone
+        (:class:`TapeCaptureSessionLostError`) and that still records. Not
+        the way to finish a capture: :class:`TapeCaptureSession` finishes on
+        the session that started it.
+
+        What the source says about this call (upstream master 9709c50b2;
+        not run on a device): a Finish chosen in a Remote Menu session
+        carries that session's user interface, and the recorder stores it
+        before the Finish branch uses it (``tape_recorder.cc:60-63``), so
+        this Finish shows its popup on a live session. What it does not
+        change (GideonZ/1541ultimate#1166): until that moment the recorder
+        holds the deleted one, and its own task uses it for the capture
+        error popup; and once this session closes, the recorder holds a
+        deleted user interface again, as it does after every capture.
+
+        Returns ``(was_recording, popup, error)``; nothing is sent when the
+        menu offers no Finish. Check the file with ``storage_*`` afterwards.
+        """
+        what = "finish orphaned tape capture"
+        _log.warning("Remote Menu on %s: finishing a capture from a new session "
+                     "(recovery; see GideonZ/1541ultimate#1166)", self.host)
         once = _rm._Once()
         sess = self._open(what)
         try:
-            sub = self._open_tape(sess, what)
-            if sub is None or ACTION_FINISH not in _rm._labels(sub):
-                return False, None
-            self._highlight(sess, ACTION_FINISH, "the Tape task menu")
-            once.enter(sess, what, self.host)
-            popup = self._await_popup(sess, settle_timeout, expected=True)
-            if popup is not None and popup.message == CAPTURE_STOPPED and popup.buttons == ("Ok",):
-                sess.press("OK")
-            elif popup is not None:
-                _log.warning("Remote Menu on %s: %s: unexpected popup %r %s left open",
-                             self.host, what, popup.message, list(popup.buttons))
+            was_recording, popup, error = self._finish_on(sess, what, once, settle_timeout)
         except Ultimate64RemoteMenuError as exc:
             exc.enter_sent = once.sent
             raise
         finally:
             sess.close()
-        self._poll_status(lambda s: not s.recording, what, verify_timeout)
-        return True, popup.message if popup is not None else None
+        if was_recording:
+            self._poll_status(lambda s: not s.recording, what, verify_timeout)
+        return was_recording, popup, error
 
     # -- playback -------------------------------------------------------------
     def start_tape(self, path: str, *, dry_run: bool = False,
@@ -951,42 +1204,375 @@ def tape_require_supported(host: str, directory: str, *, tap_path: str | None = 
     return _menu(host, menu).require_recorder(parts, tap_path)
 
 
-def tape_capture_start(host: str, directory: str, name: str, *, dry_run: bool = False,
-                       verify_timeout: float | None = None,
-                       menu: Ultimate64TapeMenu | None = None) -> TapeCapture:
-    """Start recording the cassette write line to ``<directory>/<name>.tap``.
+def _capture_file_result(host: str, directory: str, name: str, path: str, *,
+                         was_recording: bool, popup: str | None, read_file: bool,
+                         capture_error: str | None = None) -> TapeCaptureResult:
+    """List *directory* for the capture file and, with *read_file*, check its header.
 
-    Checks, in this order and before any menu key: the lock; the target
-    (``ValueError`` for ``/Temp``, ``/Flash`` and any path the storage
-    helpers refuse to write, or a bad name); that *directory* exists and
-    holds no file of that name (``FileNotFoundError``, ``FileExistsError``;
-    names compare without case); that no capture is already running. Then
-    it browses into *directory*, chooses Tape > "Capture save to TAP" by
-    name, types *name* into the prompt and confirms that a fresh connection
-    shows "Finish Rec. to TAP".
-
-    The capture runs until :func:`tape_capture_stop`. Always stop it, in a
-    ``finally``: the file grows with every pulse.
-
-    :raises TapeMenuRejectedError: the firmware showed an error popup.
-    :raises RemoteMenuVerifyError: the ENTER was sent but no capture shows.
+    FTP only. :class:`TapeCaptureNotStoppedError` when nothing was stopped
+    and the file read back still has a zero length field, unless the
+    recorder itself reported an error (*capture_error*): then it has closed
+    the file, with whatever length field that left.
     """
-    _require_lock(host, "tape_capture_start")
-    parts, path = _capture_target(directory, name)
-    wanted = _ascii_fold(f"{name}.tap")
-    for entry in storage_list_dir(host, directory):
-        if _ascii_fold(entry.name) == wanted:
-            raise FileExistsError(
-                f"{directory}/{entry.name} already exists on {host}; a capture never "
-                "overwrites. Delete it or choose another name.")
-    driver = _menu(host, menu)
-    if driver.tape_status().recording:
-        raise Ultimate64RemoteMenuError(
-            f"a tape capture is already running on {host}; stop it first "
-            "(tape_capture_stop)")
-    driver.start_capture(parts, name, dry_run=dry_run, verify_timeout=verify_timeout)
-    return TapeCapture(directory, name, path, not dry_run)
+    def result(path: str, size: int | None, status: str, declared: int | None = None,
+               data: int | None = None, tap: TapFile | None = None) -> TapeCaptureResult:
+        return TapeCaptureResult(path, size, status, declared, data, was_recording, popup,
+                                 tap, capture_error)
 
+    wanted = _ascii_fold(f"{name}.tap")
+    found = [e for e in storage_list_dir(host, directory)
+             if e.kind == "file" and _ascii_fold(e.name) == wanted]
+    if not found:
+        return result(path, None, "missing")
+    path = f"{directory}/{found[0].name}"
+    size = found[0].size
+    if not read_file or size > MAX_CAPTURE_READ:
+        return result(path, size, "unread")
+    raw = storage_get_file(host, path)
+    try:
+        tap = parse_tap(raw)
+    except ValueError:
+        return result(path, len(raw), "bad-header")
+    if not was_recording and capture_error is None and tap.declared_length == 0:
+        raise TapeCaptureNotStoppedError(
+            f"{path} on {host}: the Tape menu offered no {ACTION_FINISH!r}, so nothing was "
+            f"stopped, yet the file's length field is 0 ({len(tap.data)} data bytes follow). "
+            "The recorder writes that field when it closes the file, so the capture may "
+            "still be open. Not reporting a status; do not delete the file until the "
+            "device shows that it is not recording.")
+    if not tap.length_matches:
+        status = "length-mismatch"
+    elif not tap.data:
+        status = "empty"
+    else:
+        status = "ok"
+    return result(path, len(raw), status, tap.declared_length, len(tap.data), tap)
+
+
+class TapeCaptureSession:
+    """One capture, on one Remote Menu session from start to finish.
+
+    Made by :func:`tape_capture`; use it as a context manager::
+
+        with tape_capture(host, "/USB1/captures", "run1") as cap:
+            ...                      # the C64 writes its pulses
+        res = cap.result             # TapeCaptureResult
+
+    Entering starts the capture; leaving finishes it **on the session that
+    started it**, also when the body raised. :meth:`start` and
+    :meth:`finish` are the same two steps for code that cannot use ``with``.
+
+    **Why one session** (GideonZ/1541ultimate#1166, fix in #1167): the
+    recorder keeps the user interface of the last tape command that had
+    one, and a Remote Menu session's user interface is deleted when the
+    session ends. A capture started in a session that then closes leaves
+    the recorder holding a deleted object while it records, which it uses
+    for its capture-error popup, and for a Finish that brings no user
+    interface of its own (the UCI one). So the session stays open for as
+    long as the capture runs.
+
+    ``state`` is ``"new"``, ``"dry-run"``, ``"recording"``, ``"finished"``
+    or ``"lost"`` (the session is gone and the capture was not finished by
+    it: :class:`TapeCaptureSessionLostError`).
+
+    **While it records**
+
+    * **Hold the** ``DeviceLock`` **throughout.** :meth:`start` and
+      :meth:`finish` check it before anything is sent. A finish without it
+      raises ``RemoteMenuLockError`` and keeps the session open: take the
+      lock again and call :meth:`finish`.
+    * **No memory or screen read, and no memory write, on an Ultimate**
+      (#573): each stops the 6510 while the recorder's clock runs on. Start
+      the C64's program before the capture
+      (:func:`c64_test_harness.tape.start_tape_stimulus`), wait by time,
+      and read afterwards. This object makes no REST request at all:
+      telnet while it records, FTP for the file after the Finish.
+    * Other Remote Menu calls are safe by the source: ``tape_status`` and
+      the like open their own session and choose nothing, so they send the
+      recorder no command and do not replace the session it holds. The
+      firmware allows four telnet sessions at 9709c50b2; this holds one.
+    * **Keep the process and the network up.** The firmware does not time
+      an idle session out, but it sends TCP keepalives after 20 s of
+      silence and drops a peer that misses three, 5 s apart
+      (``socket_keepalive.h``, upstream master 9709c50b2; other firmware
+      not read). The host's TCP stack answers them; nothing is sent by the
+      driver while it waits, because every key means something to the menu.
+      :meth:`session_open` reads the socket without sending.
+
+    Not run on a device.
+    """
+
+    def __init__(self, host: str, directory: str, name: str, *, dry_run: bool = False,
+                 read_file: bool = True, settle_timeout: float = 30.0,
+                 verify_timeout: float | None = None,
+                 menu: Ultimate64TapeMenu | None = None) -> None:
+        self._parts, self.path = _capture_target(directory, name)
+        self.host = host
+        self.directory = directory
+        self.name = name
+        self.dry_run = dry_run
+        self.read_file = read_file
+        self.settle_timeout = settle_timeout
+        self.verify_timeout = verify_timeout
+        self._driver = _menu(host, menu)
+        self._sess: Any = None
+        self._outcome: tuple[bool, str | None, str | None] | None = None
+        self.state = "new"
+        #: The Tape submenu's labels as read when the capture item was chosen.
+        self.menu: tuple[str, ...] = ()
+        #: The file's report, once :meth:`finish` has returned.
+        self.result: TapeCaptureResult | None = None
+
+    @property
+    def started(self) -> bool:
+        """Whether a capture was started (``False`` for a dry run)."""
+        return self.state in ("recording", "finished", "lost")
+
+    # -- start ----------------------------------------------------------------
+    def start(self) -> "TapeCaptureSession":
+        """Start recording the cassette write line to ``<directory>/<name>.tap``.
+
+        Checks, in this order and before any menu key: the lock; that
+        *directory* exists and holds no file of that name
+        (``FileNotFoundError``, ``FileExistsError``; names compare without
+        case); that no capture is already running. Then it browses into
+        *directory*, chooses Tape > "Capture save to TAP" by name, types
+        *name* into the prompt, keeps that session open, and confirms from
+        fresh connections that "Finish Rec. to TAP" shows.
+
+        If that confirmation fails after the ENTER was sent, the starting
+        session is asked once to finish whatever it started (Finish is
+        chosen only if its Tape menu offers it) and is then closed, so that
+        no capture is left recording behind a closed session; the
+        ``RemoteMenuVerifyError`` says which happened.
+
+        :raises TapeMenuRejectedError: the firmware showed an error popup.
+        :raises RemoteMenuVerifyError: the ENTER was sent but no capture shows.
+        """
+        if self.state != "new":
+            raise Ultimate64RemoteMenuError(
+                f"this capture to {self.path} was already started (state {self.state!r}); "
+                "make a new one with tape_capture()")
+        _require_lock(self.host, "tape capture start")
+        wanted = _ascii_fold(f"{self.name}.tap")
+        for entry in storage_list_dir(self.host, self.directory):
+            if _ascii_fold(entry.name) == wanted:
+                raise FileExistsError(
+                    f"{self.directory}/{entry.name} already exists on {self.host}; a capture "
+                    "never overwrites. Delete it or choose another name.")
+        driver = self._driver
+        if driver.tape_status().recording:
+            raise Ultimate64RemoteMenuError(
+                f"a tape capture is already running on {self.host}; it must be finished "
+                "first, by the session that started it")
+        self.menu, sess = driver.open_capture(self._parts, self.name, dry_run=self.dry_run)
+        if sess is None:
+            self.state = "dry-run"
+            return self
+        self._sess = sess
+        self.state = "recording"
+        try:
+            driver.confirm_recording(f"tape capture to {self.path}", self.verify_timeout)
+        except RemoteMenuVerifyError as exc:
+            raise RemoteMenuVerifyError(
+                f"{exc} {self._finish_unconfirmed()}",
+                enter_sent=True, screen=exc.screen) from exc
+        return self
+
+    def _finish_unconfirmed(self) -> str:
+        """After an unconfirmed start: have the starting session finish what
+        it may have started, close it, and say what happened."""
+        sess, self._sess = self._sess, None
+        self.state = "lost"
+        try:
+            outcome = self._driver.finish_capture(
+                sess, self.path, settle_timeout=self.settle_timeout,
+                verify_timeout=self.verify_timeout)
+        except RemoteMenuLockError:
+            sess.close()
+            return ("The starting session was closed without a Finish (the lock is no "
+                    "longer held); a capture may be recording.")
+        except Exception as exc:  # noqa: BLE001 -- the start's error is the one to raise
+            return (f"The starting session could not finish it either ({exc}); a capture "
+                    "may be recording.")
+        self._outcome = outcome
+        self.state = "finished"
+        if outcome[0]:
+            return ("The starting session's Tape menu did offer Finish: it was chosen, so "
+                    f"no capture is left running. {self.path} may exist.")
+        return "The starting session's Tape menu offered no Finish: nothing is recording."
+
+    # -- while recording ------------------------------------------------------
+    def session_open(self) -> bool:
+        """Whether the session that started the capture is still connected.
+
+        Reads what the device has sent; sends nothing. ``False`` once the
+        device has closed the connection (and always outside
+        ``"recording"``). A peer that vanished without closing shows only
+        when a key is sent, at :meth:`finish`.
+        """
+        if self.state != "recording" or self._sess is None:
+            return False
+        try:
+            self._sess.drain(expect=False)
+        except Ultimate64RemoteMenuError:
+            pass
+        return not self._sess.eof
+
+    def abandon(self) -> None:
+        """Close the session without finishing. The capture keeps recording.
+
+        This is the state GideonZ/1541ultimate#1166 describes: afterwards
+        the recorder holds a deleted user interface while it records. Only
+        for a caller that has decided to end the capture another way; see
+        :class:`TapeCaptureSessionLostError`.
+        """
+        if self.state == "recording" and self._sess is not None:
+            _log.warning("Remote Menu on %s: closing the session that started the capture "
+                         "to %s without finishing it (GideonZ/1541ultimate#1166)",
+                         self.host, self.path)
+            self._sess.close()
+            self._sess = None
+            self.state = "lost"
+
+    # -- finish ---------------------------------------------------------------
+    def finish(self) -> TapeCaptureResult:
+        """Finish the capture on the session that started it; report the file.
+
+        Chooses Tape > "Finish Rec. to TAP" by name on that session (nothing
+        is sent if its menu does not offer it), reads the popup the firmware
+        shows there and answers it with Ok, closes the session, confirms on
+        a fresh connection that recording ended, then lists the directory
+        for the file's size and, with *read_file*, reads it back and checks
+        its TAP header (FTP). See :class:`TapeCaptureResult`.
+
+        Called again after it returned, it returns the same result. Called
+        again after the file check failed (an FTP error) or after
+        :class:`TapeCaptureFailedError`, it repeats only the file check (and
+        raises the capture error again).
+
+        :raises RemoteMenuLockError: the lock is not held. Nothing was sent
+            and the session is still open: take the lock, call again.
+        :raises TapeCaptureSessionLostError: the session is gone or could
+            not be driven to Finish. The capture was not finished; no other
+            session was tried.
+        :raises TapeCaptureFailedError: the recorder showed "Error during
+            tape capture." on the session, during the capture or after the
+            Finish. The popup was answered first; ``.popup`` is its text.
+        :raises TapeCaptureNotStoppedError: Finish was not offered, yet the
+            file read back has a zero length field. This needs the read:
+            with ``read_file=False`` (or a file over
+            :data:`MAX_CAPTURE_READ`) the check is skipped and the status
+            is ``"unread"``, so read :func:`tape_status` before deleting
+            such a file.
+        """
+        if (self.state == "finished" and self.result is not None
+                and self.result.capture_error is None):
+            return self.result
+        if self.state not in ("recording", "finished"):
+            raise Ultimate64RemoteMenuError(
+                f"the capture to {self.path} cannot be finished from here: its state is "
+                f"{self.state!r}")
+        _require_lock(self.host, "tape capture finish")
+        if self.state == "recording":
+            sess = self._sess
+            try:
+                outcome = self._driver.finish_capture(
+                    sess, self.path, settle_timeout=self.settle_timeout,
+                    verify_timeout=self.verify_timeout)
+            except RemoteMenuLockError:
+                raise                      # nothing sent; the session stays open
+            except BaseException:
+                self._sess = None
+                self.state = "lost"
+                raise
+            self._sess = None
+            self._outcome = outcome
+            self.state = "finished"
+        assert self._outcome is not None
+        was_recording, popup, error = self._outcome
+        if error is not None:
+            try:
+                found: TapeCaptureResult | None = _capture_file_result(
+                    self.host, self.directory, self.name, self.path,
+                    was_recording=was_recording, popup=popup, read_file=self.read_file,
+                    capture_error=error)
+            except Exception as exc:  # noqa: BLE001 -- the capture error is the one to raise
+                _log.error("%s: the capture file could not be checked after the recorder's "
+                           "error: %s", self.host, exc)
+                found = None
+            self.result = found
+            raise TapeCaptureFailedError(
+                f"the recorder on {self.host} reported {error!r} for the capture to "
+                f"{self.path} (answered with Ok on the session that started it). The "
+                "capture is over; what the file holds is in .result.",
+                popup=error, result=found)
+        self.result = _capture_file_result(
+            self.host, self.directory, self.name, self.path,
+            was_recording=was_recording, popup=popup, read_file=self.read_file)
+        return self.result
+
+    # -- context manager ------------------------------------------------------
+    def __enter__(self) -> "TapeCaptureSession":
+        return self.start()
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self.state != "recording":
+            return False
+        if exc_type is None:
+            self.finish()
+            return False
+        try:
+            self.finish()
+        except Exception as fin:  # noqa: BLE001 -- the body's exception is the one to raise
+            _log.error("%s: finishing the capture to %s failed while the block was "
+                       "raising %r: %r", self.host, self.path, exc, fin)
+            if hasattr(exc, "add_note"):
+                exc.add_note(f"finishing the tape capture to {self.path} also failed: {fin!r}")
+        return False
+
+    def __del__(self) -> None:
+        if getattr(self, "state", None) == "recording":
+            _log.warning("a TapeCaptureSession for %s was dropped while recording: its "
+                         "session closes with it and the capture runs on "
+                         "(GideonZ/1541ultimate#1166). Use it as a context manager.",
+                         getattr(self, "path", "?"))
+
+
+def tape_capture(host: str, directory: str, name: str, *, dry_run: bool = False,
+                 read_file: bool = True, settle_timeout: float = 30.0,
+                 verify_timeout: float | None = None,
+                 menu: Ultimate64TapeMenu | None = None) -> TapeCaptureSession:
+    """A capture of the cassette write line to ``<directory>/<name>.tap``.
+
+    Returns a :class:`TapeCaptureSession`; nothing is connected or sent
+    until it is entered (or :meth:`~TapeCaptureSession.start` is called)::
+
+        with tape_capture(host, "/USB1/captures", "run1") as cap:
+            run.wait()               # a stimulus started before the block
+        assert cap.result.status == "ok"
+
+    The capture starts on entry and is finished on exit, on the same Remote
+    Menu session, also when the block raises (the block's exception then
+    propagates; a failure to finish is logged and noted on it). Without a
+    block exception, a failure to finish raises from the ``with``.
+
+    The target is checked here, before any connection: ``ValueError`` for
+    ``/Temp``, ``/Flash`` and any path the storage helpers refuse to write,
+    or a bad name. A capture grows with every pulse for as long as it runs;
+    keep it short and use a volume with ample free space.
+
+    With *dry_run* the entry browses to the capture item, highlights it,
+    sends no ENTER and closes its session; ``cap.started`` is ``False`` and
+    the exit does nothing.
+
+    *read_file*, *settle_timeout* (how long Finish may take to show its
+    popup) and *verify_timeout* are those of
+    :meth:`TapeCaptureSession.finish`.
+    """
+    return TapeCaptureSession(host, directory, name, dry_run=dry_run, read_file=read_file,
+                              settle_timeout=settle_timeout, verify_timeout=verify_timeout,
+                              menu=menu)
 
 def tape_capture_cancel(host: str, directory: str, *,
                         menu: Ultimate64TapeMenu | None = None) -> TapeCancelResult:
@@ -1010,8 +1596,17 @@ def tape_capture_cancel(host: str, directory: str, *,
     the step's error; if it passes, the step's error is raised unchanged.
 
     Nothing is typed into the prompt and nothing is stopped or deleted.
-    Not run on a device; the cancel key and what the firmware does with it
-    are read from source (see the module docstring).
+    The cancel key and what the firmware does with it are read from source
+    (see the module docstring); the one device run is described there.
+
+    **The recorder keeps this call's session** (GideonZ/1541ultimate#1166):
+    choosing the capture item is a tape command, so the recorder stores the
+    session's user interface before the prompt opens, and the session is
+    closed when this returns. Nothing records, so nothing uses it by
+    itself; but on firmware without #1167 do not follow this call with a
+    UCI ``CTRL_CMD_FINISH_CAPTURE`` (:func:`uci_control_command`), which
+    brings no user interface of its own and uses the stored one. That
+    sequence is the issue's own reproduction.
 
     :raises TapeUnsupportedError: the directory lists no Tape category.
     :raises TapeMenuRejectedError: a popup opened instead of the prompt.
@@ -1027,7 +1622,7 @@ def tape_capture_cancel(host: str, directory: str, *,
     if driver.tape_status().recording:
         raise Ultimate64RemoteMenuError(
             f"a tape capture is already running on {host}; the Tape menu offers no "
-            f"{ACTION_CAPTURE!r} until it is stopped (tape_capture_stop)")
+            f"{ACTION_CAPTURE!r} until the session that started it has finished it")
 
     def untouched() -> TapeStatus:
         status = driver.tape_status()
@@ -1053,58 +1648,6 @@ def tape_capture_cancel(host: str, directory: str, *,
                        "not be made: %s", host, exc)
         raise
     return TapeCancelResult(directory, labels, untouched())
-
-
-def tape_capture_stop(host: str, capture: TapeCapture, *, read_file: bool = True,
-                      settle_timeout: float = 30.0, verify_timeout: float | None = None,
-                      menu: Ultimate64TapeMenu | None = None) -> TapeCaptureResult:
-    """Finish the running capture and report *capture*'s file.
-
-    Chooses Tape > "Finish Rec. to TAP" by name (nothing is sent if the
-    menu does not offer it), confirms on a fresh connection that recording
-    ended, then lists the directory for the file's size and, with
-    *read_file*, reads it back and checks its TAP header. See
-    :class:`TapeCaptureResult` for the statuses.
-
-    :raises TapeCaptureNotStoppedError: Finish was not offered, yet the file
-        read back has a zero length field. This needs the read: with
-        ``read_file=False`` (or a file over :data:`MAX_CAPTURE_READ`) the
-        check is skipped and the status is ``"unread"``, so read
-        :func:`tape_status` before deleting such a file.
-    """
-    _require_lock(host, "tape_capture_stop")
-    _capture_target(capture.directory, capture.name)
-    was_recording, popup = _menu(host, menu).finish_capture(
-        settle_timeout=settle_timeout, verify_timeout=verify_timeout)
-    wanted = _ascii_fold(f"{capture.name}.tap")
-    found = [e for e in storage_list_dir(host, capture.directory)
-             if e.kind == "file" and _ascii_fold(e.name) == wanted]
-    if not found:
-        return TapeCaptureResult(capture.path, None, "missing", None, None, was_recording, popup)
-    path = f"{capture.directory}/{found[0].name}"
-    size = found[0].size
-    if not read_file or size > MAX_CAPTURE_READ:
-        return TapeCaptureResult(path, size, "unread", None, None, was_recording, popup)
-    raw = storage_get_file(host, path)
-    try:
-        tap = parse_tap(raw)
-    except ValueError:
-        return TapeCaptureResult(path, len(raw), "bad-header", None, None, was_recording, popup)
-    if not was_recording and tap.declared_length == 0:
-        raise TapeCaptureNotStoppedError(
-            f"{path} on {host}: the Tape menu offered no {ACTION_FINISH!r}, so nothing was "
-            f"stopped, yet the file's length field is 0 ({len(tap.data)} data bytes follow). "
-            "The recorder writes that field when it closes the file, so the capture may "
-            "still be open. Not reporting a status; do not delete the file until the "
-            "device shows that it is not recording.")
-    if not tap.length_matches:
-        status = "length-mismatch"
-    elif not tap.data:
-        status = "empty"
-    else:
-        status = "ok"
-    return TapeCaptureResult(path, len(raw), status, tap.declared_length, len(tap.data),
-                             was_recording, popup, tap)
 
 
 def tape_play(host: str, path: str, *, dry_run: bool = False, verify_timeout: float | None = None,

@@ -1097,7 +1097,8 @@ class Ultimate64RemoteMenu:
     """Drive an Ultimate's Telnet Remote Menu.
 
     Each public call opens its own connections and closes them before it
-    returns; no session outlives a call. The device's "Telnet Remote Menu"
+    returns; no session outlives a call (the tape subclass's capture session
+    is the one exception, ``backends/ultimate64_tape.py``). The device's "Telnet Remote Menu"
     service must be enabled (it is on by default on 3.x and on the bench
     images, off by default on the official C64U 1.1.0).
 

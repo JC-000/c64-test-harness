@@ -1322,9 +1322,10 @@ Run `tape_require_supported(host, directory)` first; `tape_status` alone
 cannot tell "unsupported" from "idle". A directory the firmware will not
 write to also reads as unsupported unless you pass `tap_path=`; then a device
 with a player and no capture item raises `TapeCaptureNotOfferedError` (the
-directory is not writable, or the build has no recorder). **Source-read; apart from that
-one support check nothing has run on a device** (menu names from 1541ultimate
-`69a5f83eb`), and the harness has never been run against an Ultimate-II+. Full page: `docs/tape.md`.
+directory is not writable, or the build has no recorder). **Source-read; a capture's
+start and finish and playback have not run on any device** (menu names from 1541ultimate
+`69a5f83eb`; the support check and one `tape_capture_cancel` have run), and the harness has
+never been run against an Ultimate-II+. Full page: `docs/tape.md`.
 The firmware has no tape REST route, so these go through the Remote Menu
 (telnet) and `storage_*` (FTP). Hold the `DeviceLock` for the whole sequence.
 
@@ -1332,13 +1333,14 @@ Capture what the C64 writes to the cassette port:
 
 ```python
 tape_require_supported(host, "/USB1/captures")                # raises if none is offered
-stim = build_tape_pulse_stimulus(3000, tap_value=0x30)        # 3000 pulses, 384 cycles each (CPU at 1 MHz)
-cap = tape_capture_start(host, "/USB1/captures", "run1")      # Tape > "Capture save to TAP"
-try:
-    finished = run_tape_stimulus(target, stim, reset=True)    # typed SYS, sleeps, then one read
-finally:
-    res = tape_capture_stop(host, cap)                        # Tape > "Finish Rec. to TAP"
-assert finished and res.status == "ok", res                   # path, size, declared/data length
+stim = build_tape_pulse_stimulus(3000, tap_value=0x30,        # 3000 pulses, 384 cycles each (CPU at 1 MHz)
+                                 lead_in_units=120)           # after about 40 s of waiting
+run = start_tape_stimulus(target, stim, reset=True)           # typed SYS: the last RAM write
+with tape_capture(host, "/USB1/captures", "run1") as cap:     # Tape > "Capture save to TAP"
+    in_time = run.seconds_to_first_pulse()                    # > 0: the capture was in time
+    run.wait()                                                # a sleep; no read, no write
+res = cap.result                                              # Finish, on the same session
+assert in_time > 0 and run.finished() and res.status == "ok", res
 near = [p for p in res.tap.pulses() if abs(p - stim.period_cycles) <= 8]
 assert len(near) >= stim.pulses - 1
 ```
@@ -1355,13 +1357,27 @@ assert res.loaded, res.check
 Rules:
 
 - **Never capture to `/Temp` or `/Flash`** (refused before any menu key), never
-  to fill a volume, and always stop a capture in a `finally`: the file grows
-  with every pulse. An existing name is refused; a capture never overwrites.
+  to fill a volume, and always use the `with` form, which finishes on the way
+  out: the file grows with every pulse. An existing name is refused; a capture
+  never overwrites.
+- **One Remote Menu session per capture (GideonZ/1541ultimate#1166).** The
+  recorder keeps the user interface of the session that sent it its last
+  command, and a session's user interface is deleted when the session ends.
+  `tape_capture` keeps the starting session open and finishes on it. If the
+  session is lost it raises `TapeCaptureSessionLostError` and finishes from no
+  other session; the capture may still be recording (`docs/tape.md`
+  § "One session per capture" has the ways out). `Error during tape capture.`
+  on the session is answered with Ok and raised as `TapeCaptureFailedError`.
+  Never send a UCI Finish (`uci_control_command`) after a Remote Menu capture
+  or cancel on firmware without #1167.
+- **No memory write inside a capture either (#573).** Like a read, a REST write stops
+  the 6510. Start the C64's program before the block (`start_tape_stimulus`
+  with `lead_in_units`), sleep inside it, read after it.
 - **No memory or screen reads while the 6510 does cassette I/O (#573).** A
   REST read stops the CPU while the tape hardware runs on, which stretches the
   pulse being read or written (reasoned from the IEC measurement; not measured
-  for tape). Wait by time, then read. `tape_load_and_verify` and
-  `run_tape_stimulus` do; do not add a `wait_for_text("READY.")` in between.
+  for tape). Wait by time, then read. `tape_load_and_verify`, `run_tape_stimulus`
+  and `TapeStimulusRun` do; do not add a `wait_for_text("READY.")` in between.
 - **The cassette buffer `$033C-$03FB` is the KERNAL's during a tape LOAD/SAVE.**
   No `jsr()`/`run_subroutine` on a U64 (trampoline at `$0360`), no
   `liveness_probe`/`assert_healthy` (`$0334-$03B3`, and it bypasses the
@@ -1371,7 +1387,7 @@ Rules:
   `transport.write_memory` raises instead of corrupting the header.
 - **Delete a capture only after `tape_status(host).recording` reads False.**
   A Tape menu with a label the driver does not know raises instead of reading
-  as idle, and `tape_capture_stop` raises `TapeCaptureNotStoppedError` when it
+  as idle, and the capture's finish raises `TapeCaptureNotStoppedError` when it
   stopped nothing but the file's length field is still zero.
 - **Menu items are chosen by name**; `Stop Tape Playback` exists only while
   paused, so `tape_stop` pauses first. `tape_status(host).playing` can stay

@@ -73,6 +73,26 @@ What it models, and where each behaviour comes from:
   ``TapeRecorder::request_file`` opens no file and nothing starts
   (``tape_recorder.cc:382-383``: ``(res > 0) && (*buffer)``).
 
+* **Tape, the recorder's stored user interface** (**source-read at
+  1541ultimate upstream master 9709c50b2, as GideonZ/1541ultimate#1166
+  reports it; not recorded from a device**): ``TapeRecorder::executeCommand``
+  stores the user interface of every recorder command that has one, before
+  it does anything else, and never clears it (``tape_recorder.cc:60-62``);
+  each telnet session has its own user interface, deleted when the session
+  ends (``socket_gui.cc:205``). The fake keeps the session that sent the
+  last recorder command (:attr:`FakeUltimate.recorder_ui`), which session
+  started and which finished a capture, every capture that was recording
+  when the stored session ended (:attr:`FakeUltimate.orphaned_captures`),
+  and every time the recorder would have used a stored session that had
+  ended (:attr:`FakeUltimate.dead_ui_uses`). The recorder's task shows
+  "Error during tape capture." on the stored user interface when a capture
+  fails (``tape_recorder.cc:324-327``; :meth:`FakeUltimate.fail_capture`).
+  The fake draws that popup on the stored session and gives it the
+  session's keys; on the firmware the recorder's task and the session's
+  own task then both run on that session, and which of them reads a key is
+  not established. Only what 9709c50b2 does is modelled, not the fix in
+  #1167.
+
 Knobs on :class:`FakeUltimate` reproduce the bench facts in #543: the mirror
 that does not redraw after ENTER, the modal "SID changed" dialog on a fresh
 session, the password prompt, the session cap.
@@ -111,6 +131,8 @@ ESP_ACTION = "Flash into ESP32"
 #: filetype_tap.cc at 69a5f83eb (source-read, not recorded).
 TAPE_PROMPT = "Give name for tap file.."
 TAPE_STOPPED = "Tape capture stopped."
+#: ``TapeRecorder::poll``, ``tape_recorder.cc:327`` at upstream master 9709c50b2.
+TAPE_ERROR = "Error during tape capture."
 TAPE_PLAYER_ACTIONS = ["Pause Tape Playback", "Resume Tape Playback", "Stop Tape Playback"]
 TAPE_RECORDER_ACTIONS = ["Sample tape to TAP", "Capture save to TAP", "Finish Rec. to TAP"]
 TAP_ACTIONS = ["Enter (index)", "Run Tape", "Write to Tape", "Start Tape"]
@@ -178,6 +200,8 @@ class SessionLog:
     commit_times: list[float] = field(default_factory=list)
     connected_at: float = 0.0
     closed_by_client: bool = False
+    #: the session is over and its user interface deleted (socket_gui.cc:205)
+    ended: bool = False
 
 
 class FakeUltimate:
@@ -409,6 +433,18 @@ class FakeUltimate:
         self.files: dict[str, bytes] = {}
         #: path of the capture file being recorded, or None
         self.recording: str | None = None
+        #: index of the session whose user interface the recorder holds: the
+        #: last recorder command's (tape_recorder.cc:60-62). Never cleared.
+        self.recorder_ui: int | None = None
+        #: index of the session that started the last capture / chose the last Finish
+        self.capture_started_by: int | None = None
+        self.capture_finished_by: int | None = None
+        #: capture paths that were recording when the stored session ended
+        self.orphaned_captures: list[str] = []
+        #: what the recorder used a stored, ended session for (9709c50b2 calls
+        #: into the deleted object here)
+        self.dead_ui_uses: list[str] = []
+        self._popups_for: dict[int, tuple[str, list[str]]] = {}
         #: path of the tape loaded in the player, or None
         self.playing: str | None = None
         self.tape_paused = False
@@ -423,6 +459,7 @@ class FakeUltimate:
         self._sock: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         self._conns: list[socket.socket] = []
+        self._session_conns: dict[int, socket.socket] = {}
         self._stop = threading.Event()
 
     # -- lifecycle -------------------------------------------------------
@@ -477,9 +514,50 @@ class FakeUltimate:
                 log = SessionLog(index=len(self.sessions), connected_at=time.monotonic())
                 self.sessions.append(log)
             self._conns.append(conn)
+            self._session_conns[log.index] = conn
             t = threading.Thread(target=_Session(self, conn, log).run, daemon=True)
             t.start()
             self._threads.append(t)
+
+    # -- the recorder, as upstream master 9709c50b2 has it -------------------
+    def drop_session(self, index: int) -> None:
+        """The device ends session *index* (a keepalive that ran out, say)."""
+        try:
+            self._session_conns[index].shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def fail_capture(self) -> None:
+        """A capture error in the recorder's task (``TapeRecorder::poll``).
+
+        The capture stops and its file is closed with the length field
+        written; then the popup goes to the stored user interface. If that
+        session has ended, the use is recorded in :attr:`dead_ui_uses`.
+        """
+        with self._lock:
+            if self.recording is not None:
+                data = self.capture_data
+                self.files[self.recording] = (
+                    TAP_HEADER[:16] + len(data).to_bytes(4, "little") + data)
+                self.recording = None
+            ui = self.recorder_ui
+            if ui is None:
+                return
+            if self.sessions[ui].ended:
+                self.dead_ui_uses.append("error popup")
+            else:
+                self._popups_for[ui] = (TAPE_ERROR, ["Ok"])
+
+    def popup_on_session(self, index: int, text: str, buttons=("Ok",)) -> None:
+        """Another task draws a popup on session *index* while it is open."""
+        with self._lock:
+            self._popups_for[index] = (text, list(buttons))
+
+    def _session_ended(self, index: int) -> None:
+        with self._lock:
+            self.sessions[index].ended = True
+            if self.recorder_ui == index and self.recording is not None:
+                self.orphaned_captures.append(self.recording)
 
     # -- device state shared across sessions ------------------------------
     def wifi_row(self, inner_width: int) -> str:
@@ -635,6 +713,7 @@ class _Session:
             try:
                 chunk = self.conn.recv(256)
             except socket.timeout:
+                self.recorder_popup()
                 continue
             except OSError:
                 break
@@ -649,10 +728,22 @@ class _Session:
                 continue  # the application is gone; nothing reads the socket
             buf += chunk
             buf = self._consume(buf)
+        if not dev._stop.is_set():
+            dev._session_ended(self.log.index)
         try:
             self.conn.close()
         except OSError:
             pass
+
+    def recorder_popup(self) -> None:
+        """Another task (the recorder's, with its error popup) draws a popup
+        on this session, if one is waiting for it."""
+        dev = self.dev
+        with dev._lock:
+            popup = dev._popups_for.pop(self.log.index, None)
+        if popup is not None:
+            self.popup = popup
+            self.redraw()
 
     def _consume(self, buf: bytes) -> bytes:
         keys = {b"\x1b[A": "UP", b"\x1b[B": "DOWN", b"\x1b[C": "RIGHT",
@@ -861,6 +952,7 @@ class _Session:
             if not any(e.name == fname for e in listing):
                 listing.append(Entry(fname, "TAP", "0K"))
             dev.recording = path
+            dev.capture_started_by = self.log.index
 
     def run_tape_action(self, label: str) -> None:
         dev = self.dev
@@ -871,6 +963,9 @@ class _Session:
             self.sub = None
             self.redraw()
             return
+        if label in TAPE_RECORDER_ACTIONS:
+            with dev._lock:           # executeCommand, tape_recorder.cc:60-62
+                dev.recorder_ui = self.log.index
         if label in TAPE_RECORDER_ACTIONS[:2]:
             # request_file: the name prompt first; nothing exists until it ends.
             mode = dev.capture_prompt
@@ -895,6 +990,7 @@ class _Session:
                     dev.files[dev.recording] = (
                         TAP_HEADER[:16] + size.to_bytes(4, "little") + data)
                     dev.recording = None
+                    dev.capture_finished_by = self.log.index
                 elif label == "Pause Tape Playback":
                     dev.tape_paused = True
                 elif label == "Resume Tape Playback":
