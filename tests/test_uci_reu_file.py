@@ -13,8 +13,10 @@ it, and a command shorter than five bytes is refused. ``old_firmware=True``
 leaves out the reply-buffer clear at ``control_target.cc:358``.
 
 ``reu_save_to_file`` / ``reu_load_from_file`` run against the same model with
-the four ``storage_*`` calls they make replaced by ones that act on the
-model's files.
+the ``storage_*`` calls and the by-name existence check they make replaced by
+ones that act on the model's files; the existence check itself
+(``_kinds_on_device``) runs against the fake FTP server of
+``test_ultimate64_storage``.
 
 Safety: the ``DeviceLock`` is required before anything is sent; ``/Temp`` and
 ``/Flash`` are refused; a save never deletes or renames a file that was
@@ -25,6 +27,7 @@ No device, no VICE. The host is a documentation address; nothing is sent.
 from __future__ import annotations
 
 import json
+import logging
 import struct
 from urllib.parse import unquote
 
@@ -32,9 +35,9 @@ import pytest
 
 from c64_test_harness import uci_network as u
 from c64_test_harness.backends.ultimate64_client import Ultimate64Error
-from c64_test_harness.backends.ultimate64_storage import StorageEntry
 from c64_test_harness.transport import TimeoutError as HarnessTimeout
 from test_uci_control_target import _Device, _u64, held, sleeps  # noqa: F401 - fixtures
+from test_ultimate64_storage import _FakeFTP, _FakeFTPServer
 
 CAT = "C64 and Cartridge Settings"
 IMAGE = "REU Preload Image"
@@ -80,7 +83,6 @@ class _ReuDevice(_Device):
         self.reu = bytearray(_pattern(SIZES[size]))
         self.dirs = {DIR.casefold()}
         self.files: dict[str, bytes] = {}          # casefolded path -> bytes
-        self.spelling: dict[str, str] = {}         # casefolded path -> as listed
         self.old_firmware = old_firmware
         self.buffer_text = b""                     # what the last command left
         self.image_at_command: list[str] = []
@@ -164,6 +166,13 @@ class _ReuDevice(_Device):
 
 
 @pytest.fixture
+def rf_real():
+    """The module under test, nothing replaced."""
+    import c64_test_harness.uci_reu_file as module
+    return module
+
+
+@pytest.fixture
 def rf(monkeypatch):
     """The module under test, its ``storage_*`` calls acting on the model."""
     import c64_test_harness.uci_reu_file as module
@@ -173,29 +182,35 @@ def rf(monkeypatch):
     def dev() -> _ReuDevice:
         return state["dev"]
 
-    def list_dir(host, path):
-        state["calls"].append(("list", path))
-        if path.casefold() not in dev().dirs:
-            raise FileNotFoundError(path)
-        prefix = path.casefold() + "/"
-        return [StorageEntry(dev().spelling.get(k, k)[len(prefix):], "file", len(v))
-                for k, v in sorted(dev().files.items()) if k.startswith(prefix)]
+    def kinds(host, operation, directory, leaves):
+        # MLST per name: finds hidden files too, without regard to ASCII case.
+        state["calls"].append(("kinds", directory))
+        if directory.casefold() not in dev().dirs:
+            raise FileNotFoundError(directory)
+        out = []
+        for leaf in leaves:
+            key = f"{directory}/{leaf}".casefold()
+            out.append("file" if key in dev().files else "dir" if key in dev().dirs else None)
+        return out
 
     def get_file(host, path):
         state["calls"].append(("get", path))
         return dev().files[path.casefold()]
 
-    def put_file(host, path, data):
+    def put_file(host, path, data, *, overwrite=False, verify=True):
         state["calls"].append(("put", path))
-        if path.casefold() in dev().files:
+        assert verify is True
+        if path.casefold() in dev().files and not overwrite:
             raise FileExistsError(path)
         dev().files[path.casefold()] = bytes(data)
 
     def delete_file(host, path):
         state["calls"].append(("delete", path))
+        if state.get("delete_fails"):
+            raise Ultimate64Error("FTP (model): DELE refused")
         del dev().files[path.casefold()]
 
-    monkeypatch.setattr(module, "storage_list_dir", list_dir)
+    monkeypatch.setattr(module, "_kinds_on_device", kinds)
     monkeypatch.setattr(module, "storage_get_file", get_file)
     monkeypatch.setattr(module, "storage_put_file", put_file)
     monkeypatch.setattr(module, "storage_delete_file", delete_file)
@@ -385,21 +400,51 @@ def test_save_to_file_refuses_when_the_target_or_its_backup_name_exists(
         sleeps, held, rf, existing):
     dev, t = _rig(rf)
     dev.files[existing.casefold()] = b"someone else's"
-    dev.spelling[existing.casefold()] = existing   # listed in its own case
     with pytest.raises(FileExistsError):
         rf.reu_save_to_file(t, PATH)
     assert dev.files == {existing.casefold(): b"someone else's"}
     assert dev.commands == [] and dev.config_puts == []
 
 
-@pytest.mark.parametrize("existing", [PATH, BACKUP])
-def test_save_to_file_compares_its_own_path_without_regard_to_case(
-        sleeps, held, rf, existing):
+@pytest.mark.parametrize("taken", [PATH, BACKUP])
+def test_save_to_file_refuses_a_directory_under_either_name(sleeps, held, rf, taken):
     dev, t = _rig(rf)
-    dev.files[existing.casefold()] = b"someone else's"
+    dev.dirs.add(taken.casefold())
     with pytest.raises(FileExistsError):
-        rf.reu_save_to_file(t, DIR + "/A.REU")
+        rf.reu_save_to_file(t, PATH)
     assert dev.commands == [] and dev.config_puts == []
+
+
+# -- the existence check itself, against the fake FTP server -------------------
+
+@pytest.fixture
+def ftp(monkeypatch):
+    from c64_test_harness.backends import ultimate64_storage as st
+
+    srv = _FakeFTPServer(dirs=("/", "/USB1", "/USB1/h607", "/USB1/h607/sub.reu"))
+    monkeypatch.setattr(st, "FTP", type("_Bound", (_FakeFTP,), {"server": srv}))
+    monkeypatch.setattr(st, "lock_held_for", lambda host: True)
+    return srv
+
+
+def test_the_existence_check_asks_for_each_name_and_never_lists(rf_real, ftp):
+    ftp.files["/USB1/h607/a.bu"] = b"x"
+    kinds = rf_real._kinds_on_device(
+        "198.51.100.9", "op", "/usb1/h607", ["a.reu", "a.bu", "sub.reu"])
+    assert kinds == [None, "file", "dir"]
+    # By name (MLST), which a hidden file answers to; no directory listing,
+    # which would leave a hidden file out. The volume is in the device's spelling.
+    assert "MLST /USB1/h607/a.reu" in ftp.log and "MLST /USB1/h607/a.bu" in ftp.log
+    assert not any(line.startswith(("MLSD", "LIST", "NLST /USB1")) for line in ftp.log)
+
+
+def test_the_existence_check_refuses_a_missing_directory_and_a_file_in_its_place(
+        rf_real, ftp):
+    with pytest.raises(FileNotFoundError):
+        rf_real._kinds_on_device("198.51.100.9", "op", "/USB1/nowhere", ["a.reu"])
+    ftp.files["/USB1/plain"] = b"x"
+    with pytest.raises(NotADirectoryError):
+        rf_real._kinds_on_device("198.51.100.9", "op", "/USB1/plain", ["a.reu"])
 
 
 def test_save_to_file_refuses_a_missing_directory_before_any_write(sleeps, held, rf):
@@ -417,6 +462,7 @@ def test_save_to_file_refuses_a_missing_directory_before_any_write(sleeps, held,
     "/USB1/h607/a",                     # no extension: backup name undefined
     "/USB1/h607/a.bu",                  # the backup name itself
     "/USB1/h607/a.BU",
+    "/USB1/h607/abcdef~1.reu",          # could be another file's 8.3 alias
     "/USB1/h607/" + "n" * 17 + ".reu",  # 32 characters: one over the item
     "/USB1/h607/ä.reu",
 ])
@@ -457,6 +503,30 @@ def test_a_configuration_the_transfer_cannot_use_is_refused_before_any_write(
             rf.reu_load_from_file(t, PATH, b"\x01")
     assert dev.commands == [] and dev.config_puts == [] and rf.model["calls"] == []
     assert dev.sent("PUT") == 0
+
+
+@pytest.mark.parametrize("call", ["save", "load"])
+def test_without_an_entry_value_to_put_back_nothing_is_written(sleeps, held, rf, call):
+    dev, t = _rig(rf)
+    del dev.config[IMAGE]
+    with pytest.raises(rf.Ultimate64ReuFileError):
+        if call == "save":
+            rf.reu_save_to_file(t, PATH)
+        else:
+            rf.reu_load_from_file(t, PATH, b"\x01")
+    assert dev.commands == [] and dev.config_puts == [] and rf.model["calls"] == []
+
+
+def test_the_reu_size_read_from_the_device_sets_every_length(sleeps, held, rf):
+    dev, t = _rig(rf, size="512 KB")
+    data = rf.reu_save_to_file(t, PATH)
+    assert len(data) == 0x80000 and data == bytes(dev.reu)
+    image = _pattern(0x80000, seed=5)
+    assert rf.reu_load_from_file(t, PATH, image).transferred == 0x80000
+    assert bytes(dev.reu) == image
+    with pytest.raises(rf.Ultimate64ReuFileError, match="524289"):
+        rf.reu_load_from_file(t, PATH, bytes(0x80001))
+    assert dev.files == {}
 
 
 @pytest.mark.parametrize("call", ["save", "load"])
@@ -525,15 +595,36 @@ def test_a_failed_put_back_after_a_good_transfer_is_raised(sleeps, held, rf):
     assert dev.config[IMAGE] == PATH
 
 
-def test_a_failed_put_back_does_not_replace_the_firmwares_error(sleeps, held, rf):
+def _secondary_failure_reported(caplog, exc, needle: str) -> bool:
+    """A WARNING naming *needle* was logged, and noted on *exc* where the
+    interpreter has ``add_note``."""
+    logged = any(r.levelno == logging.WARNING and needle in r.getMessage()
+                 for r in caplog.records)
+    noted = (not hasattr(exc, "add_note")
+             or any(needle in n for n in getattr(exc, "__notes__", [])))
+    return logged and noted
+
+
+def test_a_failed_put_back_does_not_replace_the_firmwares_error(sleeps, held, rf, caplog):
     dev, t = _rig(rf)
     dev.fail_put_number = 2
-    dev.config["REU Size"] = "128 KB"
     real_save = dev._save
     dev._save = lambda: (dev.dirs.clear(), real_save())[1]
-    with pytest.raises(u.UCIReuError):
+    with caplog.at_level(logging.WARNING), pytest.raises(u.UCIReuError) as info:
         rf.reu_save_to_file(t, PATH)
     assert dev.config_put_count() == 2             # the put-back was attempted
+    assert _secondary_failure_reported(caplog, info.value, "NOT put back")
+
+
+def test_a_failed_delete_does_not_replace_the_firmwares_error(sleeps, held, rf, caplog):
+    dev, t = _rig(rf)
+    dev._load = lambda: (-1, "REU Load: Failed to open x: DISK ERROR")
+    rf.model["delete_fails"] = True
+    with caplog.at_level(logging.WARNING), pytest.raises(u.UCIReuError) as info:
+        rf.reu_load_from_file(t, PATH, b"\x11" * 300)
+    assert info.value.status_code == 85
+    assert ("delete", PATH) in rf.model["calls"]
+    assert _secondary_failure_reported(caplog, info.value, "NOT deleted")
 
 
 def test_save_to_file_after_a_timeout_neither_fetches_nor_deletes(
@@ -543,7 +634,7 @@ def test_save_to_file_after_a_timeout_neither_fetches_nor_deletes(
     dev, t = _rig(rf, runs=False)
     with pytest.raises(HarnessTimeout):
         rf.reu_save_to_file(t, PATH, timeout=0.2)
-    assert rf.model["calls"] == [("list", DIR)]
+    assert rf.model["calls"] == [("kinds", DIR)]
     assert dev.config[IMAGE] == ENTRY_IMAGE
     assert ("PUT", "/v1/machine:reset") in dev.calls
 
@@ -625,15 +716,41 @@ def test_load_from_file_deletes_its_file_when_the_firmware_fails(sleeps, held, r
     assert list(dev.files) == [PATH.casefold()]
 
 
-def test_load_from_file_after_a_timeout_leaves_the_file_in_place(held, rf, monkeypatch):
+def test_load_from_file_after_a_timeout_leaves_the_file_in_place(
+        held, rf, monkeypatch, caplog):
     monkeypatch.setattr(u, "_TIMEOUT_RESET_SETTLE", 0.0)
     monkeypatch.setattr(u, "_POLL_INTERVAL", 0.01)
     dev, t = _rig(rf, runs=False)
-    with pytest.raises(HarnessTimeout):
+    with caplog.at_level(logging.WARNING), pytest.raises(HarnessTimeout) as info:
         rf.reu_load_from_file(t, PATH, b"\x11" * 300, timeout=0.2)
+    assert dev.files == {PATH.casefold(): b"\x11" * 300}
+    assert dev.config[IMAGE] == ENTRY_IMAGE
+    assert _secondary_failure_reported(caplog, info.value, "was left on")
+
+
+def test_load_from_file_interrupted_after_the_command_started_leaves_the_file(
+        sleeps, held, rf):
+    dev, t = _rig(rf)
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    dev._load = interrupted                        # raised while the routine runs
+    with pytest.raises(KeyboardInterrupt):
+        rf.reu_load_from_file(t, PATH, b"\x11" * 300)
     assert dev.files == {PATH.casefold(): b"\x11" * 300}
     assert dev.config[IMAGE] == ENTRY_IMAGE
 
 
+def test_load_from_file_deletes_its_file_when_the_command_never_started(sleeps, held, rf):
+    dev, t = _rig(rf)
+    dev.fail_put_number = 1                        # the image item cannot be written
+    with pytest.raises(Ultimate64Error):
+        rf.reu_load_from_file(t, PATH, b"\x11" * 300)
+    assert dev.commands == [] and dev.files == {}
+
+
 def test_reu_backup_path_cuts_at_the_last_dot(rf):
     assert rf.reu_backup_path("/USB1/d.x/a.b.reu") == "/USB1/d.x/a.b.bu"
+    with pytest.raises(ValueError, match="no extension"):
+        rf.reu_backup_path("/USB1/d.x/a")

@@ -35,16 +35,32 @@ What the source says, and what follows from it here:
   and :func:`~c64_test_harness.uci_network.enable_uci` are the caller's.
 * **A save first deletes** ``<name>.bu`` **and renames an existing target to
   it.** :func:`reu_save_to_file` refuses when the target or that ``.bu``
-  name (:func:`reu_backup_path`) is already in the directory, so it never
-  deletes or renames a file it did not create. The name must have an
-  extension other than ``.bu``, which keeps the backup name a different
-  file in the same directory.
+  name (:func:`reu_backup_path`) exists, so that it does not delete or
+  rename a file it did not create. Each name is asked for with ``MLST``, as
+  ``storage_put_file`` does: a directory listing would not do, because it
+  leaves out hidden files and the firmware's delete and rename do not
+  (``filemanager.cc:587-588``, ``file_system.cc:97-112`` at 9709c50b2).
+  ``MLST`` matches a name without regard to ASCII case. The name must have
+  an extension other than ``.bu``, which keeps the backup name a different
+  file in the same directory, and must not contain ``~``.
+  **Residual:** ``MLST`` does not find a file through its 8.3 short-name
+  alias, and FatFs would. Refusing ``~`` is meant to close that, on the
+  reading that FatFs gives a numbered ``~N`` alias to every name that needs
+  one; that reading is from the FatFs source and is not measured. A file
+  another party creates between the check and the command is not seen
+  either.
 * **The firmware creates no directory**, and neither do these: the
   directory must exist. The path is the caller's; there is no default.
 * **A load reads what the file holds.** A file shorter than the REU leaves
   the rest of the REU as it was; :func:`reu_load_from_file` refuses data
   longer than the REU (the firmware would cut it off silently) and checks
   that the count the firmware reports is the length it put.
+* ``REU Preload`` **is not read.** It is a separate item (default
+  ``Disabled``). When it was ``Enabled`` at power-on and its volume had not
+  appeared yet, the firmware's preload task loads whatever ``REU Preload
+  Image`` names at the moment that volume is mounted
+  (``reu_preloader.cc:20-29``, ``:57-74``); a mount inside one of these
+  calls would load the call's file.
 
 Rules: the ``storage_*`` rules (``DeviceLock`` held, never ``/Temp`` or
 ``/Flash``, FTP File Service already enabled) and the rules of
@@ -63,15 +79,21 @@ from .backends.ultimate64_client import Ultimate64Error
 from .backends.ultimate64_helpers import CAT_CART, _unwrap
 from .backends.ultimate64_schema import _REU_SIZE_BYTES
 from .backends.ultimate64_storage import (
+    DEFAULT_STORAGE_FTP_TIMEOUT,
     _check_path,
+    _kind,
+    _resolve_volume,
+    _session,
+    _walk,
     storage_delete_file,
     storage_get_file,
-    storage_list_dir,
     storage_put_file,
 )
-from .transport import C64Transport, TimeoutError as _HarnessTimeout
+from .backends.ultimate64_temp_gc import DEFAULT_FTP_PORT
+from .transport import C64Transport
 from .uci_network import (
     REU_FILE_TIMEOUT,
+    UCIError,
     UCIReuReply,
     _require_device_lock,
     uci_reu_load,
@@ -110,7 +132,16 @@ class Ultimate64ReuFileError(Ultimate64Error):
 def reu_backup_path(path: str) -> str:
     """The file a ``SAVE_REU`` to *path* deletes and then renames an existing
     *path* to: *path* cut at its last ``.``, plus ``.bu``
-    (``reu_preloader.cc:147-157``, ``pattern.cc:276`` at 9709c50b2)."""
+    (``reu_preloader.cc:147-157``, ``pattern.cc:276`` at 9709c50b2).
+
+    :raises ValueError: the file name has no ``.``: the firmware would cut at
+        a ``.`` in a directory name, or append, and these helpers refuse
+        such a path.
+    """
+    if not isinstance(path, str) or "." not in path.rpartition("/")[2]:
+        raise ValueError(
+            f"{path!r}: the file name has no extension, so it has no backup name "
+            "these helpers use")
     return path[:path.rindex(".")] + ".bu"
 
 
@@ -132,6 +163,11 @@ def _check_image_path(path: str) -> list[str]:
         raise ValueError(
             f"{path!r}: the file name needs an extension (name.ext); the firmware "
             "derives the backup name of a save by cutting the path at its last '.'")
+    if "~" in parts[-1]:
+        raise ValueError(
+            f"{path!r}: a '~' in the file name is refused; it could be the 8.3 "
+            "short-name alias of another file, which the existence check would "
+            "not find and the firmware would delete or rename")
     if ext.casefold() == "bu":
         raise ValueError(
             f"{path!r}: the extension .bu is the backup name a save deletes and "
@@ -174,12 +210,42 @@ def _preflight(transport: C64Transport, operation: str, path: str):
     return client, size, prior
 
 
+def _kinds_on_device(host: str, operation: str, directory: str,
+                     leaves: list[str]) -> list[str | None]:
+    """What each of *leaves* in *directory* is on the device: ``"file"``,
+    ``"dir"`` or ``None`` (absent), asked with ``MLST`` per name.
+
+    ``MLST`` finds an entry the way the firmware's own delete and rename do
+    (hidden files included), which a directory listing does not.
+
+    :raises FileNotFoundError: *directory* does not exist.
+    :raises NotADirectoryError: it, or an ancestor, is a file.
+    """
+    with _session(host, operation, DEFAULT_FTP_PORT, DEFAULT_STORAGE_FTP_TIMEOUT) as ftp:
+        resolved = _resolve_volume(ftp, host, directory[1:].split("/"))
+        kind = _walk(ftp, resolved)
+        if kind is None:
+            raise FileNotFoundError(f"{resolved} does not exist on {host}")
+        if kind == "file":
+            raise NotADirectoryError(f"{resolved} on {host} is a file")
+        return [_kind(ftp, f"{resolved}/{leaf}") for leaf in leaves]
+
+
+def _note(exc: BaseException, text: str) -> None:
+    """Log *text* at WARNING and, where the interpreter has ``add_note``
+    (3.11), attach it to *exc*, which is about to propagate."""
+    _log.warning("%s", text)
+    if hasattr(exc, "add_note"):
+        exc.add_note(text)
+
+
 def _run_with_image(client, path: str, prior: str, command):
     """Point ``REU Preload Image`` at *path*, run *command*, put *prior* back.
 
     The value is put back whatever *command* did. A failed put-back raises
     :class:`Ultimate64ReuFileError`, unless *command* is already raising:
-    then it is logged at WARNING and that exception propagates.
+    then it is logged at WARNING, noted on that exception where the
+    interpreter allows, and that exception propagates.
     """
     try:
         client.set_config_item(CAT_CART, REU_IMAGE_ITEM, path, verify=True)
@@ -188,9 +254,8 @@ def _run_with_image(client, path: str, prior: str, command):
         try:
             client.set_config_item(CAT_CART, REU_IMAGE_ITEM, prior)
         except Exception as restore_exc:  # noqa: BLE001 - reported, not swallowed
-            _log.warning(
-                "%s was NOT put back to %r after %r: %r",
-                REU_IMAGE_ITEM, prior, exc, restore_exc)
+            _note(exc, f"{REU_IMAGE_ITEM!r} was NOT put back to {prior!r}: "
+                       f"{restore_exc!r}")
         raise
     try:
         client.set_config_item(CAT_CART, REU_IMAGE_ITEM, prior)
@@ -213,7 +278,8 @@ def reu_save_to_file(
 
     *path* is ``/<volume>/<directory>/<name>.<ext>`` on the device, at most
     :data:`REU_IMAGE_PATH_MAX` characters; the directory must exist and must
-    hold neither *path* nor :func:`reu_backup_path` of it. The file is
+    hold neither *path* nor :func:`reu_backup_path` of it (each asked for by
+    name, so a hidden file counts). The file is
     fetched with ``storage_get_file`` and then deleted, unless *keep_file*.
     The returned length is the configured ``REU Size``.
 
@@ -226,7 +292,8 @@ def reu_save_to_file(
     :raises Ultimate64ReuFileError: the REU is not enabled, the preload
         offset is not ``0 KB``, a byte count or the file length is not the
         REU size, or the config item could not be put back.
-    :raises FileExistsError: *path* or its ``.bu`` name is in the directory.
+    :raises FileExistsError: *path* or its ``.bu`` name exists (as a file
+        or a directory).
     :raises FileNotFoundError: the directory does not exist.
     :raises UCIReuError: the firmware reported a failure.
     """
@@ -235,9 +302,10 @@ def reu_save_to_file(
     host = client.host
     parent = path.rpartition("/")[0]
     backup = reu_backup_path(path)
-    present = {e.name.casefold() for e in storage_list_dir(host, parent)}
-    for taken in (path, backup):
-        if taken.rpartition("/")[2].casefold() in present:
+    names = (path, backup)
+    kinds = _kinds_on_device(host, op, parent, [n.rpartition("/")[2] for n in names])
+    for taken, kind in zip(names, kinds):
+        if kind is not None:
             raise FileExistsError(
                 f"{op}: {taken} already exists on {host}. A save deletes {backup} "
                 f"and renames an existing {path} to it, so neither may be there; "
@@ -275,8 +343,10 @@ def reu_load_from_file(
     (``storage_put_file`` without overwrite, read back and compared). *data*
     is 1 byte to the configured ``REU Size``; shorter data leaves the rest
     of the REU as it was. The file is deleted afterwards unless *keep_file*,
-    also when the load failed. After a ``TimeoutError`` the firmware may
-    still be reading it, so it is left in place.
+    also when the firmware answered with a failure or the command was never
+    started. When the command was started and no answer came back (a
+    ``TimeoutError``, an interrupt, a REST error while polling) the firmware
+    may still be reading the file, so it is left in place.
 
     :returns: the firmware's reply; ``transferred == len(data)``.
     :raises ValueError: *path* or *data* is not usable; nothing was sent.
@@ -300,26 +370,31 @@ def reu_load_from_file(
             f"{op}: data is {len(payload)} bytes and the REU is {size}; the firmware "
             "would load the first part and say nothing. Nothing was written")
     storage_put_file(host, path, payload)
+    started = False
+
+    def command() -> UCIReuReply:
+        nonlocal started
+        started = True
+        return uci_reu_load(transport, timeout=timeout, turbo_safe=turbo_safe)
+
     try:
-        reply = _run_with_image(
-            client, path, prior, lambda: uci_reu_load(transport, timeout=timeout,
-                                                      turbo_safe=turbo_safe))
+        reply = _run_with_image(client, path, prior, command)
         if reply.transferred != len(payload):
             raise Ultimate64ReuFileError(
                 f"{op}: the firmware reports {reply.transferred} bytes loaded of "
                 f"{len(payload)} ({reply.message!r})")
-    except _HarnessTimeout:
-        _log.warning(
-            "%s timed out; %s was left on %s (the firmware may still be reading it)",
-            op, path, host)
-        raise
     except BaseException as exc:
-        if not keep_file:
+        # A UCIError means the routine returned (or was refused before it
+        # ran); our own error means the firmware answered with a count.
+        answered = isinstance(exc, (UCIError, Ultimate64ReuFileError))
+        if started and not answered:
+            _note(exc, f"{path} was left on {host}: the command was started and did "
+                       "not answer, so the firmware may still be reading the file")
+        elif not keep_file:
             try:
                 storage_delete_file(host, path)
-            except Exception as delete_exc:  # noqa: BLE001 - logged; exc propagates
-                _log.warning(
-                    "%s was NOT deleted from %s after %r: %r", path, host, exc, delete_exc)
+            except Exception as delete_exc:  # noqa: BLE001 - noted; exc propagates
+                _note(exc, f"{path} was NOT deleted from {host}: {delete_exc!r}")
         raise
     if not keep_file:
         storage_delete_file(host, path)

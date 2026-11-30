@@ -237,14 +237,34 @@ What the source says, which is not what the command names suggest:
   than the REU.
 - **A save deletes `<name>.bu` and renames an existing target to it** before
   it opens the file (`set_extension` cuts the path at its last `.`), and it
-  creates no directory. `reu_save_to_file` lists the directory first and
-  refuses when the target or that `.bu` name (`reu_backup_path(path)`) is
-  there, so it never deletes or renames a file it did not create; the file
-  name must have an extension other than `.bu`. A save is never cut short:
+  creates no directory. `reu_save_to_file` first asks for the target and for
+  that `.bu` name (`reu_backup_path(path)`) with `MLST`, one name at a time
+  as `storage_put_file` does, and refuses when either exists, so that it does
+  not delete or rename a file it did not create. A directory listing would
+  not do: it leaves out hidden files, and the firmware's delete and rename
+  do not (`filemanager.cc:587-588`, `file_system.cc:97-112`). The file name
+  must have an extension other than `.bu` and no `~`. Residual: `MLST` does
+  not find a file through its 8.3 short-name alias, and FatFs would; the `~`
+  refusal is meant to close that, on the reading (FatFs source, not
+  measured) that every such alias carries a `~N`. A file another party
+  creates between the check and the command is not seen. A save is never cut short:
   after a `TimeoutError` (which resets the 6510, as for every routine) the
   firmware may still be writing, so the file is neither fetched nor deleted.
 - **`GeoRAM Mode` passes the firmware's own check** (it tests the item for
   non-zero) although no REU is on the bus. The pair requires `Enabled`.
+
+`reu_load_from_file` deletes its file when the firmware answered with a
+failure or the command never started; when the command started and no answer
+came back (a timeout, an interrupt, a REST error while polling) the file is
+left, because the firmware may still be reading it. A cleanup step that fails
+while another error is propagating is logged at WARNING (and noted on that
+error on Python 3.11 and later); the first error is the one raised.
+
+`REU Preload` is a separate item and is not read. If it was `Enabled` at
+power-on and its volume had not appeared yet, the firmware's preload task
+loads whatever `REU Preload Image` names when that volume is mounted
+(`reu_preloader.cc:20-29`, `:57-74`); a mount inside one of these calls would
+load the call's file.
 
 The pair also refuses unless `REU Preload Offset` reads `0 KB`; it does not
 write that item. It enables nothing: `set_reu`, `enable_uci` and

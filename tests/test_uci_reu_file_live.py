@@ -163,6 +163,9 @@ class _Files:
         self.directory = directory
         self.save_path = f"{directory}/s{tag}.reu"
         self.load_path = f"{directory}/l{tag}.reu"
+        #: Set once the directory was seen to hold none of this run's names:
+        #: only then is a file under one of them this run's to delete.
+        self.clear_at_start = False
 
     def _names(self) -> set[str]:
         return {e.name.casefold() for e in storage_list_dir(_HOST, self.directory)}
@@ -174,8 +177,11 @@ class _Files:
             if path.rpartition("/")[2].casefold() in present:
                 pytest.fail(f"{path} already exists on {_HOST}; this module creates and "
                             "deletes only files that were not there")
+        self.clear_at_start = True
 
     def delete_created(self) -> None:
+        if not self.clear_at_start:
+            return          # nothing was created; whatever is there is not ours
         present = self._names()
         left = []
         for path in (self.save_path, self.load_path):
@@ -249,12 +255,19 @@ def test_save_to_file_returns_the_reu(rig):
     data = reu_save_to_file(transport, files.save_path, timeout=_TRANSFER_TIMEOUT)
 
     assert len(data) == _REU_BYTES
-    assert data[:256] == head, "the file does not start with what was stashed at REU 0"
-    assert data[-256:] == tail, "the file does not end with what was stashed at the top"
+    # First the two read paths against each other: that is about the save.
     extracted = extract_reu_contents(transport, _REU_BYTES)
     assert extracted == data, (
         "the saved file and the staging-window extract disagree; first difference at "
         f"{next(i for i in range(_REU_BYTES) if extracted[i] != data[i]):#x}")
+    # Then the patterns: with the two read paths agreed, a mismatch here is the
+    # REC stash (command $90, never run on hardware by this harness), not the save.
+    assert data[:256] == head, (
+        "the REU does not start with the stashed pattern, in the file and in the "
+        "extract alike: the C64->REU stash at offset 0 did not take")
+    assert data[-256:] == tail, (
+        "the REU does not end with the stashed pattern, in the file and in the "
+        "extract alike: the C64->REU stash at the top did not take")
     assert client.get_config_item(CAT_CART, REU_IMAGE_ITEM)["current"] == entry_image
     names = {e.name.casefold() for e in storage_list_dir(_HOST, files.directory)}
     assert files.save_path.rpartition("/")[2].casefold() not in names
