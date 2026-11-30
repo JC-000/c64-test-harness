@@ -203,8 +203,9 @@ _REU_FILE_PARAMS = bytes(3)
 
 #: Default seconds the REU file wrappers wait for the firmware. The command
 #: returns only when the file is written or read (up to 16 MiB to or from the
-#: device's storage). **Not measured**: no transfer has been timed through the
-#: harness.
+#: device's storage). **Not measured**: a 128 KB save and a 128 KB load each
+#: finished inside 60 s on one Ultimate 64 Elite (2026-11-30, n=2), without a
+#: time per transfer; no larger size has run.
 REU_FILE_TIMEOUT = 120.0
 
 # ---------------------------------------------------------------------------
@@ -3393,7 +3394,9 @@ def uci_reu_load(
     sliced transfer; older firmware reads the file in one call. Do not delete
     or rewrite the file until the device has answered another UCI command.
 
-    Not run on a device through this harness.
+    Run on one device (an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs,
+    128 KB REU; see :mod:`c64_test_harness.uci_reu_file` for what was and was
+    not exercised).
 
     :raises UCIReuError: the firmware reported a failure (``84``, ``85``,
         ``81``), or the reply had no result word.
@@ -3428,7 +3431,9 @@ def uci_reu_save(
 
     Rules, cost and the timeout reset are as for :func:`uci_reu_load`.
 
-    Not run on a device through this harness.
+    Run on one device (an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs,
+    128 KB REU; see :mod:`c64_test_harness.uci_reu_file` for what was and was
+    not exercised).
 
     :raises UCIReuError: the firmware reported a failure (``84``, ``85``,
         ``86``, ``81``), or the reply had no result word.

@@ -1,9 +1,14 @@
 """Live test for the REU-as-a-file pair and UCI LOAD_REU / SAVE_REU (issue #607).
 
-**NOT RUN on any device.** Written from the firmware source
-(GideonZ/1541ultimate upstream master 9709c50b2) and from the offline model in
-``tests/test_uci_reu_file.py``. Read its first failures as findings about
-that reading, not as regressions.
+**Run on one device**: an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
+under the ``DeviceLock``, 3 passed and none skipped each time (about 15 s
+for the whole module). The directory listed the same before and after both
+runs, and the teardown wrote the four config items it owns back to the
+defaults the device reported. Not run on: a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the ``u64ii`` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero ``REU Preload Offset``; a hidden file and ``MLST`` on a device; the 8.3-alias reading; the ``.bu`` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+Written from the firmware source (GideonZ/1541ultimate upstream master
+9709c50b2) and from the offline model in ``tests/test_uci_reu_file.py``: on
+another device or build, read its failures as findings about that reading,
+not as regressions.
 
 What it does, with a 128 KB REU and the Command Interface enabled for the
 run, in the one existing directory the operator names in
@@ -120,7 +125,8 @@ pytestmark = [
 _REU_SIZE = "128 KB"
 _REU_BYTES = 128 * 1024
 _OWNED_ITEMS = ["RAM Expansion Unit", "REU Size", "Command Interface", REU_IMAGE_ITEM]
-#: Seconds for one 128 KB save or load. Not measured; generous on purpose.
+#: Seconds for one 128 KB save or load. Generous on purpose: the whole module
+#: took about 15 s on an Ultimate 64 Elite (n=2); no time per transfer was taken.
 _TRANSFER_TIMEOUT = 60.0
 
 
@@ -261,7 +267,8 @@ def test_save_to_file_returns_the_reu(rig):
         "the saved file and the staging-window extract disagree; first difference at "
         f"{next(i for i in range(_REU_BYTES) if extracted[i] != data[i]):#x}")
     # Then the patterns: with the two read paths agreed, a mismatch here is the
-    # REC stash (command $90, never run on hardware by this harness), not the save.
+    # REC stash (command $90; it has run on one Ultimate 64 Elite, through this
+    # module only), not the save.
     assert data[:256] == head, (
         "the REU does not start with the stashed pattern, in the file and in the "
         "extract alike: the C64->REU stash at offset 0 did not take")

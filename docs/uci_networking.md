@@ -192,13 +192,36 @@ image = reu_save_to_file(transport, "/USB1/work/dump.reu")      # len == REU Siz
 reu_load_from_file(transport, "/USB1/work/fill.reu", new_image)
 ```
 
-**Not run on a device through the harness.** All of this is read from
+All of this is read from
 GideonZ/1541ultimate upstream master `9709c50b2`
 (`software/io/command_interface/control_target.cc:349-382`,
 `software/io/c64/reu_preloader.cc:82-179`, `software/io/c64/c64.cc:167-171`,
 `software/components/config.cc:862-874`, `software/components/pattern.cc:276`)
 and tested against a model of that reading (`tests/test_uci_reu_file.py`).
-The live module `tests/test_uci_reu_file_live.py` is written and has not run.
+
+**Run on one device:** an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
+of the live module `tests/test_uci_reu_file_live.py` (`UCI_REU_FILE_LIVE=1`),
+3 passed and none skipped each time, about 15 s for the whole module. On that
+device and build, with a 128 KB REU:
+
+- the saved file equalled the staging-window extract of the whole REU, and
+  began and ended with the patterns stashed into the REU through the REC
+  registers (C64 to REU, command `$90`, by host register writes);
+- a 128 KB file put on the device and loaded read back equal through the
+  extract;
+- the firmware opened the path in `REU Preload Image` with the volume spelled
+  as the caller gave it (a `/USB1/...` path, in a directory one level below
+  the volume);
+- with the REU disabled the answer was status `84`, and the control target
+  answered `IDENTIFY` afterwards;
+- the save and the load each finished inside the module's 60 s bound (no time
+  per transfer was taken);
+- the directory listed the same before and after, with no `.reu` and no `.bu`
+  left, and the teardown wrote the four config items the module owns back to
+  the defaults the device reported.
+
+**Not run or not measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the `u64ii` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero `REU Preload Offset`; a hidden file and `MLST` on a device; the 8.3-alias reading; the `.bu` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+
 `extract_reu_contents` and `Snapshot` still use the staging window; this is
 the planned alternative once it has device rows on both generations (#607).
 
@@ -281,8 +304,9 @@ Cost on leak-prone firmware: zero `/Temp` attachments. The routine goes
 through `transport.write_memory`, the config reads and writes carry no body,
 and the file moves over FTP, which writes straight to the named volume.
 
-The default timeout (`REU_FILE_TIMEOUT`, 120 s) is not measured; no transfer
-has been timed through the harness.
+The default timeout (`REU_FILE_TIMEOUT`, 120 s) is not measured: the two
+128 KB transfers above finished inside 60 s without a time each, and no
+larger size has run.
 
 **The C64 Ultimate.** Both commands, the same status strings and the same
 use of `REU Preload Image` are in the public `u64ii` branch of

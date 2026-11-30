@@ -154,8 +154,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `reu_save_to_file` / `reu_load_from_file` (`Ultimate64ReuFileError`,
   `reu_backup_path`, `REU_IMAGE_PATH_MAX`), which point the firmware's
   `REU Preload Image` config item at the file for the call and move the
-  file with `storage_*`. Built from the firmware source; **not run on a
-  device**. `extract_reu_contents` and `Snapshot` are unchanged. See
+  file with `storage_*`. Built from the firmware source. Live module
+  `tests/test_uci_reu_file_live.py` (`UCI_REU_FILE_LIVE=1`,
+  `UCI_REU_FILE_DIR`, `U64_ALLOW_MUTATE=1`): run on an Ultimate 64 Elite
+  running upstream GideonZ/1541ultimate master 9709c50b2 unmodified (it
+  reports 3.15a), 2026-11-30, n=2 runs, all passed and none skipped, with a
+  128 KB REU. Not run on a C64 Ultimate, on a released firmware build, at
+  another REU size or with a non-zero `REU Preload Offset`.
+  `extract_reu_contents` and `Snapshot` are unchanged. See
   `docs/uci_networking.md` § "The REU to and from a file".
 - The firmware input route, `GET` / `POST /v1/machine:input` (PR #608, issue #605;
   upstream GideonZ/1541ultimate#698), on `Ultimate64Client`:

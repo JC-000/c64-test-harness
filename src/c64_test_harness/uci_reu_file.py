@@ -7,10 +7,19 @@ read it into the REU. Both drive the UCI control target's ``SAVE_REU`` /
 :func:`~c64_test_harness.uci_network.uci_reu_load`) and move the file with
 the ``storage_*`` helpers.
 
-**Not run on a device.** Everything here is built from the firmware source
-(GideonZ/1541ultimate upstream master 9709c50b2: ``control_target.cc:349-382``,
+Everything here is built from the firmware source (GideonZ/1541ultimate
+upstream master 9709c50b2: ``control_target.cc:349-382``,
 ``reu_preloader.cc:82-179``, ``c64.cc:167-171``, ``config.cc:862-874``,
 ``pattern.cc:276``) and tested against a model of that reading.
+
+**Run on one device:** an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
+of ``tests/test_uci_reu_file_live.py``, 3 passed and none skipped each time.
+With a 128 KB REU, a save came back equal to the staging-window extract and
+to the patterns stashed in the REU, a 128 KB load read back equal through
+the extract, and a disabled REU answered status ``84``. The firmware opened
+the path with the volume spelled as the caller gave it. **Not run or not
+measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the ``u64ii`` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero ``REU Preload Offset``; a hidden file and ``MLST`` on a device; the 8.3-alias reading; the ``.bu`` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+
 ``extract_reu_contents`` and ``Snapshot`` do not use it; it is the planned
 alternative to the staging-window extract once it has run on both device
 generations.
