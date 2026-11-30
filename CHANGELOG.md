@@ -183,11 +183,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   write falls inside it, and read its result after), `TapeStimulus`,
   `CASSETTE_BUFFER` and `cassette_buffer_reserved`. No existing behaviour
   changes. Evidence grade: menu names and recorder behaviour are read from
-  firmware source; a capture's start and finish, playback and a load have
-  not run on any device (the read-only support check ran once each on an
-  Ultimate 64 Elite and an Ultimate 64-II). The live module now needs
+  firmware source. The live module (`TAPE_LIVE=1`, `U64_HOST`, and
   `TAPE_LIVE_DIR`, the device directory it may create its own subdirectory
-  in. See `docs/tape.md`.
+  in) ran on an Ultimate 64 Elite on 2026-11-30, n=2: 5 passed each time,
+  on a work-in-progress firmware build carrying the fix proposed in
+  GideonZ/1541ultimate#1167, loaded into RAM; a capture was started and
+  finished on one session and a played `.tap` loaded. Not run on the
+  Ultimate 64-II (its read-only support check ran once), on any released
+  firmware, or on any firmware without #1167. See `docs/tape.md`.
 - `tape_capture_cancel(host, directory)`: opens Tape > "Capture save to
   TAP", cancels at the name prompt, and then requires from a fresh
   connection that no capture is running and that the directory holds no

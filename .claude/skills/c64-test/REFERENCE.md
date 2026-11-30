@@ -834,10 +834,14 @@ player, which are FPGA options: by source, Ultimate-II+ / II+L have both and a
 measured (2026-11-28, n=1 each, read-only), an Ultimate 64 Elite and an
 Ultimate 64-II on firmware 3.15a offer a capture item (on the Ultimate
 64-II the driver first answered a "SID changed. Please review settings" popup
-with Ok), their player is unmeasured, and other Ultimate 64 family products are unknown. A device that
+with Ok), the Ultimate 64-II's player is unmeasured, and other Ultimate 64 family products are unknown. A device that
 offers neither gets `TapeUnsupportedError` (`.product` names it). Source-read
-at 1541ultimate `69a5f83eb`; a capture's start and finish and playback have
-not run on any device, and the harness has never been run against an Ultimate-II+.**
+at 1541ultimate `69a5f83eb`. Run on one device: `tests/test_tape_live.py` on an
+Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress
+firmware build carrying the fix proposed in GideonZ/1541ultimate#1167 (a
+capture started and finished on one session; a played `.tap` loaded); not on
+the Ultimate 64-II, released firmware, or firmware without #1167. The harness
+has never been run against an Ultimate-II+.**
 Guide: `docs/tape.md`; recipe: PATTERNS § "Tape on an Ultimate".
 
 Device functions (each refuses with `RemoteMenuLockError` before any

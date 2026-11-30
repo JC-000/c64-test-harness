@@ -35,9 +35,13 @@ the CIA timers run on. A read during a ``LOAD`` stretches the pulse the
 KERNAL is timing; a read during the stimulus stretches the pulse it is
 writing. The helpers wait a computed time and read afterwards.
 
-Evidence grade: the TAP encoding and the stimulus are checked offline only
-(a decoder and a cycle-counting 6502 model in ``tests/test_tape.py``).
-Nothing here has been loaded by a real KERNAL or recorded by a device yet.
+Evidence grade: the TAP encoding and the stimulus are checked offline (a
+decoder and a cycle-counting 6502 model in ``tests/test_tape.py``), and on
+one device: on an Ultimate 64 Elite (2026-11-30, n=2,
+``tests/test_tape_live.py``) a TAP built here was loaded by the KERNAL
+from the firmware's player, and the stimulus, started with a 120-unit
+lead-in, was recorded by the firmware's recorder.
+:mod:`c64_test_harness.backends.ultimate64_tape` says on what firmware.
 """
 
 from __future__ import annotations

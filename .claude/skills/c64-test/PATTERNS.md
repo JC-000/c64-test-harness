@@ -1314,18 +1314,22 @@ source: Ultimate-II+ / II+L have both; a 1541 Ultimate-II plays tapes but
 captures only on a dual-drive build. Measured (2026-11-28, n=1 each,
 read-only): an Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a
 offer a capture item (on the Ultimate 64-II the driver first answered a
-"SID changed. Please review settings" popup with Ok); their player is
-unmeasured, and other Ultimate 64 family products are unknown. A device that
+"SID changed. Please review settings" popup with Ok); on the Elite a capture
+and a playback have run (below), the Ultimate 64-II's player is unmeasured,
+and other Ultimate 64 family products are unknown. A device that
 offers neither raises
 `TapeUnsupportedError`.
 Run `tape_require_supported(host, directory)` first; `tape_status` alone
 cannot tell "unsupported" from "idle". A directory the firmware will not
 write to also reads as unsupported unless you pass `tap_path=`; then a device
 with a player and no capture item raises `TapeCaptureNotOfferedError` (the
-directory is not writable, or the build has no recorder). **Source-read; a capture's
-start and finish and playback have not run on any device** (menu names from 1541ultimate
-`69a5f83eb`; the support check and one `tape_capture_cancel` have run), and the harness has
-never been run against an Ultimate-II+. Full page: `docs/tape.md`.
+directory is not writable, or the build has no recorder). **Source-read (menu names from
+1541ultimate `69a5f83eb`), and run on one device:** `tests/test_tape_live.py` on an
+Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress firmware build
+carrying the fix proposed in GideonZ/1541ultimate#1167 (a capture started and finished on one
+session; a played `.tap` loaded). Not run on the Ultimate 64-II, on released firmware, or on
+firmware without #1167, and the harness has never been run against an Ultimate-II+. Full
+page: `docs/tape.md`.
 The firmware has no tape REST route, so these go through the Remote Menu
 (telnet) and `storage_*` (FTP). Hold the `DeviceLock` for the whole sequence.
 

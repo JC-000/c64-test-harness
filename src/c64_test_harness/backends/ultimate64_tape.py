@@ -24,9 +24,11 @@ save to TAP" or "Finish Rec. to TAP"; which, and the full label list, were
 not recorded): the recorder is offered on those two products at that
 firmware. Nothing was chosen. On the Ultimate 64-II the Remote Menu opened
 on a "SID changed. Please review settings" popup, which the driver answered
-with Ok before browsing, as it does for that message. Not measured there: a capture itself, the
-name prompt, Finish, and the TAP player (a ``.tap`` file's menu items,
-playback). Other Ultimate 64 family products and firmware are unknown.
+with Ok before browsing, as it does for that message. On the Ultimate 64
+Elite a capture and a playback have since run ("Evidence" below). On the
+Ultimate 64-II nothing beyond that support check is measured: not a
+capture, the name prompt, Finish, or the TAP player. Other Ultimate 64
+family products and firmware are unknown.
 
 Do not assume a product either way: :func:`tape_require_supported` is the
 check to run first, and a device that offers neither part raises
@@ -96,8 +98,9 @@ What stays on firmware without #1167, whatever a client does:
   ``o`` before it does anything else and raises
   :class:`TapeCaptureFailedError`.
 
-**Menu items, all chosen by name** (read from firmware source, not yet
-seen on a wire; see "Evidence" below):
+**Menu items, all chosen by name** (read from firmware source; the ones a
+capture, a cancel and a playback use were found and chosen under these
+names in the live runs, see "Evidence" below):
 
 ===========================  ==========================================  ==============================
 Where                        Item                                        Source
@@ -193,8 +196,17 @@ firmware 3.15a, core 1.50, running a work-in-progress firmware build
 loaded into RAM; driven by a bench runner, not the pytest module): in a
 writable directory it returned with the Tape items "Sample tape to TAP"
 and "Capture save to TAP" read, nothing recording and no file created.
-A capture's start and finish and playback have not been run on any
-device, and the live module ``tests/test_tape_live.py`` has never run.
+The live module ``tests/test_tape_live.py`` ran on an Ultimate 64 Elite
+on 2026-11-30, n=2 (two separate runs): 5 passed each time, on a
+work-in-progress firmware build carrying the fix proposed in
+GideonZ/1541ultimate#1167, loaded into RAM. In both a capture was started
+and finished on one Remote Menu session (so on that build the session
+that sent the name's ENTER kept drawing), no handle went stuck, no
+session was lost, and a played ``.tap`` loaded. Not run: the Ultimate
+64-II, any released firmware, any firmware without #1167; and the stuck,
+lost-session and error-popup paths have not been exercised on a device
+(fakes and source only). ``docs/tape.md`` § "Evidence grade" has it in
+full.
 A Tape menu
 with a label outside the ones above stops the call
 (``RemoteMenuUnexpectedScreenError``) rather than being read as a state.
@@ -1588,7 +1600,8 @@ class TapeCaptureSession:
       driver while it waits, because every key means something to the menu.
       :meth:`session_open` reads the socket without sending.
 
-    Not run on a device.
+    Run on one device: the module docstring's "Evidence" says where, and
+    which of this class's paths that covered.
     """
 
     def __init__(self, host: str, directory: str, name: str, *, dry_run: bool = False,

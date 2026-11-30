@@ -1,9 +1,13 @@
 """Live test for the tape helpers (issue #584) on an Ultimate with tape hardware.
 
-**Never run as a module.** Which products have a tape recorder and a TAP player is in
-``docs/tape.md`` § "Supported products"; the one thing measured is that an
-Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a offer a capture
-item (n=1 each, read-only). On a device that offers neither a capture nor
+**Run on one device**: an Ultimate 64 Elite, 2026-11-30, n=2 (two separate
+runs), 5 passed each time (about 162 s each), no skips, on a
+work-in-progress firmware build carrying the fix proposed in
+GideonZ/1541ultimate#1167, loaded into RAM for the run. Not run on the
+Ultimate 64-II, on any released firmware, or on any firmware without #1167
+(see "One session per capture" below before running it there). Which
+products have a tape recorder and a TAP player is in ``docs/tape.md``
+§ "Supported products". On a device that offers neither a capture nor
 the player's items, the ``rig`` fixture skips the whole module with the
 reason ``tape_require_supported`` gives; no test here passes on a device
 without a recorder. The harness has never been run against an Ultimate-II+
@@ -130,9 +134,10 @@ _TAP_NAME = "h584load.tap"
 _PULSES = 3000
 _TAP_VALUE = 0x30
 #: The stimulus waits this long before its first pulse, so the capture can
-#: be started after the last RAM write: 120 units, about 40 s at 1 MHz. How
-#: long a capture start takes on a device is not measured; the test fails,
-#: rather than passing on a late capture, when the lead-in was too short.
+#: be started after the last RAM write: 120 units, about 40 s at 1 MHz. That
+#: was long enough in both runs on an Ultimate 64 Elite (2026-11-30, n=2);
+#: how long a capture start takes is not timed. The test fails, rather than
+#: passing on a late capture, when the lead-in was too short.
 _LEAD_IN_UNITS = 120
 
 
