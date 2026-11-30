@@ -13,6 +13,7 @@ source-read.  Device rows come from ``test_input_route_live.py``.
 from __future__ import annotations
 
 import json
+import pickle
 import urllib.parse
 import uuid
 from unittest.mock import MagicMock, patch
@@ -71,6 +72,11 @@ class FakeInputDevice:
         self.input_reply: bytes | None = None
         #: ``readmem`` at these addresses answers HTTP 500.
         self.fail_reads: set[int] = set()
+        #: ``machine:pause`` pauses the machine and then answers HTTP 500,
+        #: like a PUT whose answer was lost after the device applied it.
+        self.pause_answer_lost = False
+        #: ``machine:reset`` answers HTTP 500.
+        self.reset_fails = False
         self.ram = bytearray(0x10000)
         self.ram[0xDC00] = 0x7F   # the KERNAL's idle row select
         self.ram[0xDC02] = 0xFF   # DDRA: outputs
@@ -169,6 +175,15 @@ class FakeInputDevice:
             return _Resp(b'{"drives": []}')
         if path == "/v1/machine:pause":
             self.paused = True
+            if self.pause_answer_lost:
+                return _Resp(b'{"errors": ["lost"]}', status=500)
+            return _Resp(b"{}")
+        if path == "/v1/machine:reset":
+            if self.reset_fails:
+                return _Resp(b'{"errors": ["no reset"]}', status=500)
+            # By source a reset releases everything the route holds.
+            self.joy = {1: [], 2: []}
+            self.keys = []
             return _Resp(b"{}")
         if path == "/v1/machine:resume":
             self.paused = False
@@ -436,6 +451,29 @@ def test_a_device_without_the_route_raises_the_named_error(device, host, call, s
     assert isinstance(excinfo.value, Ultimate64Error)
 
 
+def test_a_404_on_the_post_also_names_the_degraded_post_path(device, host):
+    """A POST 404 on a build that has the route is not a missing route (#107);
+    the message must say how to tell.  A GET 404 is unambiguous."""
+    device.input_status = 404
+    c = _client(host)
+    with pytest.raises(Ultimate64InputUnavailableError) as post:
+        c.joystick_press(1, "up")
+    assert "get_input_state()" in str(post.value) and "#107" in str(post.value)
+    with pytest.raises(Ultimate64InputUnavailableError) as get:
+        c.get_input_state()
+    assert "#107" not in str(get.value)
+
+
+def test_the_named_error_survives_pickling(device, host):
+    device.input_status = 501
+    with pytest.raises(Ultimate64InputUnavailableError) as excinfo:
+        _client(host).get_input_state()
+    copy = pickle.loads(pickle.dumps(excinfo.value))
+    assert type(copy) is Ultimate64InputUnavailableError
+    assert (copy.reason, copy.status, copy.body) == ("hardware", 501, excinfo.value.body)
+    assert str(copy) == str(excinfo.value)
+
+
 @pytest.mark.parametrize("status", [400, 429, 500])
 def test_other_refusals_stay_plain_errors_with_the_devices_message(device, host, status):
     device.input_status = status
@@ -590,6 +628,19 @@ def test_read_joystick_cia_resumes_when_the_first_read_fails(device, host):
     assert not [e for e in device.events if e[0] == "write"]
 
 
+@pytest.mark.parametrize("read", [
+    lambda c: inp.read_joystick_cia(c),
+    lambda c: inp.read_joystick_pots(c, settle=0),
+])
+def test_a_pause_that_fails_after_taking_effect_is_still_resumed(device, host, read):
+    c = _client(host)
+    device.pause_answer_lost = True
+    with pytest.raises(Ultimate64Error):
+        read(c)
+    assert not device.paused
+    assert device.memory_requests() == []
+
+
 def test_pause_false_leaves_the_callers_pause_alone(device, host):
     c = _client(host)
     c.joystick_press(2, "right")
@@ -691,6 +742,76 @@ def test_input_session_releases_when_the_block_raises(device, host):
             raise RuntimeError("the test body failed")
     assert device.posted_events()[-1] == [{"kind": "release_all"}]
     assert device.state()["joysticks"][1]["inputs"] == []
+
+
+def test_input_session_raises_a_failed_exit_release(device, host):
+    """A swallowed release would leave the press held for the next lane."""
+    c = _client(host)
+    with pytest.raises(Ultimate64Error, match="HTTP 500"):
+        with inp.input_session(c):
+            c.joystick_press(2, "fire")
+            device.input_status = 500
+    assert device.joy[2] == ["fire"]      # the fake did not release: the error is true
+
+
+def test_input_session_raises_the_release_failure_over_the_blocks_exception(device, host):
+    c = _client(host)
+    with pytest.raises(Ultimate64Error, match="HTTP 500") as excinfo:
+        with inp.input_session(c):
+            c.joystick_press(2, "fire")
+            device.input_status = 500
+            raise RuntimeError("the test body failed")
+    assert isinstance(excinfo.value.__context__, RuntimeError)
+    assert "the test body failed" in str(excinfo.value.__context__)
+
+
+# ---------------------------------------------- input_release_all_or_reset
+def test_release_or_reset_releases_when_it_can(device, host):
+    c = _client(host)
+    c.joystick_press(1, "up")
+    assert inp.input_release_all_or_reset(c) == "released"
+    assert device.joy[1] == []
+    assert "/v1/machine:reset" not in [e[1] for e in device.log]
+
+
+def test_release_or_reset_resets_when_the_device_refuses_the_release(device, host):
+    c = _client(host)
+    c.joystick_press(1, "up")
+    device.input_status = 500
+    assert inp.input_release_all_or_reset(c) == "reset"
+    assert device.joy[1] == []
+    method, path, _q, body, _ct, _p = device.log[-1]
+    assert (method, path, body) == ("PUT", "/v1/machine:reset", None)
+
+
+def test_release_or_reset_resets_when_the_hygiene_refuses_the_post(device, host):
+    """Leak-prone and unlocked: the release POST is refused before it is
+    sent; the bodyless reset is not a counted request and still goes."""
+    device.info = dict(LEAK_PRONE)
+    device.joy[2] = ["fire"]              # left by an earlier process
+    c = _client(host)
+    assert inp.input_release_all_or_reset(c) == "reset"
+    assert device.input_requests() == []
+    assert device.joy[2] == []
+    assert c.pending_temp_attachments == 0
+
+
+def test_release_or_reset_raises_the_reset_failure_with_the_release_failure_behind_it(device, host):
+    c = _client(host)
+    device.input_status = 500
+    device.reset_fails = True
+    with pytest.raises(Ultimate64Error, match="machine:reset") as excinfo:
+        inp.input_release_all_or_reset(c)
+    assert "machine:input" in str(excinfo.value.__context__)
+
+
+@pytest.mark.parametrize("status", [404, 501])
+def test_release_or_reset_does_not_reset_a_device_without_the_route(device, host, status):
+    """Nothing can be held through a route the device does not have."""
+    device.input_status = status
+    with pytest.raises(Ultimate64InputUnavailableError):
+        inp.input_release_all_or_reset(_client(host))
+    assert "/v1/machine:reset" not in [e[1] for e in device.log]
 
 
 def test_input_session_on_a_device_without_the_route_raises_on_entry(device, host):

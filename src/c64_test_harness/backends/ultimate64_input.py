@@ -11,6 +11,11 @@ what the C64 sees.  The calls themselves are on
 ``joystick_release`` / ``joystick_tap``, ``keyboard_press`` /
 ``keyboard_release`` / ``keyboard_tap`` and ``input_release_all``.
 
+**Which firmware has it.**  Read at upstream's public tags: ``v3.15`` and
+``v3.15a`` both carry the route, with ``keyboard``, ``joystick`` and
+``release_all`` events and a state without ``mouse``; ``mouse`` came later
+and is on upstream master.  Nothing here depends on ``mouse`` being there.
+
 **Evidence grade.**  The route's shape and rules were read from upstream
 master (``software/api/route_input.cc``, ``software/api/input_api.h`` and
 upstream's own client in ``tests/e2e/api/input_test.py``).  The joystick and
@@ -50,14 +55,23 @@ What the source says, for a caller:
 * A batch is 1..64 events in one JSON body under 4096 bytes, validated whole
   before any of it is applied, so a rejected batch changes nothing.
 * ``press`` holds an input until something releases it, ``release`` lets it
-  go, ``tap`` does both.  ``release_all`` drops everything the route holds,
-  and so does a machine reset.
+  go, ``tap`` does both.  ``release_all`` drops everything the route holds.
+  So do ``PUT machine:reset`` and ``machine:reboot`` (``client.reset()`` /
+  ``client.reboot()``; ``route_machine.cc``), which are bodyless and cost no
+  ``/Temp`` attachment: the way out when the release POST itself is refused.
+  See :func:`input_release_all_or_reset`.
 * A joystick tap is held for one firmware timer tick and is then gone: the
   state returned by the POST may or may not still list it.
 * Keyboard taps are queued: the POST returns at once and the firmware plays
-  the taps out afterwards (about 60 ms down and 40 ms up each, by source),
-  so wait for the result on the screen rather than for the call.
+  the taps out afterwards on its 20 ms input timer, about 40 ms down and
+  20 ms up, so about 60 ms per key (``REST_KEYBOARD_TAP_HOLD_QUEUE_TICKS``
+  in ``route_input.cc``, ``REST_TAP_GAP_TICKS`` in ``keyboard_usb.h``).
+  Wait for the result on the screen rather than for the call.
 * ``restore`` is the NMI line, not a matrix key: only ``tap`` is accepted.
+  Tapping it together with matrix keys needs upstream #869, which the
+  public ``v3.15`` tag has; a build of the route from before it wants
+  ``restore`` alone and answers 400 (which changes nothing).  The harness
+  does not refuse the combination locally.
 * ``fire2`` / ``fire3`` pull the port's POT X / POT Y line; they are not on
   the CIA.  See :func:`read_joystick_pots`.
 * ``Joystick Swapper`` (``U64 Specific Settings``) decides where an event
@@ -74,9 +88,13 @@ drives the lines answers 501; the client raises
 
 ``/Temp``: by source the POST body is collected on the heap
 (``input_json_writer``), not written to ``/Temp``.  The client counts it as
-an attachment anyway until a device row shows ``/Temp`` unchanged across a
-batch, so on leak-prone firmware the POST obeys the lock and hygiene rules
-of every other body-carrying call.  The GET has no body and costs nothing.
+an attachment anyway, as deliberate caution, so on leak-prone firmware the
+POST obeys the lock and hygiene rules of every other body-carrying call.
+Only a row from a leak-prone device, with a positive control in the same
+session (a call known to leave an attachment, seen in the listing), could
+show the count is unnecessary; a post-safe device collects attachments
+itself, so ``/Temp`` unchanged there says nothing either way.  The GET has
+no body and costs nothing.
 """
 from __future__ import annotations
 
@@ -104,6 +122,7 @@ __all__ = [
     "parse_input_state",
     "joystick_inputs_held",
     "input_session",
+    "input_release_all_or_reset",
     "decode_cia_joystick",
     "decode_pot_buttons",
     "read_joystick_cia",
@@ -222,7 +241,9 @@ def keyboard_event(inputs: Iterable[str], transition: str) -> dict:
     The keys of one event go down (and, for ``tap``, come up) together, so
     ``["left_shift", "a"]`` is a shifted A.  ``restore`` is the NMI line and
     is accepted only with ``tap``; it may be tapped together with matrix
-    keys (``["run_stop", "restore"]``).
+    keys (``["run_stop", "restore"]``) on firmware with upstream #869 (the
+    public ``v3.15`` tag has it).  An older build of the route answers 400
+    to the combination; that is not refused here.
     """
     names = _names(inputs, "keyboard", KEYBOARD_INPUTS, KEYBOARD_MAX_INPUTS)
     transition = _transition(transition)
@@ -382,12 +403,52 @@ def input_session(client: Any) -> Iterator[Any]:
     ``release_all`` is a counted POST (see the module docstring), and a
     device without the route raises ``Ultimate64InputUnavailableError`` on
     entry.
+
+    **The exit release can be refused.**  On leak-prone firmware a counted
+    POST is refused when the ``/Temp`` hygiene could not run
+    (``Ultimate64TempHygieneError``), and then the inputs stay held.  That
+    error is raised, not swallowed.  The remedy that does not need the
+    POST is a machine reset, which releases every hold by source and is a
+    bodyless PUT: :func:`input_release_all_or_reset` does release-else-reset
+    in one call.  This context manager does not reset on its own, because a
+    reset ends the program under test.
     """
     client.input_release_all()
     try:
         yield client
     finally:
         client.input_release_all()
+
+
+def input_release_all_or_reset(client: Any) -> str:
+    """Release every hold; if the release fails, reset the machine instead.
+
+    For teardown, where leaving an input held for the next user of the
+    device is worse than a reset.  Sends ``release_all``; when that raises
+    (the device refused it, or the ``/Temp`` hygiene refused the POST before
+    it was sent), sends ``client.reset()``, which by source
+    (``route_machine.cc``, upstream master) releases everything the route
+    holds and, being a bodyless PUT, is not subject to the hygiene gate.
+    **The reset is a 6510 reset: the running program is gone.**
+
+    Returns ``"released"`` or ``"reset"``.  A device without the route
+    raises ``Ultimate64InputUnavailableError`` and is not reset: nothing can
+    be held through a route it does not have.  If the reset fails too, its
+    error is raised with the release failure as its context.
+
+    That a reset releases the holds is source-read, not measured.
+    """
+    try:
+        client.input_release_all()
+    except Exception as exc:
+        # Late import: the client module imports this one.
+        from .ultimate64_client import Ultimate64InputUnavailableError
+
+        if isinstance(exc, Ultimate64InputUnavailableError):
+            raise
+        client.reset()
+        return "reset"
+    return "released"
 
 
 # --------------------------------------------------------------------------- #
@@ -452,14 +513,19 @@ def read_joystick_cia(client: Any, *, pause: bool = True) -> JoystickCiaRead:
     shows up/down/left/right/fire, not ``fire2`` / ``fire3`` (those are POT
     lines, :func:`read_joystick_pots`).
 
-    How, mirroring upstream's own check: pause the machine, read and keep
+    How, following upstream's own check: pause the machine, read and keep
     CIA1's two data-direction registers (``$DC02`` / ``$DC03``), write both
     to ``$00`` so both ports are inputs -- no keyboard row is driven, so
     port B shows control port 1 alone, and port A shows the pins rather
     than the row-select latch -- read ``$DC00`` and ``$DC01``, write the
-    direction registers back, resume.  The registers are restored and the
-    machine resumed even when the read raises.  The writes are one and two
-    bytes, so they go as query-string PUTs and cost no ``/Temp`` attachment.
+    direction registers back, resume.  Keeping and writing back the
+    direction registers is this harness's addition; upstream's client
+    leaves them changed.  The registers are restored and the machine
+    resumed even when the read raises, and a resume is sent even when the
+    pause itself raised (its answer can be lost after the device applied
+    it; a resume on a running machine does nothing).  The writes are one
+    and two bytes, so they go as query-string PUTs and cost no ``/Temp``
+    attachment.
 
     With ``pause=False`` nothing is paused or resumed: for a caller that has
     paused the machine itself and wants it left paused.  Do not use it on a
@@ -481,9 +547,9 @@ def read_joystick_cia(client: Any, *, pause: bool = True) -> JoystickCiaRead:
       ``MemoryPolicy``: the addresses are I/O registers, not program RAM.
     * Hold the ``DeviceLock``, as for every client call.
     """
-    if pause:
-        client.pause()
     try:
+        if pause:
+            client.pause()
         saved = bytes(client.read_mem(_CIA1_DDRA, 2))
         try:
             client.write_mem(_CIA1_DDRA, b"\x00\x00")
@@ -511,14 +577,15 @@ def read_joystick_pots(
     not run on a device.
 
     The SID has one pair of POT inputs; ``$DC00`` bits 6-7 choose which
-    control port feeds it.  So, mirroring upstream's ``read_joystick_pots_both``:
+    control port feeds it.  So, following upstream's ``read_joystick_pots_both``:
     pause the machine, keep ``$DC02`` and ``$DC00``, make bits 6-7 of port A
     outputs (``$DC02`` = ``$C0``), and for each port write its select value
     to ``$DC00`` (``$40`` port 1, ``$80`` port 2), wait *settle* seconds for
     the SID to sample, and read ``$D419`` / ``$D41A``.  Then ``$DC00`` and
-    ``$DC02`` are written back and the machine resumed, also when a step
-    raises.  Paused because, left running, the KERNAL keyboard scan rewrites
-    ``$DC00`` within a frame and races the select.
+    ``$DC02`` are written back (this harness's addition; upstream's client
+    leaves them) and the machine resumed, also when a step raises,
+    including the pause.  Paused because, left running, the KERNAL keyboard
+    scan rewrites ``$DC00`` within a frame and races the select.
 
     Caveats, beyond those of :func:`read_joystick_cia` (#573: never during
     IEC or tape I/O; straight to the client; lock held):
@@ -533,9 +600,9 @@ def read_joystick_pots(
     if isinstance(settle, bool) or not isinstance(settle, (int, float)) or settle < 0:
         raise ValueError(f"settle must be a non-negative number of seconds, got {settle!r}")
     pots: dict[int, tuple[int, int]] = {}
-    if pause:
-        client.pause()
     try:
+        if pause:
+            client.pause()
         saved_ddra = bytes(client.read_mem(_CIA1_DDRA, 1))
         saved_pra = bytes(client.read_mem(_CIA1_PRA, 1))
         try:

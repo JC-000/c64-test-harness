@@ -223,8 +223,12 @@ class Ultimate64InputUnavailableError(Ultimate64Error):
     ``reason`` says which of the two cases it is:
 
     * ``"firmware"`` -- HTTP 404: this firmware build does not have the route
-      (it came with upstream GideonZ/1541ultimate#698).  A newer build is
-      the remedy.
+      (it came with upstream GideonZ/1541ultimate#698; upstream's public
+      ``v3.15`` tag has it).  A newer build is the remedy.  **On the POST
+      only**, a 404 has a second reading on a build that does have the
+      route: a degraded POST path (#107, see
+      :class:`U64WritememDegradedError`).  ``get_input_state()`` tells them
+      apart: if the GET answers, the route is there.
     * ``"hardware"`` -- HTTP 501: the firmware has the route but the hardware
       lacks the block that drives the keyboard and joystick lines (a
       cartridge product, or an FPGA build without it).  No firmware setting
@@ -245,6 +249,22 @@ class Ultimate64InputUnavailableError(Ultimate64Error):
     ) -> None:
         super().__init__(message, status=status, body=body)
         self.reason = reason
+
+    def __reduce__(self):
+        # ``reason`` is keyword-only, so the default exception pickling
+        # (which replays ``args``) cannot rebuild this.
+        return (
+            _rebuild_input_unavailable,
+            (str(self), self.reason, self.status, self.body),
+        )
+
+
+def _rebuild_input_unavailable(
+    message: str, reason: str, status: int | None, body: str | None
+) -> "Ultimate64InputUnavailableError":
+    return Ultimate64InputUnavailableError(
+        message, reason=reason, status=status, body=body
+    )
 
 
 class Ultimate64TempHygieneError(Ultimate64Error):
@@ -2281,11 +2301,19 @@ class Ultimate64Client:
             )
         except Ultimate64Error as exc:
             if exc.status == 404:
-                raise Ultimate64InputUnavailableError(
+                message = (
                     f"{method} {INPUT_ROUTE} answered HTTP 404: this firmware build "
                     f"does not have the input route (upstream "
-                    f"GideonZ/1541ultimate#698); a newer build is needed",
-                    reason="firmware", status=exc.status, body=exc.body,
+                    f"GideonZ/1541ultimate#698); a newer build is needed"
+                )
+                if method != "GET":
+                    message += (
+                        ". Or, on a build that has the route, the POST path is "
+                        "degraded (#107): if get_input_state() answers, it is "
+                        "that, and more POSTs will not help"
+                    )
+                raise Ultimate64InputUnavailableError(
+                    message, reason="firmware", status=exc.status, body=exc.body,
                 ) from exc
             if exc.status == 501:
                 raise Ultimate64InputUnavailableError(
@@ -2348,7 +2376,10 @@ class Ultimate64Client:
         ``/Temp``: counted as one attachment per call, out of caution (by
         source the body is kept on the heap).  So on leak-prone firmware it
         needs the ``DeviceLock`` and may trigger a hygiene pass, like every
-        body-carrying POST.
+        body-carrying POST -- and a failed pass refuses it, the release
+        included.  ``reset()`` releases every hold too (by source) and is
+        not gated; ``ultimate64_input.input_release_all_or_reset`` falls
+        back to it.
         """
         return self._input_request("POST", encode_input_events(events))
 
@@ -2386,9 +2417,12 @@ class Ultimate64Client:
 
     def keyboard_tap(self, *keys: str) -> dict:
         """Press and let go of up to eight keys together: a real matrix
-        press (``keyboard_tap("left_shift", "a")``, ``keyboard_tap("run_stop",
-        "restore")``), which :meth:`send_text` cannot do.  The firmware
-        queues taps and plays them out after the call returns."""
+        press (``keyboard_tap("left_shift", "a")``), which :meth:`send_text`
+        cannot do.  The firmware queues taps and plays them out after the
+        call returns, about 60 ms per key by source.  ``restore`` taps the
+        NMI line; together with matrix keys (``keyboard_tap("run_stop",
+        "restore")``) it needs upstream #869, which the public ``v3.15``
+        tag has -- an older build of the route answers 400."""
         return self.send_input_events([keyboard_event(keys, "tap")])
 
     def input_release_all(self) -> dict:

@@ -159,6 +159,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `c64_test_harness.backends.ultimate64_input` with the vocabulary, event
   builders, `input_session` (a context manager that sends `release_all` on
   entry and exit, because a press persists on the device until released),
+  `input_release_all_or_reset` (release, or reset the machine when the
+  release is refused: for teardown),
   and the read-backs `read_joystick_cia` (`$DC00`/`$DC01`) and
   `read_joystick_pots` (SID POT X/Y per port) with `decode_pot_buttons`.
   Package-root exports: `Ultimate64InputUnavailableError`, `input_session`,

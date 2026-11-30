@@ -24,13 +24,17 @@ What it does:
   of the same port -- one run, unexplained, and both depend on what is
   plugged into the port.  A port whose idle pair already decodes as a held
   button (a mouse or paddle is attached) is skipped.
-* **Keyboard**: holds ``left_shift`` and checks the state only; then resets
-  the machine to BASIC, taps a short word and reads it off the screen.
-* **/Temp**: on a post-safe device only, records the number of ``/Temp``
-  entries before and after one POST.  Recorded, not asserted (#605 item 4).
+* **Keyboard**: holds ``left_shift`` and checks the state only; then blanks
+  the screen, resets the machine to BASIC, taps a short word and reads it
+  off the screen.
 
 Not here: mouse events (the harness does not send them yet), swapped ports,
-a running program reading the ports.
+a running program reading the ports.  Also not here: a ``/Temp`` listing
+across a POST (#605 item 4).  A post-safe device collects attachments
+itself, so ``/Temp`` unchanged there says nothing; only a leak-prone device
+with a positive control in the same session could answer it, and that is a
+measurement to plan with the device's owner, not a side effect of this
+module.
 
 What it touches: no config write (so ``U64_ALLOW_MUTATE`` is not needed), no
 reboot, no program load.  The keyboard test **resets the machine** once and
@@ -45,9 +49,12 @@ changing it.
 
 Presses persist on the device until released (measured), so ``release_all``
 is sent when the module's client is set up, before and after every test, and
-in the client's teardown.  ``/Temp``: each POST is counted as one attachment
-by the harness (by source it leaves none), so on leak-prone firmware the
-hygiene sweeps as it goes.
+in the client's teardown.  If the teardown release fails or is refused, the
+teardown **resets the machine** instead, which by source releases every hold
+(``input_release_all_or_reset``).  ``/Temp``: each POST is counted as one
+attachment by the harness (by source it leaves none), so on leak-prone
+firmware the hygiene sweeps as it goes, and a failed sweep refuses the next
+POST, the release included -- hence the reset fallback.
 
 Env gates (all unset -> skips cleanly):
 
@@ -75,6 +82,7 @@ from c64_test_harness.backends.ultimate64_client import (
 from c64_test_harness.backends.ultimate64_input import (
     JOYSTICK_CIA_INPUTS,
     decode_pot_buttons,
+    input_release_all_or_reset,
     input_session,
     joystick_event,
     joystick_inputs_held,
@@ -82,7 +90,7 @@ from c64_test_harness.backends.ultimate64_input import (
     read_joystick_cia,
     read_joystick_pots,
 )
-from c64_test_harness.backends.ultimate64_storage import storage_list_dir
+from c64_test_harness.memory import write_bytes
 from c64_test_harness.screen import wait_for_text
 from live_fixture_teardown import raise_teardown_failures, teardown_then_release
 
@@ -102,10 +110,16 @@ _SWAP_NORMAL = "Normal"
 #: Upstream's own wait before checking that a joystick tap has left the state.
 _TAP_GONE_SECONDS = 0.2
 
-#: Typed with one tap per key.  By source a queued tap is about 60 ms down
-#: and 40 ms up, so the word takes under a second to play out.
+#: Typed with one tap per key.  By source a queued tap is about 40 ms down
+#: and 20 ms up, so the seven keys play out in about half a second.
 _TYPED_WORD = "harness"
 _TYPING_SECONDS = 2.0
+
+#: After "READY." is on the screen, before the first tap.
+_BASIC_SETTLE_SECONDS = 1.0
+
+_SCREEN_BASE = 0x0400
+_SCREEN_CELLS = 1000
 
 _PORTS = (1, 2)
 
@@ -125,24 +139,32 @@ def client() -> Ultimate64Client:
         pytest.skip(str(exc))
     client = None
     route_served = False
+    unavailable = None
     failures: list = []
     try:
         client = Ultimate64Client(host=_HOST, password=_PW, timeout=10.0)
         try:
             client.get_input_state()
         except Ultimate64InputUnavailableError as exc:
-            pytest.skip(f"input route unavailable ({exc.reason}): {exc}")
-        route_served = True
-        client.input_release_all()
-        yield client
+            unavailable = f"input route unavailable ({exc.reason}): {exc}"
+        if unavailable is None:
+            route_served = True
+            client.input_release_all()
+            yield client
     finally:
         steps = []
         if client is not None:
             if route_served:
-                steps.append(("client.input_release_all()", client.input_release_all))
+                steps.append((
+                    "input_release_all_or_reset(client)",
+                    lambda: input_release_all_or_reset(client),
+                ))
             steps.append(("client.close()", client.close))
         failures = teardown_then_release(steps, lock.release)
+    # Teardown failures first, so a skip does not hide a lock or close failure.
     raise_teardown_failures("input route client teardown", failures)
+    if unavailable is not None:
+        pytest.skip(unavailable)
 
 
 @pytest.fixture
@@ -287,15 +309,24 @@ def test_a_held_key_shows_in_the_state_until_released(released: Ultimate64Client
 def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -> None:
     """Resets to BASIC, taps a word one key at a time and reads the screen.
 
+    The screen is blanked before the reset (spaces over screen RAM with
+    ``write_bytes``, which on an Ultimate transport sends query-string PUTs
+    on every grade, so no attachment): the
+    earlier tests leave "READY." on it, and without the blanking the wait
+    below could match that old prompt while the KERNAL is still starting,
+    and the taps would be over before the keyboard is scanned.
+
     The screen is read only after the taps have had time to play out: a
     REST memory read stops the 6510 (#573), and the taps are being scanned
     by it.
     """
     transport = Ultimate64Transport(host=_HOST, client=released)
+    write_bytes(transport, _SCREEN_BASE, b"\x20" * _SCREEN_CELLS)
     released.reset()
     assert wait_for_text(
         transport, "READY.", timeout=25.0, poll_interval=0.5, verbose=False
     ), "BASIC did not come up after the reset"
+    time.sleep(_BASIC_SETTLE_SECONDS)
     released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
     time.sleep(_TYPING_SECONDS)
     grid = wait_for_text(
@@ -303,27 +334,3 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -
     )
     assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
     assert released.get_input_state()["keyboard"]["inputs"] == []
-
-
-# --------------------------------------------------------------------- /Temp
-def test_record_temp_entries_across_one_post(
-    released: Ultimate64Client, record_property
-) -> None:
-    """#605 item 4: does a POST leave anything in ``/Temp``?  Recorded, not
-    asserted.  Post-safe devices only: the listing goes over FTP, and on
-    leak-prone firmware the hygiene's own sweeps would move the count."""
-    assert _HOST is not None
-    if released.capabilities.writemem_post_safe is not True:
-        pytest.skip("not a post-safe device: /Temp is being swept by the hygiene")
-    try:
-        before = len(storage_list_dir(_HOST, "/Temp"))
-    except (Ultimate64Error, OSError) as exc:
-        pytest.skip(f"/Temp could not be listed over FTP: {exc}")
-    released.send_input_events([
-        joystick_event(1, ["up"], "press"),
-        joystick_event(1, ["up"], "release"),
-    ])
-    after = len(storage_list_dir(_HOST, "/Temp"))
-    record_property("temp_entries_before_post", before)
-    record_property("temp_entries_after_post", after)
-    print(f"/Temp row: {before} entries before one machine:input POST, {after} after")
