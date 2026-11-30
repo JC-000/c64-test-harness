@@ -1697,19 +1697,26 @@ def test_a_forked_child_does_not_inherit_the_held_capture(make, held):
     fake, menu, storage = make()
     cap = _started(fake, menu)
     owner = fake.capture_started_by
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")             # fork in a process with threads
-        pid = os.fork()
-    if pid == 0:
-        # The child: it must not find, and so cannot drive, the parent's
-        # session. Whatever happens, it leaves here and runs no more tests.
-        code = 4
-        try:
-            code = 0 if ut.tape_capture_in_progress(HOST) is None else 3
-        finally:
-            os._exit(code)
-    _, status = os.waitpid(pid, 0)
-    assert os.waitstatus_to_exitcode(status) == 0
+    # Stands for a session the parent left open under the recorder's popup.
+    ut._LEFT_OPEN[ut._held_key(HOST)] = [object()]
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")         # fork in a process with threads
+            pid = os.fork()
+        if pid == 0:
+            # The child: it must not find, and so cannot drive, the parent's
+            # sessions. Whatever happens, it leaves here and runs no more tests.
+            code = 4
+            try:
+                code = (3 if ut.tape_capture_in_progress(HOST) is not None
+                        else 5 if ut._LEFT_OPEN else 0)
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        assert len(ut._LEFT_OPEN) == 1              # the parent's own is untouched
+    finally:
+        ut._LEFT_OPEN.clear()
     # The parent still holds it, and the connection is still up.
     assert ut.tape_capture_in_progress(HOST) is cap and cap.session_open()
     assert not fake.sessions[owner].ended
@@ -1996,3 +2003,22 @@ def test_any_other_popup_before_the_names_enter_still_closes_the_session(make, h
     _wait(lambda: all(s.ended for s in fake.sessions))
     assert not ut._LEFT_OPEN
     assert "o" not in [k for s in fake.sessions for k in s.keys]
+
+
+def test_a_cancel_is_refused_before_any_connection_while_a_capture_is_held(make, held):
+    """A cancel chooses the capture item, which gives the recorder the
+    cancel's session in place of the held capture's, and then closes it."""
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.popup_on_session(owner, "Something else")
+    time.sleep(0.2)
+    with pytest.raises(ut.TapeCaptureSessionStuckError):
+        cap.finish()
+    sessions = len(fake.sessions)
+    storage.calls.clear()
+    for spelling in (HOST, "http://127.0.0.1/"):
+        with pytest.raises(Ultimate64RemoteMenuError, match="already holds"):
+            ut.tape_capture_cancel(spelling, "/USB1/Backups", menu=menu)
+    assert len(fake.sessions) == sessions and storage.calls == []
+    assert fake.recorder_ui == owner and not fake.sessions[owner].ended

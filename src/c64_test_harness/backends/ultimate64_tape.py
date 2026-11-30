@@ -2174,6 +2174,14 @@ def tape_capture_cancel(host: str, directory: str, *,
     driver = _menu(host, menu)
     for spelling in (host, driver.host):
         _refuse_under_recorder_popup(spelling, "tape_capture_cancel")
+    held = tape_capture_in_progress(host) or tape_capture_in_progress(driver.host)
+    if held is not None:
+        # Choosing the capture item would hand the recorder this call's
+        # session in place of the held capture's, and this call then closes it.
+        raise Ultimate64RemoteMenuError(
+            f"refusing tape_capture_cancel on {host}: this process already holds the open "
+            f"session of a capture on that device ({held.path}, state {held.state!r}). "
+            "Finish that one, or abandon() it, first.")
     before = {_ascii_fold(e.name) for e in storage_list_dir(host, directory)}
     if driver.tape_status().recording:
         raise Ultimate64RemoteMenuError(
