@@ -3132,6 +3132,84 @@ class Ultimate64Client:
         _, data = self._request("GET", "/v1/machine:measure")
         return data
 
+    def get_menu_screen(self) -> "MenuScreen | None":
+        """GET /v1/machine:menu_screen — the Ultimate menu's screen, or ``None``.
+
+        Returns a :class:`~c64_test_harness.backends.ultimate64_diagnostics.MenuScreen`
+        (1000 character cells and 1000 colour cells of a 40 by 25 screen,
+        with decoded text rows) while the firmware has a menu screen to
+        copy, and ``None`` while it has not.  This is the screen the menu
+        owns, not the running C64 program's.  The firmware offers no other
+        way to ask whether the menu is open, so ``is None`` is that
+        question — with the caveat below.
+
+        A bodyless GET: it takes no ``DeviceLock`` check, creates no
+        ``/Temp`` attachment and is not counted as one.
+
+        **Source-read, not measured** (upstream GideonZ/1541ultimate master
+        9709c50b2, ``route_machine.cc`` and
+        ``UserInterface::copy_active_screen_matrix``).  ``None`` is the
+        route's own HTTP 404, ``"Menu screen unavailable."``.  By source
+        the firmware answers that when no user interface is both on screen
+        and readable: the menu is closed; or it is open on the C64's own
+        screen while the firmware cannot reach the machine; or its screen
+        is not 40 by 25 or not a memory-mapped character matrix (a Telnet
+        Remote Menu session is not one, so a menu open only there reads as
+        ``None``).  The response does not say which, so neither does this
+        call.
+
+        :raises Ultimate64RouteUnavailableError: the build has no such
+            route — an HTTP 404 without the API's JSON envelope, which is
+            distinguishable from the route's own 404 by its body.
+        :raises Ultimate64ProtocolError: a 200 that is not exactly 2000 bytes.
+        :raises Ultimate64Error: any other HTTP failure, including a 404
+            that is neither of the two above.
+        """
+        from . import ultimate64_diagnostics as _diag
+
+        route = "/v1/machine:menu_screen"
+        try:
+            _, data = self._request("GET", route)
+        except Ultimate64Error as exc:
+            if _diag.menu_screen_absent(exc):
+                return None
+            missing = _diag.route_unavailable(exc, route)
+            if missing is not None:
+                raise missing from exc
+            raise
+        return _diag.parse_menu_screen(data)
+
+    def get_heap_stats(self) -> "HeapStats":
+        """GET /v1/machine:heap — the firmware heap's ``free``, ``min_ever_free``, ``total``.
+
+        Returns a :class:`~c64_test_harness.backends.ultimate64_diagnostics.HeapStats`
+        in bytes.  By source (upstream GideonZ/1541ultimate master
+        9709c50b2, ``route_machine.cc``; not measured) these are FreeRTOS's
+        free heap, its low-water mark since boot and the configured heap
+        size, and every firmware allocation comes from that heap — so
+        ``free`` sampled before and after a body of work is the leak
+        instrument, and ``min_ever_free`` is not (it never recovers).
+
+        A bodyless GET: it takes no ``DeviceLock`` check, creates no
+        ``/Temp`` attachment and is not counted as one.
+
+        :raises Ultimate64RouteUnavailableError: the build has no such
+            route (HTTP 404 without the API's JSON envelope).
+        :raises Ultimate64ProtocolError: a figure is missing or not an
+            integer, or the device reported ``errors``.
+        """
+        from . import ultimate64_diagnostics as _diag
+
+        route = "/v1/machine:heap"
+        try:
+            _, data = self._request("GET", route)
+        except Ultimate64Error as exc:
+            missing = _diag.route_unavailable(exc, route)
+            if missing is not None:
+                raise missing from exc
+            raise
+        return _diag.parse_heap_stats(self._parse_json(data))
+
     # -------------------------------------------------------------- config write
     def set_config_item(
         self, category: str, item: str, value: Any, *, verify: bool = False

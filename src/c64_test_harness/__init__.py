@@ -88,6 +88,11 @@ from .backends.ultimate64_client import (
     Ultimate64WireFormatError,
     Ultimate64ConfigVerifyError,
 )
+from .backends.ultimate64_diagnostics import (
+    HeapStats,
+    MenuScreen,
+    Ultimate64RouteUnavailableError,
+)
 from .backends.ultimate64_helpers import (
     get_turbo_mhz,
     set_turbo_mhz,
@@ -628,6 +633,10 @@ __all__ = [
     "Ultimate64ProtocolError",
     "Ultimate64WireFormatError",
     "Ultimate64ConfigVerifyError",
+    # Menu screen and heap read-outs (#606)
+    "MenuScreen",
+    "HeapStats",
+    "Ultimate64RouteUnavailableError",
     "CPU_SPEED_VALUES",
     "CPU_SPEED_BY_MHZ",
     "TURBO_CONTROL_VALUES",
