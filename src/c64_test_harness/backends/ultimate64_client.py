@@ -31,6 +31,14 @@ import urllib.request
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from .ultimate64_input import (
+    INPUT_ROUTE,
+    encode_input_events,
+    joystick_event,
+    keyboard_event,
+    parse_input_state,
+    release_all_event,
+)
 from .u64_capabilities import (
     THRESHOLD_POST_RISKY,
     THRESHOLD_POST_SAFE,
@@ -64,6 +72,7 @@ __all__ = [
     "Ultimate64DeviceAliasError",
     "Ultimate64UnreachableError",
     "Ultimate64RunnerStuckError",
+    "Ultimate64InputUnavailableError",
     "U64UnreachableError",
     "U64WritememDegradedError",
 ]
@@ -206,6 +215,36 @@ class Ultimate64RunnerStuckError(Ultimate64Error):
     typically clears this. Do NOT call ``poweroff()`` -- that's
     irrecoverable over the network.
     """
+
+
+class Ultimate64InputUnavailableError(Ultimate64Error):
+    """Raised when the device cannot serve the input route, ``/v1/machine:input``.
+
+    ``reason`` says which of the two cases it is:
+
+    * ``"firmware"`` -- HTTP 404: this firmware build does not have the route
+      (it came with upstream GideonZ/1541ultimate#698).  A newer build is
+      the remedy.
+    * ``"hardware"`` -- HTTP 501: the firmware has the route but the hardware
+      lacks the block that drives the keyboard and joystick lines (a
+      cartridge product, or an FPGA build without it).  No firmware setting
+      changes that.
+
+    The answer is the device's own; nothing is inferred from a version
+    string.  ``status`` and ``body`` carry the HTTP answer as on any
+    :class:`Ultimate64Error`.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str,
+        status: int | None = None,
+        body: str | None = None,
+    ) -> None:
+        super().__init__(message, status=status, body=body)
+        self.reason = reason
 
 
 class Ultimate64TempHygieneError(Ultimate64Error):
@@ -2225,6 +2264,137 @@ class Ultimate64Client:
     def menu_button(self) -> None:
         """PUT /v1/machine:menu_button — press the Ultimate menu button (DESTRUCTIVE)."""
         self._put_no_body("/v1/machine:menu_button")
+
+    # ---------------------------------------------------------------- input route
+    def _input_request(self, method: str, body: bytes | None = None) -> dict:
+        """One request to ``/v1/machine:input``; returns the state it answers.
+
+        Goes through :meth:`_request`, so the POST is lock-checked and
+        counted against the ``/Temp`` ledger like any body-carrying call.
+        """
+        try:
+            _, data = self._request(
+                method,
+                INPUT_ROUTE,
+                body=body,
+                content_type="application/json" if body is not None else None,
+            )
+        except Ultimate64Error as exc:
+            if exc.status == 404:
+                raise Ultimate64InputUnavailableError(
+                    f"{method} {INPUT_ROUTE} answered HTTP 404: this firmware build "
+                    f"does not have the input route (upstream "
+                    f"GideonZ/1541ultimate#698); a newer build is needed",
+                    reason="firmware", status=exc.status, body=exc.body,
+                ) from exc
+            if exc.status == 501:
+                raise Ultimate64InputUnavailableError(
+                    f"{method} {INPUT_ROUTE} answered HTTP 501: the firmware has the "
+                    f"input route but this hardware lacks the block that drives the "
+                    f"keyboard and joystick lines",
+                    reason="hardware", status=exc.status, body=exc.body,
+                ) from exc
+            raise
+        try:
+            return parse_input_state(self._parse_json(data))
+        except ValueError as exc:
+            raise Ultimate64ProtocolError(
+                f"{method} {INPUT_ROUTE}: {exc}"
+            ) from exc
+
+    def get_input_state(self) -> dict:
+        """GET /v1/machine:input -- what the firmware is holding right now.
+
+        Returns the device's answer: ``keyboard.inputs`` (key names),
+        ``joysticks`` (one ``{"port": n, "inputs": [...]}`` per control
+        port; ``ultimate64_input.joystick_inputs_held`` picks one) and, on
+        builds that have it, ``mouse``.  It lists what this route and the
+        Ultimate menu hold, not a physical joystick or keyboard.
+
+        Bodyless: no ``/Temp`` attachment, and it is the cheap way to ask
+        whether the route exists at all.  Raises
+        :class:`Ultimate64InputUnavailableError` on HTTP 404 (firmware
+        without the route) or 501 (hardware without the block), and
+        ``Ultimate64ProtocolError`` on an answer of another shape.
+
+        Source-read at upstream master; see ``backends/ultimate64_input.py``.
+        """
+        return self._input_request("GET")
+
+    def send_input_events(self, events: Any) -> dict:
+        """POST /v1/machine:input -- apply a batch of input events.
+
+        *events* is a list of 1..64 event dicts (build them with
+        ``joystick_event`` / ``keyboard_event`` / ``release_all_event`` in
+        ``backends/ultimate64_input.py``, or use the ``joystick_*`` /
+        ``keyboard_*`` methods here for a single event).  They are applied
+        in order and the resulting state is returned, as from
+        :meth:`get_input_state`.
+
+        The batch is validated here first, the way the firmware validates
+        it -- kinds, ports, input names, transitions, the event count and a
+        body under 4096 bytes -- and a ``ValueError`` means nothing was
+        sent.  ``mouse`` events are refused locally for now (#605).  A
+        batch the firmware still rejects comes back as ``Ultimate64Error``
+        with ``status`` 400 and the device's message in ``body``, and has
+        changed nothing.
+
+        A held input stays held until it is released, ``release_all`` is
+        sent, or the machine is reset -- measured: a press left by an
+        earlier request was still there.  Press inside
+        ``with input_session(client):`` (``backends/ultimate64_input.py``),
+        which sends ``release_all`` on entry and on exit.
+
+        ``/Temp``: counted as one attachment per call, out of caution (by
+        source the body is kept on the heap).  So on leak-prone firmware it
+        needs the ``DeviceLock`` and may trigger a hygiene pass, like every
+        body-carrying POST.
+        """
+        return self._input_request("POST", encode_input_events(events))
+
+    def joystick_press(self, port: int, *inputs: str) -> dict:
+        """Hold *inputs* (``up`` ``down`` ``left`` ``right`` ``fire``
+        ``fire2`` ``fire3``) on control port *port* until released.
+        One :meth:`send_input_events` call; returns the state."""
+        return self.send_input_events([joystick_event(port, inputs, "press")])
+
+    def joystick_release(self, port: int, *inputs: str) -> dict:
+        """Let go of *inputs* on control port *port*.  Releasing an input
+        that is not held is accepted.  Returns the state."""
+        return self.send_input_events([joystick_event(port, inputs, "release")])
+
+    def joystick_tap(self, port: int, *inputs: str) -> dict:
+        """Press and let go of *inputs* on control port *port*.
+
+        **A tap cannot be verified from the host.**  It is one firmware
+        timer tick long; measured on a U64E (2026-11-30, n=1 run), a fire
+        tap was never seen low by REST polling of the CIA port at about
+        62 ms per sample.  The returned state may or may not still list it.
+        All this call tells you is that the firmware accepted the tap; only
+        a program on the C64 that reads the port can observe it."""
+        return self.send_input_events([joystick_event(port, inputs, "tap")])
+
+    def keyboard_press(self, *keys: str) -> dict:
+        """Hold up to eight matrix keys (names in
+        ``ultimate64_input.KEYBOARD_INPUTS``) until released.  ``restore``
+        cannot be held; tap it.  Returns the state."""
+        return self.send_input_events([keyboard_event(keys, "press")])
+
+    def keyboard_release(self, *keys: str) -> dict:
+        """Let go of matrix keys held with :meth:`keyboard_press`."""
+        return self.send_input_events([keyboard_event(keys, "release")])
+
+    def keyboard_tap(self, *keys: str) -> dict:
+        """Press and let go of up to eight keys together: a real matrix
+        press (``keyboard_tap("left_shift", "a")``, ``keyboard_tap("run_stop",
+        "restore")``), which :meth:`send_text` cannot do.  The firmware
+        queues taps and plays them out after the call returns."""
+        return self.send_input_events([keyboard_event(keys, "tap")])
+
+    def input_release_all(self) -> dict:
+        """Drop everything the input route is holding: keys, joystick
+        inputs and the route's mouse.  Returns the (empty) state."""
+        return self.send_input_events([release_all_event()])
 
     # ------------------------------------------------------------ streams
     def stream_audio_start(self, destination: str) -> None:

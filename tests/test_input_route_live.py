@@ -1,0 +1,329 @@
+"""Live rows for the firmware input route, ``/v1/machine:input`` (#605).
+
+**This module has not yet run on any device.**  The expectations below come
+from upstream source (GideonZ/1541ultimate#698 and its successors on
+upstream master) and from rows taken by hand on a U64E, 2026-11-30, n=1 run
+(3 repeats per input), on a work-in-progress firmware build whose input code
+matches upstream master, ports unswapped, the C64 at BASIC.  Edit this
+paragraph when the module has run, with the device, the firmware commit and
+n.
+
+What it does:
+
+* **Joystick, per port and input** (up/down/left/right/fire): press, compare
+  the route's own state (``GET``) with what the C64 sees on CIA1
+  (``read_joystick_cia``), release, compare again; ``release_all`` across
+  both ports.
+* **Taps** are checked only by the POST succeeding and by the state: a tap
+  could not be seen from the host at all in the hand rows (REST polling
+  never read the line low), so no read-back is asserted for one.
+* **fire2 / fire3**: asserts the held line reads ``$00`` and decodes as that
+  button, that the other port's POT pair does not move, and that release
+  puts the pair back to its idle reading; **records** every pair.  Not
+  asserted: the idle level itself and the ``$80`` seen on the *other* axis
+  of the same port -- one run, unexplained, and both depend on what is
+  plugged into the port.  A port whose idle pair already decodes as a held
+  button (a mouse or paddle is attached) is skipped.
+* **Keyboard**: holds ``left_shift`` and checks the state only; then resets
+  the machine to BASIC, taps a short word and reads it off the screen.
+* **/Temp**: on a post-safe device only, records the number of ``/Temp``
+  entries before and after one POST.  Recorded, not asserted (#605 item 4).
+
+Not here: mouse events (the harness does not send them yet), swapped ports,
+a running program reading the ports.
+
+What it touches: no config write (so ``U64_ALLOW_MUTATE`` is not needed), no
+reboot, no program load.  The keyboard test **resets the machine** once and
+leaves the typed word on the BASIC input line.  Every read-back pauses and
+resumes the machine and writes CIA1's direction registers (put back each
+time).  The read-backs and the screen read are REST memory reads: do not run
+this while the machine does IEC or tape I/O (#573).
+
+``Joystick Swapper`` decides which port an event lands on.  The module reads
+it and skips the port-specific tests when it is not ``Normal`` rather than
+changing it.
+
+Presses persist on the device until released (measured), so ``release_all``
+is sent when the module's client is set up, before and after every test, and
+in the client's teardown.  ``/Temp``: each POST is counted as one attachment
+by the harness (by source it leaves none), so on leak-prone firmware the
+hygiene sweeps as it goes.
+
+Env gates (all unset -> skips cleanly):
+
+* ``INPUT_ROUTE_LIVE=1`` -- master switch for this module.
+* ``U64_HOST``           -- device hostname/IP.
+* ``U64_PASSWORD``       -- optional; sent as ``X-Password`` when set.
+
+A device whose firmware lacks the route (HTTP 404) or whose hardware lacks
+the block (HTTP 501) skips the whole module, naming which.
+"""
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+from c64_test_harness.backends.device_lock import DeviceLock, DeviceLockTimeout
+from c64_test_harness.backends.ultimate64 import Ultimate64Transport
+from c64_test_harness.backends.ultimate64_client import (
+    Ultimate64Client,
+    Ultimate64Error,
+    Ultimate64InputUnavailableError,
+)
+from c64_test_harness.backends.ultimate64_input import (
+    JOYSTICK_CIA_INPUTS,
+    decode_pot_buttons,
+    input_session,
+    joystick_event,
+    joystick_inputs_held,
+    keyboard_event,
+    read_joystick_cia,
+    read_joystick_pots,
+)
+from c64_test_harness.backends.ultimate64_storage import storage_list_dir
+from c64_test_harness.screen import wait_for_text
+from live_fixture_teardown import raise_teardown_failures, teardown_then_release
+
+_LIVE = os.environ.get("INPUT_ROUTE_LIVE")
+_HOST = os.environ.get("U64_HOST")
+_PW = os.environ.get("U64_PASSWORD")
+
+pytestmark = [
+    pytest.mark.skipif(not _LIVE, reason="INPUT_ROUTE_LIVE not set"),
+    pytest.mark.skipif(not _HOST, reason="U64_HOST not set"),
+]
+
+_SWAP_CATEGORY = "U64 Specific Settings"
+_SWAP_ITEM = "Joystick Swapper"
+_SWAP_NORMAL = "Normal"
+
+#: Upstream's own wait before checking that a joystick tap has left the state.
+_TAP_GONE_SECONDS = 0.2
+
+#: Typed with one tap per key.  By source a queued tap is about 60 ms down
+#: and 40 ms up, so the word takes under a second to play out.
+_TYPED_WORD = "harness"
+_TYPING_SECONDS = 2.0
+
+_PORTS = (1, 2)
+
+
+@pytest.fixture(scope="module")
+def client() -> Ultimate64Client:
+    """Locked client on a device that serves the route.
+
+    ``release_all`` at entry (a press left by an earlier run persists) and
+    always in teardown.
+    """
+    assert _HOST is not None
+    lock = DeviceLock(_HOST, allow_nested=True)
+    try:
+        lock.acquire_or_raise(timeout=120.0, progress_window=60.0)
+    except DeviceLockTimeout as exc:
+        pytest.skip(str(exc))
+    client = None
+    route_served = False
+    failures: list = []
+    try:
+        client = Ultimate64Client(host=_HOST, password=_PW, timeout=10.0)
+        try:
+            client.get_input_state()
+        except Ultimate64InputUnavailableError as exc:
+            pytest.skip(f"input route unavailable ({exc.reason}): {exc}")
+        route_served = True
+        client.input_release_all()
+        yield client
+    finally:
+        steps = []
+        if client is not None:
+            if route_served:
+                steps.append(("client.input_release_all()", client.input_release_all))
+            steps.append(("client.close()", client.close))
+        failures = teardown_then_release(steps, lock.release)
+    raise_teardown_failures("input route client teardown", failures)
+
+
+@pytest.fixture
+def released(client: Ultimate64Client):
+    """Nothing held when the test starts, and nothing left held by it."""
+    with input_session(client):
+        yield client
+
+
+@pytest.fixture(scope="module")
+def unswapped(client: Ultimate64Client) -> None:
+    """Skip port-specific tests unless the joystick swapper is ``Normal``."""
+    try:
+        value = client.get_config_value(_SWAP_CATEGORY, _SWAP_ITEM)
+    except Ultimate64Error:
+        return  # the device does not serve the item: nothing to swap
+    if value != _SWAP_NORMAL:
+        pytest.skip(
+            f"{_SWAP_ITEM} is {value!r}, not {_SWAP_NORMAL!r}: an event would land "
+            f"on the other port; set it back before running this module"
+        )
+
+
+def _other(port: int) -> int:
+    return 2 if port == 1 else 1
+
+
+def _cia(client: Ultimate64Client):
+    cia = read_joystick_cia(client)
+    return cia, f"$DC00/$DC01 = ${cia.port_a:02X}/${cia.port_b:02X}"
+
+
+def _row(pots: dict) -> dict:
+    return {port: "${:02X}/${:02X}".format(*pots[port]) for port in _PORTS}
+
+
+# ------------------------------------------------------------------ joystick
+def test_release_all_leaves_the_state_empty(released: Ultimate64Client) -> None:
+    state = released.get_input_state()
+    assert joystick_inputs_held(state, 1) == ()
+    assert joystick_inputs_held(state, 2) == ()
+    assert state["keyboard"]["inputs"] == []
+    cia, seen = _cia(released)
+    assert (cia.held(1), cia.held(2)) == ((), ()), seen
+
+
+@pytest.mark.parametrize("port", _PORTS)
+@pytest.mark.parametrize("name", JOYSTICK_CIA_INPUTS)
+def test_press_and_release_show_in_the_state_and_on_the_cia(
+    released: Ultimate64Client, unswapped: None, port: int, name: str
+) -> None:
+    pressed = released.joystick_press(port, name)
+    assert joystick_inputs_held(pressed, port) == (name,)
+    state = released.get_input_state()
+    assert joystick_inputs_held(state, port) == (name,)
+    assert joystick_inputs_held(state, _other(port)) == ()
+    cia, seen = _cia(released)
+    assert cia.held(port) == (name,), seen
+    assert cia.held(_other(port)) == (), seen
+
+    let_go = released.joystick_release(port, name)
+    assert joystick_inputs_held(let_go, port) == ()
+    cia, seen = _cia(released)
+    assert cia.held(port) == (), seen
+
+
+def test_release_all_drops_holds_on_both_ports(
+    released: Ultimate64Client, unswapped: None
+) -> None:
+    state = released.send_input_events([
+        joystick_event(1, ["up", "fire"], "press"),
+        joystick_event(2, ["left", "right"], "press"),
+    ])
+    assert joystick_inputs_held(state, 1) == ("up", "fire")
+    assert joystick_inputs_held(state, 2) == ("left", "right")
+    cia, seen = _cia(released)
+    assert (cia.held(1), cia.held(2)) == (("up", "fire"), ("left", "right")), seen
+    state = released.input_release_all()
+    assert (joystick_inputs_held(state, 1), joystick_inputs_held(state, 2)) == ((), ())
+    cia, seen = _cia(released)
+    assert (cia.held(1), cia.held(2)) == ((), ()), seen
+
+
+@pytest.mark.parametrize("port", _PORTS)
+@pytest.mark.parametrize("name", JOYSTICK_CIA_INPUTS)
+def test_a_tap_is_accepted_and_does_not_stay_in_the_state(
+    released: Ultimate64Client, port: int, name: str
+) -> None:
+    """No read-back: a tap cannot be seen from the host (see the module
+    docstring).  What can be said is that the firmware took it and that it
+    is not left held."""
+    answer = released.joystick_tap(port, name)
+    assert joystick_inputs_held(answer, port) in ((), (name,))
+    time.sleep(_TAP_GONE_SECONDS)
+    assert joystick_inputs_held(released.get_input_state(), port) == ()
+
+
+# ---------------------------------------------------------- fire2 / fire3
+@pytest.mark.parametrize("port", _PORTS)
+@pytest.mark.parametrize("names", (("fire2",), ("fire3",), ("fire2", "fire3")))
+def test_fire2_and_fire3_pull_their_pot_lines(
+    released: Ultimate64Client, unswapped: None, record_property, port: int, names: tuple
+) -> None:
+    idle = read_joystick_pots(released)
+    record_property(f"pots_port{port}_{'+'.join(names)}_idle", _row(idle))
+    print(f"POT row: port {port} {'+'.join(names)} idle: {_row(idle)}")
+    if decode_pot_buttons(idle[port]) != ():
+        pytest.skip(
+            f"port {port} POT lines read {_row(idle)[port]} with nothing held: "
+            f"something attached drives them, so the button levels cannot be read"
+        )
+
+    pressed = released.joystick_press(port, *names)
+    assert joystick_inputs_held(pressed, port) == names
+    held = read_joystick_pots(released)
+    record_property(f"pots_port{port}_{'+'.join(names)}_held", _row(held))
+    print(f"POT row: port {port} {'+'.join(names)} held: {_row(held)}")
+    cia, seen = _cia(released)
+    assert cia.held(port) == (), seen                     # not CIA lines
+    assert decode_pot_buttons(held[port]) == names, _row(held)
+    for name in names:
+        axis = 0 if name == "fire2" else 1
+        assert held[port][axis] == 0x00, _row(held)
+    assert held[_other(port)] == idle[_other(port)], _row(held)
+
+    released.joystick_release(port, *names)
+    after = read_joystick_pots(released)
+    record_property(f"pots_port{port}_{'+'.join(names)}_released", _row(after))
+    print(f"POT row: port {port} {'+'.join(names)} released: {_row(after)}")
+    assert after[port] == idle[port], _row(after)
+
+
+# ------------------------------------------------------------------ keyboard
+def test_a_held_key_shows_in_the_state_until_released(released: Ultimate64Client) -> None:
+    """State only: nothing here reads the matrix."""
+    assert released.keyboard_press("left_shift")["keyboard"]["inputs"] == ["left_shift"]
+    assert released.get_input_state()["keyboard"]["inputs"] == ["left_shift"]
+    assert released.keyboard_release("left_shift")["keyboard"]["inputs"] == []
+    assert released.get_input_state()["keyboard"]["inputs"] == []
+
+
+def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -> None:
+    """Resets to BASIC, taps a word one key at a time and reads the screen.
+
+    The screen is read only after the taps have had time to play out: a
+    REST memory read stops the 6510 (#573), and the taps are being scanned
+    by it.
+    """
+    transport = Ultimate64Transport(host=_HOST, client=released)
+    released.reset()
+    assert wait_for_text(
+        transport, "READY.", timeout=25.0, poll_interval=0.5, verbose=False
+    ), "BASIC did not come up after the reset"
+    released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
+    time.sleep(_TYPING_SECONDS)
+    grid = wait_for_text(
+        transport, _TYPED_WORD, timeout=10.0, poll_interval=1.0, verbose=False
+    )
+    assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
+    assert released.get_input_state()["keyboard"]["inputs"] == []
+
+
+# --------------------------------------------------------------------- /Temp
+def test_record_temp_entries_across_one_post(
+    released: Ultimate64Client, record_property
+) -> None:
+    """#605 item 4: does a POST leave anything in ``/Temp``?  Recorded, not
+    asserted.  Post-safe devices only: the listing goes over FTP, and on
+    leak-prone firmware the hygiene's own sweeps would move the count."""
+    assert _HOST is not None
+    if released.capabilities.writemem_post_safe is not True:
+        pytest.skip("not a post-safe device: /Temp is being swept by the hygiene")
+    try:
+        before = len(storage_list_dir(_HOST, "/Temp"))
+    except (Ultimate64Error, OSError) as exc:
+        pytest.skip(f"/Temp could not be listed over FTP: {exc}")
+    released.send_input_events([
+        joystick_event(1, ["up"], "press"),
+        joystick_event(1, ["up"], "release"),
+    ])
+    after = len(storage_list_dir(_HOST, "/Temp"))
+    record_property("temp_entries_before_post", before)
+    record_property("temp_entries_after_post", after)
+    print(f"/Temp row: {before} entries before one machine:input POST, {after} after")

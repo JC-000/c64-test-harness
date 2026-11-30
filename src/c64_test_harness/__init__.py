@@ -87,6 +87,13 @@ from .backends.ultimate64_client import (
     Ultimate64ProtocolError,
     Ultimate64WireFormatError,
     Ultimate64ConfigVerifyError,
+    Ultimate64InputUnavailableError,
+)
+from .backends.ultimate64_input import (
+    JoystickCiaRead,
+    input_session,
+    read_joystick_cia,
+    read_joystick_pots,
 )
 from .backends.ultimate64_helpers import (
     get_turbo_mhz,
@@ -628,6 +635,11 @@ __all__ = [
     "Ultimate64ProtocolError",
     "Ultimate64WireFormatError",
     "Ultimate64ConfigVerifyError",
+    "Ultimate64InputUnavailableError",
+    "JoystickCiaRead",
+    "input_session",
+    "read_joystick_cia",
+    "read_joystick_pots",
     "CPU_SPEED_VALUES",
     "CPU_SPEED_BY_MHZ",
     "TURBO_CONTROL_VALUES",

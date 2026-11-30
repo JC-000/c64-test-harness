@@ -147,6 +147,27 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- The firmware input route, `GET` / `POST /v1/machine:input` (issue #605;
+  upstream GideonZ/1541ultimate#698), on `Ultimate64Client`:
+  `get_input_state`, `send_input_events`, `joystick_press` /
+  `joystick_release` / `joystick_tap` (ports 1 and 2; up, down, left, right,
+  fire, fire2, fire3), `keyboard_press` / `keyboard_release` /
+  `keyboard_tap` (named matrix keys and `restore`) and `input_release_all`.
+  Batches are validated locally (`ValueError`, nothing sent). A device
+  without the route raises the new `Ultimate64InputUnavailableError`, with
+  `reason` `"firmware"` (HTTP 404) or `"hardware"` (HTTP 501). New module
+  `c64_test_harness.backends.ultimate64_input` with the vocabulary, event
+  builders, `input_session` (a context manager that sends `release_all` on
+  entry and exit, because a press persists on the device until released),
+  and the read-backs `read_joystick_cia` (`$DC00`/`$DC01`) and
+  `read_joystick_pots` (SID POT X/Y per port) with `decode_pot_buttons`.
+  Package-root exports: `Ultimate64InputUnavailableError`, `input_session`,
+  `read_joystick_cia`, `read_joystick_pots`, `JoystickCiaRead`. The POST is
+  counted as a `/Temp` attachment, so on leak-prone firmware it needs the
+  `DeviceLock` like every body-carrying call. Mouse events are refused
+  locally for now. The harness's own calls have not run on a device yet;
+  `tests/test_input_route_live.py` (`INPUT_ROUTE_LIVE=1`) is the module
+  that will. `inject_joystick` is unchanged.
 - `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
   U64-line application over JTAG through a USB-Blaster-compatible adapter
   (PR #586).
