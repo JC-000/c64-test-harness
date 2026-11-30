@@ -46,7 +46,11 @@ dependencies, so the protocol is written here. 1541ultimate's
 * **Only allow-listed keys reach the wire**: the cursor keys, VT100
   PageUp/PageDown (``ESC[5~``/``ESC[6~``, which every build maps the same
   way), ENTER as a bare CR, ``o`` for an ``Ok`` popup, and one F-key, only
-  in the browser, to open the task menu. The F-keys mean different things
+  in the browser, to open the task menu; and, into a file-name box that the
+  screen shows and nowhere else, letters, digits, ``_`` and ``-`` one at a
+  time, each read back before the next (the tape recorder's prompt,
+  ``backends/ultimate64_tape.py``, #584); and, into that same box and
+  nowhere else, one RUN/STOP (``$11``) to cancel it (#594). The F-keys mean different things
   per build (``UserInterface::keymapper``): the task menu is F5 on the
   Ultimate line and F1 on the ``COMMODORE`` build (1.1.0), where F5 is
   PageDown, so the driver picks the key from the layout it reads (framed =
@@ -255,6 +259,25 @@ _KEYS: dict[str, bytes] = {
     "F1": b"\x1b[11~",
     "F5": b"\x1b[15~",
 }
+
+#: The characters :meth:`_Session.type_char` may send, one at a time, and only
+#: into a string box the caller has just read on the screen (the tape
+#: recorder's file-name prompt, #584). A string box reads the keyboard
+#: directly (``UIStringEdit::poll``), so there a letter is text; anywhere
+#: else it would be a key.
+_TEXT_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+#: RUN/STOP, the one byte :meth:`_Session.cancel_box` sends (#594). A string
+#: box ends without a result on ``KEY_BREAK`` (``UIStringEdit::poll``,
+#: ``software/userinterface/ui_elements.cc:438-440``; ``KEY_BREAK`` is ``$11``,
+#: ``software/io/c64/keyboard.h:27``), and the telnet keyboard hands that byte
+#: on unchanged (``Keyboard_VT100::getch``,
+#: ``software/io/stream/keyboard_vt100.cc:48-49``). Read at 1541ultimate
+#: upstream master 9709c50b2, and sent on an Ultimate 64 Elite, where it
+#: cancelled the box (``docs/tape.md`` § "Evidence grade"). ``ESC`` cancels too but
+#: is not used: alone on a telnet stream it is the start of a key sequence.
+_BOX_CANCEL = b"\x11"
 
 # Telnet (RFC 854): parsed and discarded, never answered.
 _IAC, _DONT, _DO, _WONT, _WILL, _SB, _SE = 255, 254, 253, 252, 251, 250, 240
@@ -932,6 +955,8 @@ class _Session:
         self.received = 0
         self.keys: list[str] = []
         self.sel_attr: tuple[str, bool] | None = None
+        #: True once :meth:`close` has been called on this session.
+        self.closed = False
         sock.setblocking(False)
 
     def drain(self, *, expect: bool, max_drain: float | None = None) -> int:
@@ -1000,7 +1025,34 @@ class _Session:
         self.keys.append(key)
         self._write(payload)
 
+    def type_char(self, ch: str) -> int:
+        """Send one character of :data:`_TEXT_CHARS` and read the redraw.
+
+        Only for a string box the caller has read on this session's screen;
+        the caller reads the box back after every character.
+        """
+        if len(ch) != 1 or ch not in _TEXT_CHARS:
+            raise Ultimate64RemoteMenuError(
+                f"refusing to type {ch!r}: only letters, digits, '_' and '-' are sent "
+                "as text")
+        self.keys.append(f"TEXT:{ch}")
+        self._write(ch.encode("ascii"))
+        return self.drain(expect=True)
+
+    def cancel_box(self) -> int:
+        """Send one RUN/STOP (:data:`_BOX_CANCEL`) and read the redraw.
+
+        Only for a string box the caller has just read on this session's
+        screen: there it cancels the box. In the browser the same key is
+        another command, so the caller reads the box first and reads the
+        screen again afterwards; it is never sent twice.
+        """
+        self.keys.append("BOX_CANCEL")
+        self._write(_BOX_CANCEL)
+        return self.drain(expect=True)
+
     def close(self) -> None:
+        self.closed = True
         try:
             self.sock.close()
         except OSError:
@@ -1049,7 +1101,8 @@ class Ultimate64RemoteMenu:
     """Drive an Ultimate's Telnet Remote Menu.
 
     Each public call opens its own connections and closes them before it
-    returns; no session outlives a call. The device's "Telnet Remote Menu"
+    returns; no session outlives a call (the tape subclass's capture session
+    is the one exception, ``backends/ultimate64_tape.py``). The device's "Telnet Remote Menu"
     service must be enabled (it is on by default on 3.x and on the bench
     images, off by default on the official C64U 1.1.0).
 

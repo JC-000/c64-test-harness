@@ -18,6 +18,8 @@ measured on the U64E unless it says otherwise.
   `build_socket_read`, `build_socket_write`, `build_socket_close`,
   `build_uci_status_peek`.
 - Config helpers (REST): `get_uci_enabled`, `enable_uci`, `disable_uci`.
+- Control target (not networking; see "The control target" below):
+  `uci_control_command`.
 
 **Prerequisite:** UCI must be enabled in the device settings:
 *C64 and Cartridge Settings → Command Interface → Enabled*.
@@ -101,6 +103,71 @@ U64E's fork build before 2026-09-15; it now reports bce4535e), not measured:
 The `enable_uci` write is memory-only — it is a config PUT, so it survives
 `machine:reboot` (a C64-level reset that leaves firmware RAM config alone)
 but not a firmware power-on, and `enable_uci` never saves it to flash.
+
+## The control target
+
+The helpers above all address the network target (3). The firmware's control
+target is target 4, and `uci_control_command(transport, cmd, params=b"")`
+sends one command to it with the same routine and dispatch
+(`build_uci_command(target=TARGET_CONTROL, ...)`, the `$C000-$C3FF` block,
+no new scratch) and returns a `UCIControlReply(command, status, data)`: the
+firmware's status string (`"00,OK"`, `"21,UNKNOWN COMMAND"`, or `""` when a
+command sends none), the reply bytes, and `.status_code` / `.ok`. A status
+other than `00` is returned, not raised. `UCIError` still means a protocol
+fault, and a timeout still resets the 6510 (see the next section).
+
+```python
+from c64_test_harness import CTRL_CMD_IDENTIFY, DeviceLock, uci_control_command
+
+with DeviceLock(host):
+    reply = uci_control_command(transport, CTRL_CMD_IDENTIFY)   # target 4, command $01
+    assert reply.ok and reply.data == b"CONTROL TARGET V1.1", reply
+```
+
+One command is named: `CTRL_CMD_IDENTIFY` (`$01`), which replies
+`CONTROL TARGET V1.1`. The target number and the command number are read
+from 1541ultimate upstream master `9709c50b2`
+(`software/io/command_interface/control_target.cc:25`, `control_target.h:8`,
+`control_target.cc:27` and `:123-126`).
+
+Rules, checked before anything is sent:
+
+- **The `DeviceLock`.** The process must hold the device's lock (or be the
+  child of a verified lock shell) and the transport must be an
+  `Ultimate64Transport`; otherwise `UCILockError` (a `UCIError`). The
+  networking helpers do not check the lock themselves; this one does.
+- **The Command Interface must be enabled.** Nothing here enables it; a slot
+  that is off the bus raises `UCIInterfaceAbsentError` from the `$DF1D`
+  pre-check.
+- **Not while disk or tape I/O is in progress.** The routine is uploaded and
+  polled with host memory writes and reads, each of which stops the 6510 for
+  a moment (#573), and it is started by typing `SYS` at a BASIC prompt.
+- **Only `CTRL_CMD_IDENTIFY` by default.** Any other command is a
+  `ValueError` unless `allow_unlisted=True` (the bool itself; another truthy
+  value is refused). The other control-target commands have effects on the
+  machine and on the firmware that this harness has not established; with
+  `allow_unlisted=True` they are the caller's responsibility.
+- **Not a recorder command after a closed Remote Menu session.** On firmware
+  without GideonZ/1541ultimate#1167, a control-target command that acts on the
+  tape recorder must not follow a capture or a cancelled capture made over a
+  Remote Menu session that has since closed (GideonZ/1541ultimate#1166).
+
+A reply holds at most 255 bytes: the drain indexes one page. A reply that did
+not fit raises `UCIError` after the command has run, instead of coming back
+short or empty (`build_uci_command(..., count_reply_overflow=True)` makes the
+routine count past the page; the default routine is unchanged). Cost on
+leak-prone firmware: zero `/Temp` attachments, as for every routine that goes
+through the transport.
+
+It is tested offline (`tests/test_uci_control_target.py`): the uploaded
+routine is executed by a 6502 and UCI model in front of a model of the control
+target built from that source reading. On a device it has run once
+(2026-11-29, n=1, an Ultimate 64 Elite, firmware 3.15a, core 1.50, running a
+work-in-progress firmware build loaded into RAM; driven by a bench runner, not
+by the pytest module): `CTRL_CMD_IDENTIFY` returned status `00,OK` and data
+`CONTROL TARGET V1.1`; one other control-target command, sent with
+`allow_unlisted=True`, returned `00,OK` with empty data; the device answered
+afterwards.
 
 ## How the 6502 routine is dispatched
 

@@ -172,6 +172,23 @@ NET_CMD_GET_LISTENER_STATE  = 0x14
 NET_CMD_GET_LISTENER_SOCKET = 0x15
 
 # ---------------------------------------------------------------------------
+# Control-target commands (issue #594)
+#
+# Read at 1541ultimate upstream master 9709c50b2: the control target
+# registers itself as target 4 (``ControlTarget ct1(4);``,
+# ``software/io/command_interface/control_target.cc:25``), and its command
+# numbers are in ``control_target.h``. Only the one below is named here;
+# :func:`uci_control_command` refuses any other unless asked.
+# ---------------------------------------------------------------------------
+#: Replies ``CONTROL TARGET V1.1`` with status ``00,OK``
+#: (``control_target.h:8``, ``control_target.cc:27``, ``:123-126``).
+CTRL_CMD_IDENTIFY = 0x01
+
+#: The control-target commands :func:`uci_control_command` sends without
+#: ``allow_unlisted=True``.
+_CONTROL_LISTED = frozenset({CTRL_CMD_IDENTIFY})
+
+# ---------------------------------------------------------------------------
 # Data queue limits
 # ---------------------------------------------------------------------------
 DATA_QUEUE_MAX   = 896
@@ -554,7 +571,8 @@ def _build_check_error(error_addr: int) -> list[int]:
     ]
 
 
-def _build_read_response(resp_addr: int, resp_len_addr: int) -> list[int]:
+def _build_read_response(resp_addr: int, resp_len_addr: int,
+                         count_overflow: bool = False) -> list[int]:
     """6502 fragment: read response data into resp_addr, count into resp_len_addr.
 
     Each byte read is acknowledged with CMD_NEXT_DATA ($02) written to
@@ -575,19 +593,44 @@ def _build_read_response(resp_addr: int, resp_len_addr: int) -> list[int]:
     BEQ at 13, next=15, target=24(STY): offset = 24-15 = 9
     BNE at 22, next=24, target=8(loop): offset = 8-24 = -16 = 0xF0
     INY sets Z only on wrap, so the BNE also bounds the drain at 256 bytes.
+    The count is Y, so after 256 stored bytes it reads 0, the same as for no
+    reply at all.
+
+    With *count_overflow* (issue #594) the length word is zeroed with Y
+    rather than A, and an ``INC resp_len+1`` (3 bytes, 30 in all) sits on
+    the wrap path, between the ``BNE`` and ``done``: a drain that stored 256
+    bytes then leaves ``$0100`` in the word, which a caller can tell from an
+    empty reply. The default layout is unchanged.
     """
+    if not count_overflow:
+        return [
+            _LDY_IMM, 0x00,
+            _STA_ABS, _lo(resp_len_addr), _hi(resp_len_addr),
+            _STA_ABS, _lo(resp_len_addr + 1), _hi(resp_len_addr + 1),
+            # loop:
+            _LDA_ABS, _lo(UCI_CONTROL_STATUS_REG), _hi(UCI_CONTROL_STATUS_REG),
+            _AND_IMM, BIT_DATA_AV,
+            _BEQ, 9,
+            _LDA_ABS, _lo(UCI_RESP_DATA_REG), _hi(UCI_RESP_DATA_REG),
+            _STA_ABS_Y, _lo(resp_addr), _hi(resp_addr),
+            _INY,
+            _BNE, 0xF0,
+            # done:
+            _STY_ABS, _lo(resp_len_addr), _hi(resp_len_addr),
+        ]
     return [
         _LDY_IMM, 0x00,
-        _STA_ABS, _lo(resp_len_addr), _hi(resp_len_addr),
-        _STA_ABS, _lo(resp_len_addr + 1), _hi(resp_len_addr + 1),
+        _STY_ABS, _lo(resp_len_addr), _hi(resp_len_addr),
+        _STY_ABS, _lo(resp_len_addr + 1), _hi(resp_len_addr + 1),
         # loop:
         _LDA_ABS, _lo(UCI_CONTROL_STATUS_REG), _hi(UCI_CONTROL_STATUS_REG),
         _AND_IMM, BIT_DATA_AV,
-        _BEQ, 9,
+        _BEQ, 12,                       # -> done
         _LDA_ABS, _lo(UCI_RESP_DATA_REG), _hi(UCI_RESP_DATA_REG),
         _STA_ABS_Y, _lo(resp_addr), _hi(resp_addr),
         _INY,
         _BNE, 0xF0,
+        _INC_ABS, _lo(resp_len_addr + 1), _hi(resp_len_addr + 1),   # 256 stored
         # done:
         _STY_ABS, _lo(resp_len_addr), _hi(resp_len_addr),
     ]
@@ -803,9 +846,17 @@ def _build_read_response_tsx(
     resp_addr: int,
     resp_len_addr: int,
     fence: bool = True,
+    count_overflow: bool = False,
 ) -> list[int]:
     """Turbo-safe ``_build_read_response`` — fence every UCI read/write,
     use JMP back for the main loop.
+
+    This form does not stop at 256 bytes: X wraps and the drain goes on
+    storing from *resp_addr* again, so the count is the reply length modulo
+    256. With *count_overflow* (issue #594) each wrap also increments
+    ``resp_len+1`` (``BNE +3; INC resp_len+1`` after the ``INX``, 5 bytes),
+    so the word holds the number of bytes drained and a caller can tell a
+    reply that did not fit. The default layout is unchanged.
 
     Layout::
 
@@ -872,6 +923,9 @@ def _build_read_response_tsx(
     # STA resp_addr,X
     out.extend([_STA_ABS_X, _lo(resp_addr), _hi(resp_addr)])
     out.append(_INX)
+    if count_overflow:
+        out.extend([_BNE, 0x03])
+        out.extend([_INC_ABS, _lo(resp_len_addr + 1), _hi(resp_len_addr + 1)])
     # JMP loop  (no control write — see the docstring)
     out.extend([_JMP_ABS, _lo(loop_abs), _hi(loop_abs)])
 
@@ -1179,6 +1233,8 @@ def build_uci_command(
     sentinel_addr: int = _SENTINEL_ADDR,
     code_addr: int = _CODE_ADDR,
     turbo_safe: bool = False,
+    *,
+    count_reply_overflow: bool = False,
 ) -> bytes:
     """Build generic UCI command routine.
 
@@ -1194,6 +1250,13 @@ def build_uci_command(
         At the default ``$C000`` a turbo-safe routine takes at most 4 *params*
         bytes (494 B); a fifth reaches the reply area at ``$C200`` and
         :func:`_execute_uci_routine` refuses it.
+
+    :param count_reply_overflow: keyword-only (issue #594). The reply drain
+        indexes one page, so its count wraps at 256. With this set, the word
+        at *resp_len_addr* counts past the wrap (``$0100`` or more), so a
+        reply that did not fit in 255 bytes can be told from a short or
+        empty one; the routine is 3 bytes longer (5 with *turbo_safe*). The
+        default leaves every routine byte for byte as it was.
 
     A *target* with bit 7 set (``CMD_IF_NO_REPLY``) raises ``ValueError``:
     the firmware answers that with ``HANDSHAKE_RESET`` rather than a reply,
@@ -1273,9 +1336,11 @@ def build_uci_command(
 
     # Read response data
     if turbo_safe:
-        code.extend(_build_read_response_tsx(pc(), resp_addr, resp_len_addr))
+        code.extend(_build_read_response_tsx(
+            pc(), resp_addr, resp_len_addr, count_overflow=count_reply_overflow))
     else:
-        code.extend(_build_read_response(resp_addr, resp_len_addr))
+        code.extend(_build_read_response(
+            resp_addr, resp_len_addr, count_overflow=count_reply_overflow))
 
     # Read status string
     if turbo_safe:
@@ -3008,6 +3073,170 @@ def uci_tcp_listen_stop(
         turbo_safe=turbo_safe,
     )
     _execute_uci_routine(transport, code, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# Control target (issue #594)
+# ---------------------------------------------------------------------------
+
+class UCILockError(UCIError):
+    """A control-target command was refused before anything was sent: this
+    process does not hold the device's ``DeviceLock``, or the transport is
+    not an Ultimate's, so there is no device to hold a lock for."""
+
+
+@dataclass(frozen=True)
+class UCIControlReply:
+    """What a control-target command answered.
+
+    :ivar command: the command byte that was sent.
+    :ivar status: the firmware's status string, e.g. ``"00,OK"`` or
+        ``"21,UNKNOWN COMMAND"``; ``""`` when it sent none (some commands
+        answer with an empty status).
+    :ivar data: the reply data, ``b""`` when the command has none.
+    """
+
+    command: int
+    status: str
+    data: bytes
+
+    @property
+    def status_code(self) -> int | None:
+        """The two digits the status starts with, or ``None`` without them."""
+        head = self.status[:2]
+        return int(head) if len(head) == 2 and head.isdigit() else None
+
+    @property
+    def ok(self) -> bool:
+        """The status starts with ``00``."""
+        return self.status_code == 0
+
+
+def _require_device_lock(transport: C64Transport, operation: str) -> None:
+    """Raise :class:`UCILockError` unless *transport* is an Ultimate's and
+    this process holds that device's ``DeviceLock`` (or is the child of a
+    verified lock shell). Sends nothing."""
+    from .backends.ultimate64 import Ultimate64Transport
+    from .backends.ultimate64_temp_gc import lock_held_for, lock_shell_refusal
+
+    if not isinstance(transport, Ultimate64Transport):
+        raise UCILockError(
+            f"refusing {operation}: the control target is part of an Ultimate's "
+            f"firmware and this transport is a {type(transport).__name__}, not an "
+            "Ultimate64Transport, so no device lock can be checked for it")
+    host = transport.client.host
+    why = None if lock_held_for(host) else lock_shell_refusal(host)
+    if why is not None:
+        raise UCILockError(
+            f"refusing {operation} on {host}: this process does not hold the device's "
+            f"DeviceLock ({why}). Take it first, e.g. "
+            f"DeviceLock({host!r}).acquire_or_raise(timeout=...).")
+
+
+def uci_control_command(
+    transport: C64Transport,
+    cmd: int,
+    params: bytes | Sequence[int] = b"",
+    *,
+    timeout: float = _DEFAULT_TIMEOUT,
+    turbo_safe: bool = False,
+    allow_unlisted: bool = False,
+) -> UCIControlReply:
+    """Send one command to the UCI control target; return its status and reply.
+
+    The command is ``TARGET_CONTROL`` (4), *cmd*, then *params*, sent by a
+    6510 routine like every other UCI command here
+    (:func:`build_uci_command`, :func:`_execute_uci_routine`). The status
+    string and the reply data come back in a :class:`UCIControlReply`
+    whatever the status says: a status other than ``00`` is an answer, not
+    an exception.
+
+    **Rules**
+
+    * **The caller holds the device's** ``DeviceLock``, and the transport is
+      an ``Ultimate64Transport``: checked first, before anything is read or
+      written (:class:`UCILockError`).
+    * **The Command Interface must be enabled.** Nothing here enables it.
+      A slot that is off the bus is detected by the ``$DF1D`` identifier
+      read every routine starts with (:class:`UCIInterfaceAbsentError`).
+    * **Not while disk or tape I/O is in progress.** The routine is uploaded
+      and its result polled with host memory writes and reads, and each of
+      those stops the 6510 for a moment while the timers and the serial bus
+      run on (#573); it is also typed into the keyboard buffer as a ``SYS``,
+      so the machine must be at a BASIC prompt.
+    * **Only** :data:`CTRL_CMD_IDENTIFY` **by default.** Any other *cmd* is a
+      ``ValueError`` unless ``allow_unlisted`` is ``True`` itself (a truthy
+      value of another type is refused). The other control-target commands
+      have effects on the machine and on the firmware that this harness has
+      not established; with ``allow_unlisted=True`` they are the caller's
+      responsibility.
+    * **On a timeout the 6510 is reset**, as for every UCI routine: see
+      :func:`_execute_uci_routine`.
+    * **A reply holds at most 255 bytes.** The drain indexes one page; a
+      reply that did not fit raises :class:`UCIError` instead of coming back
+      short or empty. The command has run by then.
+
+    Cost on leak-prone firmware: zero ``/Temp`` attachments. The routine
+    goes through ``transport.write_memory``, the reads are bodyless, and no
+    scratch beyond the UCI layer's own ``$C000-$C3FF`` is used.
+
+    *turbo_safe* is as for :func:`build_uci_command`, which also bounds
+    *params* at turbo speed (the routine must end before the reply area).
+
+    * **Not a recorder command after a closed Remote Menu session.** On
+      firmware without GideonZ/1541ultimate#1167, a control-target command
+      that acts on the tape recorder must not follow a capture or a
+      cancelled capture made over a Remote Menu session that has since
+      closed (GideonZ/1541ultimate#1166).
+
+    The target number and the command number are read from firmware source
+    (see :data:`CTRL_CMD_IDENTIFY`). Run once on a device (2026-11-29, n=1,
+    an Ultimate 64 Elite, firmware 3.15a, core 1.50, running a
+    work-in-progress firmware build loaded into RAM; a bench runner, not the
+    pytest module): identify returned ``00,OK`` and ``CONTROL TARGET V1.1``,
+    and one other command sent with ``allow_unlisted=True`` returned
+    ``00,OK`` with empty data.
+
+    :raises UCILockError: no lock, or not an Ultimate transport.
+    :raises ValueError: *cmd* or a parameter is not a byte, *cmd* is not
+        listed, or the routine does not fit; before anything is sent.
+    :raises UCIInterfaceAbsentError: ``$DF1D`` does not read ``$C9``.
+    :raises UCIError: the interface flagged a protocol error, or the reply
+        was longer than 255 bytes.
+    :raises TimeoutError: no completion within *timeout* (after the reset).
+    """
+    _require_device_lock(transport, "a UCI control-target command")
+    if isinstance(cmd, bool) or not isinstance(cmd, int) or not 0 <= cmd <= 0xFF:
+        raise ValueError(f"control-target command must be a byte 0..255, got {cmd!r}")
+    if cmd not in _CONTROL_LISTED and allow_unlisted is not True:
+        raise ValueError(
+            f"control-target command ${cmd:02X} is not one this module names "
+            f"({', '.join(f'${c:02X}' for c in sorted(_CONTROL_LISTED))}). What the "
+            "other control-target commands do to the machine and the firmware is not "
+            "established by this harness; pass allow_unlisted=True (the bool) if you "
+            "take that on.")
+    payload = list(params)
+    if any(isinstance(b, bool) or not isinstance(b, int) or not 0 <= b <= 0xFF
+           for b in payload):
+        raise ValueError(f"control-target parameters must be bytes 0..255, got {params!r}")
+    code = build_uci_command(
+        target=TARGET_CONTROL,
+        cmd=cmd,
+        params=bytes(payload),
+        turbo_safe=turbo_safe,
+        count_reply_overflow=True,
+    )
+    _execute_uci_routine(transport, code, timeout=timeout)
+    status = _read_status_string(transport)
+    lo, hi = transport.read_memory(_RESP_LEN_ADDR, 2)[:2]
+    resp_len = lo | (hi << 8)
+    if resp_len > 0xFF:
+        raise UCIError(
+            f"control-target command ${cmd:02X} replied with {resp_len} bytes or more "
+            f"(status {status!r}); this sender holds at most 255, so the reply is not "
+            "returned. The command has run.")
+    data = bytes(transport.read_memory(_RESP_ADDR, resp_len)) if resp_len else b""
+    return UCIControlReply(cmd, status, data)
 
 
 # ---------------------------------------------------------------------------

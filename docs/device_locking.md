@@ -539,16 +539,18 @@ that factory; `tests/test_u64_runner_script_gates.py` accepts that shape in
 place of a `with hold_device_lock(...)` block. It takes no lock and waits
 for nothing.
 
-Since #582 three of the harness's own gates accept the same verified claim:
+Since #582 these gates of the harness's own accept the same verified claim:
 the FTP storage helpers (`storage_*`), the Remote Menu driver
-(`Ultimate64RemoteMenu`, every call) and `read_wifi_ident`. Each asks
+(`Ultimate64RemoteMenu`, every call), `read_wifi_ident`, the tape
+functions (`tape_*`, #584), and `uci_control_command` (#594). Each asks
 `lock_held_for` first, which sees only locks this process holds, and then
 `lock_shell_refusal(host)` (`backends/ultimate64_temp_gc.py`), which is
 `None` only when `lock_shell_holds(host)` is true. They ask before every
 FTP session and every telnet session, so a shell that drops the lock
 mid-run stops its child at the next one. A claim that does not hold, or a
 shell bound to another device, is refused as an unlocked process is:
-`Ultimate64StorageError` or `RemoteMenuLockError`, before any connection.
+`Ultimate64StorageError`, `RemoteMenuLockError` or `UCILockError`, before any
+connection.
 
 That is what lets `scripts/ram_run_u64.py` and
 `python -m c64_test_harness.tools.flash_esp` run under a lock the caller
