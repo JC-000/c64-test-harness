@@ -104,8 +104,10 @@ The menu names and the recorder's behaviour are read from the 1541ultimate
 source at `69a5f83eb` (a working tree on a development branch of the 3.x
 line; the tape files were not compared with a release tag). The offline
 tests run against a fake built from that reading.
-`tests/test_tape_vice_live.py` checks the TAP encoder against a real KERNAL
-under VICE and had not been run when this page was written.
+`tests/test_tape_vice_live.py` checks the TAP encoder and the stimulus
+against a real KERNAL under VICE: 2 passed in 6.7 s, run alone on 2026-11-30
+(macOS, x64sc, VICE 3.10), and it passed inside each full-suite run before
+that.
 
 For `tape_capture_cancel` (#594), the key that cancels the name prompt and
 what the firmware does after it are read from 1541ultimate upstream master
