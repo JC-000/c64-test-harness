@@ -191,7 +191,7 @@ _REC_COMMAND = 0xDF01     # bit7 execute, bit4 FF00-decode disable, bits0-1 type
 _REC_C64_BASE = 0xDF02    # $DF02/03 C64 addr LE, $DF04-06 REU addr LE (24-bit),
                           # $DF07/08 length LE, $DF09 IRQ mask, $DF0A addr ctrl
 _REC_CMD_REU_TO_C64 = 0x91  # execute now, FF00 trigger disabled, REU→C64
-_REC_CMD_C64_TO_REU = 0x90  # reserved: restore goes via SocketDMA REUWRITE
+_REC_CMD_C64_TO_REU = 0x90  # not used here: restore goes via SocketDMA REUWRITE (run on one U64 Elite by tests/test_uci_reu_file_live.py, 2026-11-30, n=2)
 
 #: Override reason used for every staging-window / REC write.
 _REU_STAGING_OVERRIDE = "reu-snapshot-staging"

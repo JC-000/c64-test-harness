@@ -116,6 +116,9 @@ BUILDERS = {
     "build_socket_write": (uci_network.build_socket_write, dict(socket_id_addr=A.SOCK, data_addr=A.DATA, data_len_addr=A.DLEN, **UCI), "9e61438639226ae7"),
     "build_socket_read": (uci_network.build_socket_read, dict(socket_id_addr=A.SOCK, result_addr=A.RESP, max_len=100, actual_len_addr=A.ALEN, **UCI), "9b2efa649580f730"),
     "build_socket_close": (uci_network.build_socket_close, dict(socket_id_addr=A.SOCK, **UCI), "66f8bdd91748b3e4"),
+    # #607: digests taken on the commit that added the two builders (int and IntEnum agreed).
+    "build_reu_load": (uci_network.build_reu_load, dict(code_addr=A.CODE), "05893899552c12c9"),
+    "build_reu_save": (uci_network.build_reu_save, dict(code_addr=A.CODE), "6283096dd56ce86a"),
     "build_vice_stub": (sid_player.build_vice_stub, dict(play_addr=A.PLAY, stub_addr=A.STUB), "ded740690d725b5c"),
     "build_test_psid": (sid.build_test_psid, dict(load_addr=A.PSID, init_code=b"\xea", play_code=b"\xea"), "e6504f4db256b843"),
 }
@@ -372,7 +375,7 @@ def test_every_public_address_taking_function_in_the_builder_modules_is_guarded(
             if getattr(obj, "__refuses_bool_addresses__", None) != tuple(params):
                 missing.append(f"{modname}.{name}{tuple(params)}")
     assert missing == []
-    assert seen == 31  # vacuity guard: the enumeration found the whole surface
+    assert seen == 33  # vacuity guard: the enumeration found the whole surface
 
 
 def test_decorator_carries_positional_and_keyword_defaults():
@@ -414,5 +417,5 @@ def test_every_decorated_builder_reports_its_real_defaults():
             assert obj.__defaults__ == inner.__defaults__, f"{modname}.{name}"
             assert obj.__kwdefaults__ == inner.__kwdefaults__, f"{modname}.{name}"
             with_defaults += bool(inner.__defaults__ or inner.__kwdefaults__)
-    assert seen == 31
+    assert seen == 33
     assert with_defaults >= 16  # vacuity guard: the defaults exist to be lost
