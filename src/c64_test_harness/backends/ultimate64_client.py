@@ -2436,11 +2436,17 @@ class Ultimate64Client:
     def keyboard_press(self, *keys: str) -> dict:
         """Hold up to eight matrix keys (names in
         ``ultimate64_input.KEYBOARD_INPUTS``) until released.  ``restore``
-        cannot be held; tap it.  Returns the state."""
+        cannot be held; tap it.  Returns the state.
+
+        While the Ultimate menu is open, keyboard events go to the menu and
+        not to the C64 (by source; not measured): check
+        ``get_menu_screen() is None`` before sending keys."""
         return self.send_input_events([keyboard_event(keys, "press")])
 
     def keyboard_release(self, *keys: str) -> dict:
-        """Let go of matrix keys held with :meth:`keyboard_press`."""
+        """Let go of matrix keys held with :meth:`keyboard_press`.  Like every
+        keyboard event, by source it goes to the Ultimate menu while that is
+        open."""
         return self.send_input_events([keyboard_event(keys, "release")])
 
     def keyboard_tap(self, *keys: str) -> dict:
@@ -2452,7 +2458,12 @@ class Ultimate64Client:
         runs; the timing itself was not measured).  ``restore`` taps the
         NMI line; together with matrix keys (``keyboard_tap("run_stop",
         "restore")``) it needs upstream #869, which the public ``v3.15``
-        tag has -- an older build of the route answers 400."""
+        tag has -- an older build of the route answers 400.
+
+        **While the Ultimate menu is open, the keys go to the menu, not to
+        the C64** (by source, ``route_input.cc`` at v3.15 and upstream
+        master; not measured), so a tapped RETURN can pick a menu item.
+        Check ``get_menu_screen() is None`` before sending keys."""
         return self.send_input_events([keyboard_event(keys, "tap")])
 
     def input_release_all(self) -> dict:

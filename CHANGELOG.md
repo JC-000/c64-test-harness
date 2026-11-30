@@ -153,6 +153,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `joystick_release` / `joystick_tap` (ports 1 and 2; up, down, left, right,
   fire, fire2, fire3), `keyboard_press` / `keyboard_release` /
   `keyboard_tap` (named matrix keys and `restore`) and `input_release_all`.
+  By source, keyboard events go to the Ultimate menu while it is open, not
+  to the C64.
   Batches are validated locally (`ValueError`, nothing sent). A firmware
   build without the route raises `Ultimate64RouteUnavailableError` (the
   #606 error, by the same test: a 404 without the API's JSON envelope; on
@@ -179,8 +181,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64
   Ultimate, on a released firmware build, with swapped ports, or against
   a build without the route. `inject_joystick` is unchanged.
-- `Ultimate64Client.get_menu_screen()` and `get_heap_stats()` (issue
-  #606): `GET /v1/machine:menu_screen` as a `MenuScreen` (the Ultimate
+- `Ultimate64Client.get_menu_screen()` and `get_heap_stats()` (PR #609,
+  landed through #608; issue #606): `GET /v1/machine:menu_screen` as a `MenuScreen` (the Ultimate
   menu's 40 by 25 character and colour cells, with decoded text rows), or
   `None` while the firmware has no menu screen to return, and
   `GET /v1/machine:heap` as `HeapStats(free, min_ever_free, total)`. Both

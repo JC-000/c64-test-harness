@@ -34,7 +34,7 @@ device rows stand behind what is called *measured* below:
   ports; taps accepted and not left in the state; ``fire2`` / ``fire3``
   pulling their POT lines on both ports (:func:`read_joystick_pots`); a
   held key shown in the state until released; tapped keys typed at the
-  BASIC prompt.  ``Joystick Swapper`` read ``Normal``.
+  BASIC prompt.  The port-specific tests ran and were not skipped.
 
 Still not measured: the C64 Ultimate; any released firmware build
 (``v3.15`` / ``v3.15a`` as shipped); swapped ports; mouse events; the width
@@ -47,17 +47,18 @@ Measured:
 * A press on port 1 shows on ``$DC01`` and one on port 2 on ``$DC00`` (up
   ``$FE``, down ``$FD``, left ``$FB``, right ``$F7``, fire ``$EF``; idle
   ``$FF``), the other port stays ``$FF``, and the first read after the POST
-  already shows it.
+  already shows it (hand run, 50 samples per port).
 * **A press persists across requests until it is released.**  A press left
   by an earlier request was still there.  Use :func:`input_session`, which
   sends ``release_all`` on the way in and on the way out.
 * The state GET mirrors the held inputs per port.
 * **A tap cannot be seen from the host.**  A fire tap was never read low by
-  REST polling (about 62 ms per sample, for 1 s).  Only a program on the
-  C64 can observe one.
+  REST polling (hand run: about 62 ms per sample, for 1 s).  Only a program
+  on the C64 can observe one.
 * POT registers, both ports idle ``$FF``/``$FF``: ``fire2`` reads X ``$00``
   Y ``$80``, ``fire3`` X ``$80`` Y ``$00``, both together ``$00``/``$00``,
-  ``fire`` changes nothing, and the other port's pair stays ``$FF``.  That
+  adding ``fire`` changes nothing (hand run), and the other port's pair
+  stays ``$FF``.  That
   ``fire2`` alone moves the *other* axis to ``$80`` is observed and not
   explained.  ``Paddle Override`` Enabled and Disabled read the same.
 * **A POT position cannot be injected.**  The route offers ``fire2`` and
@@ -81,6 +82,13 @@ What the source says, for a caller:
   20 ms up, so about 60 ms per key (``REST_KEYBOARD_TAP_HOLD_QUEUE_TICKS``
   in ``route_input.cc``, ``REST_TAP_GAP_TICKS`` in ``keyboard_usb.h``).
   Wait for the result on the screen rather than for the call.
+* **While the Ultimate menu is open, keyboard events (press, release and
+  tap) go to the menu, not to the C64**: by source (``route_input.cc``,
+  v3.15 and upstream master) the route hands them to the menu when the
+  matrix is disabled, or when the menu was opened by ``machine:menu_button``
+  in the last 60 s.  A typed RETURN can then pick a menu item.  Check
+  ``get_menu_screen() is None`` before sending keys.  Joystick events
+  always drive the lines.  Source-read; not measured.
 * ``restore`` is the NMI line, not a matrix key: only ``tap`` is accepted.
   Tapping it together with matrix keys needs upstream #869, which the
   public ``v3.15`` tag has; a build of the route from before it wants
@@ -261,6 +269,9 @@ def keyboard_event(inputs: Iterable[str], transition: str) -> dict:
     keys (``["run_stop", "restore"]``) on firmware with upstream #869 (the
     public ``v3.15`` tag has it).  An older build of the route answers 400
     to the combination; that is not refused here.
+
+    While the Ultimate menu is open the firmware gives keyboard events to
+    the menu, not to the C64 (source-read; see the module docstring).
     """
     names = _names(inputs, "keyboard", KEYBOARD_INPUTS, KEYBOARD_MAX_INPUTS)
     transition = _transition(transition)

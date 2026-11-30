@@ -4,8 +4,8 @@
 GideonZ/1541ultimate master at commit 9709c50b2, unmodified (it reports
 3.15a), 2026-11-30, n=2 runs under the ``DeviceLock``, together with
 ``tests/test_menu_screen_heap_live.py``: 32 passed, 0 skipped, both runs,
-about 18 s each.  No skips, so ``Joystick Swapper`` read ``Normal`` and both
-ports' POT lines were idle.  Not run on: a C64 Ultimate, any released
+about 18 s each.  The port-specific tests ran and were not skipped, and no
+POT line read as a held button at rest.  Not run on: a C64 Ultimate, any released
 firmware build (``v3.15`` / ``v3.15a`` as shipped), swapped ports, or a
 build without the route (the skip path below has not been taken).
 
@@ -33,7 +33,9 @@ What it does:
   button (a mouse or paddle is attached) is skipped.
 * **Keyboard**: holds ``left_shift`` and checks the state only; then blanks
   the screen, resets the machine to BASIC, taps a short word and reads it
-  off the screen.
+  off the screen.  By source, keys sent while the Ultimate menu is open go
+  to the menu; this module does not check that the menu is closed before
+  it sends keys (#611).
 
 Not here: mouse events (the harness does not send them yet), swapped ports,
 a running program reading the ports.  Also not here: a ``/Temp`` listing
@@ -51,8 +53,8 @@ time).  The read-backs and the screen read are REST memory reads: do not run
 this while the machine does IEC or tape I/O (#573).
 
 ``Joystick Swapper`` decides which port an event lands on.  The module reads
-it and skips the port-specific tests when it is not ``Normal`` rather than
-changing it.
+it and skips the port-specific tests when it reads anything but ``Normal``
+rather than changing it; a failed read does not skip.
 
 Presses persist on the device until released (measured), so ``release_all``
 is sent when the module's client is set up, before and after every test, and

@@ -469,6 +469,18 @@ def test_a_build_without_the_route_raises_route_unavailable(device, host, call):
     assert excinfo.value.__cause__.status == 404
 
 
+@pytest.mark.parametrize("body", [b"{}", b'{"error": "nope"}', b'{"errors": "nope"}', b"[]"])
+def test_a_404_whose_json_is_not_the_api_envelope_is_a_missing_route(device, host, body):
+    """The envelope is a JSON object carrying an ``errors`` *list*.  Other
+    JSON did not come through the API's response wrapper, so it is read the
+    same as no body: the build has no such route."""
+    device.input_status = 404
+    device.input_error_body = body
+    with pytest.raises(Ultimate64RouteUnavailableError) as excinfo:
+        _client(host).get_input_state()
+    assert excinfo.value.route == ROUTE
+
+
 @pytest.mark.parametrize("call", _CALLS)
 def test_hardware_without_the_block_raises_input_unavailable(device, host, call):
     """501: the route is there and the hardware cannot do it.  Not a missing route."""
