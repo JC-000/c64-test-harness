@@ -63,8 +63,11 @@ Env gates (all unset -> skips cleanly):
 * ``U64_HOST``           -- device hostname/IP.
 * ``U64_PASSWORD``       -- optional; sent as ``X-Password`` when set.
 
-A device whose firmware lacks the route (HTTP 404) or whose hardware lacks
-the block (HTTP 501) skips the whole module, naming which.
+A device whose firmware lacks the route (``Ultimate64RouteUnavailableError``:
+a 404 without the API's JSON envelope) or whose hardware lacks the block
+(``Ultimate64InputUnavailableError``: HTTP 501) skips the whole module,
+naming which.  Any other failure of the first GET, an enveloped 404
+included, is an error, not a skip.
 """
 from __future__ import annotations
 
@@ -79,6 +82,7 @@ from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
     Ultimate64Error,
     Ultimate64InputUnavailableError,
+    Ultimate64RouteUnavailableError,
 )
 from c64_test_harness.backends.ultimate64_input import (
     JOYSTICK_CIA_INPUTS,
@@ -146,8 +150,10 @@ def client() -> Ultimate64Client:
         client = Ultimate64Client(host=_HOST, password=_PW, timeout=10.0)
         try:
             client.get_input_state()
+        except Ultimate64RouteUnavailableError as exc:
+            unavailable = f"firmware build without the input route: {exc}"
         except Ultimate64InputUnavailableError as exc:
-            unavailable = f"input route unavailable ({exc.reason}): {exc}"
+            unavailable = f"hardware without the input block: {exc}"
         if unavailable is None:
             route_served = True
             client.input_release_all()

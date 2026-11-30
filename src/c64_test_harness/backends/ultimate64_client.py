@@ -131,6 +131,17 @@ class Ultimate64RouteUnavailableError(Ultimate64Error):
         super().__init__(message, status=404, body=body)
         self.route = route
 
+    def __reduce__(self):
+        # ``route`` is keyword-only, so the default exception pickling
+        # (which replays ``args``) cannot rebuild this.
+        return (_rebuild_route_unavailable, (str(self), self.route, self.body))
+
+
+def _rebuild_route_unavailable(
+    message: str, route: str, body: str | None
+) -> "Ultimate64RouteUnavailableError":
+    return Ultimate64RouteUnavailableError(message, route=route, body=body)
+
 
 class Ultimate64WireFormatError(Ultimate64Error):
     """Raised on HTTP 400 from a route whose hex arguments the firmware parses strictly.
@@ -240,53 +251,19 @@ class Ultimate64RunnerStuckError(Ultimate64Error):
 
 
 class Ultimate64InputUnavailableError(Ultimate64Error):
-    """Raised when the device cannot serve the input route, ``/v1/machine:input``.
+    """The hardware cannot do what the input route, ``/v1/machine:input``, asks.
 
-    ``reason`` says which of the two cases it is:
+    Raised for HTTP 501: the firmware has the route, but the hardware lacks
+    the block that drives the keyboard and joystick lines (a cartridge
+    product, or an FPGA build without it).  No firmware setting changes
+    that.  ``status`` is 501 and ``body`` the device's answer.
 
-    * ``"firmware"`` -- HTTP 404: this firmware build does not have the route
-      (it came with upstream GideonZ/1541ultimate#698; upstream's public
-      ``v3.15`` tag has it).  A newer build is the remedy.  **On the POST
-      only**, a 404 has a second reading on a build that does have the
-      route: a degraded POST path (#107, see
-      :class:`U64WritememDegradedError`).  ``get_input_state()`` tells them
-      apart: if the GET answers, the route is there.
-    * ``"hardware"`` -- HTTP 501: the firmware has the route but the hardware
-      lacks the block that drives the keyboard and joystick lines (a
-      cartridge product, or an FPGA build without it).  No firmware setting
-      changes that.
-
-    The answer is the device's own; nothing is inferred from a version
-    string.  ``status`` and ``body`` carry the HTTP answer as on any
-    :class:`Ultimate64Error`.
+    This is **not** the error for firmware that is too old to have the
+    route at all: that is :class:`Ultimate64RouteUnavailableError`, as for
+    any other route, and this class is deliberately not a subclass of it --
+    here the route exists and answered.  Code that only needs "inputs
+    cannot be driven on this device" catches both.
     """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        reason: str,
-        status: int | None = None,
-        body: str | None = None,
-    ) -> None:
-        super().__init__(message, status=status, body=body)
-        self.reason = reason
-
-    def __reduce__(self):
-        # ``reason`` is keyword-only, so the default exception pickling
-        # (which replays ``args``) cannot rebuild this.
-        return (
-            _rebuild_input_unavailable,
-            (str(self), self.reason, self.status, self.body),
-        )
-
-
-def _rebuild_input_unavailable(
-    message: str, reason: str, status: int | None, body: str | None
-) -> "Ultimate64InputUnavailableError":
-    return Ultimate64InputUnavailableError(
-        message, reason=reason, status=status, body=body
-    )
 
 
 class Ultimate64TempHygieneError(Ultimate64Error):
@@ -2322,27 +2299,20 @@ class Ultimate64Client:
                 content_type="application/json" if body is not None else None,
             )
         except Ultimate64Error as exc:
-            if exc.status == 404:
-                message = (
-                    f"{method} {INPUT_ROUTE} answered HTTP 404: this firmware build "
-                    f"does not have the input route (upstream "
-                    f"GideonZ/1541ultimate#698); a newer build is needed"
-                )
-                if method != "GET":
-                    message += (
-                        ". Or, on a build that has the route, the POST path is "
-                        "degraded (#107): if get_input_state() answers, it is "
-                        "that, and more POSTs will not help"
-                    )
-                raise Ultimate64InputUnavailableError(
-                    message, reason="firmware", status=exc.status, body=exc.body,
-                ) from exc
             if exc.status == 501:
                 raise Ultimate64InputUnavailableError(
                     f"{method} {INPUT_ROUTE} answered HTTP 501: the firmware has the "
                     f"input route but this hardware lacks the block that drives the "
                     f"keyboard and joystick lines",
-                    reason="hardware", status=exc.status, body=exc.body,
+                    status=exc.status, body=exc.body,
+                ) from exc
+            if self._input_route_missing(method, exc):
+                raise Ultimate64RouteUnavailableError(
+                    f"{method} {INPUT_ROUTE} answered HTTP 404 without the REST "
+                    f"API's JSON envelope, which by source is what a firmware "
+                    f"build without this route answers (it came with upstream "
+                    f"GideonZ/1541ultimate#698); a newer build is needed",
+                    route=INPUT_ROUTE, body=exc.body,
                 ) from exc
             raise
         try:
@@ -2351,6 +2321,34 @@ class Ultimate64Client:
             raise Ultimate64ProtocolError(
                 f"{method} {INPUT_ROUTE}: {exc}"
             ) from exc
+
+    def _input_route_missing(self, method: str, exc: Ultimate64Error) -> bool:
+        """Whether *exc* means this build has no input route.
+
+        The classification is the one ``get_menu_screen`` / ``get_heap_stats``
+        use: an HTTP 404 **without** the REST API's JSON ``errors`` envelope
+        never reached a route handler.  A 404 with the envelope came from
+        the route and is not a missing route.
+
+        On the GET that is the whole test.  On the POST a bodiless 404 has
+        a second reading: a build that has the route and a degraded POST
+        path (#107, see :class:`U64WritememDegradedError`).  So the POST's
+        404 is checked with one bodyless GET of the same route, which costs
+        no ``/Temp`` attachment: only if that is a bodiless 404 as well is
+        the route missing.  If the GET answers, or fails in any other way,
+        the POST's own error stands.
+        """
+        from . import ultimate64_diagnostics as _diag
+
+        if _diag.route_unavailable(exc, INPUT_ROUTE) is None:
+            return False
+        if method == "GET":
+            return True
+        try:
+            self._request("GET", INPUT_ROUTE)
+        except Ultimate64Error as probe:
+            return _diag.route_unavailable(probe, INPUT_ROUTE) is not None
+        return False
 
     def get_input_state(self) -> dict:
         """GET /v1/machine:input -- what the firmware is holding right now.
@@ -2363,9 +2361,11 @@ class Ultimate64Client:
 
         Bodyless: no ``/Temp`` attachment, and it is the cheap way to ask
         whether the route exists at all.  Raises
-        :class:`Ultimate64InputUnavailableError` on HTTP 404 (firmware
-        without the route) or 501 (hardware without the block), and
-        ``Ultimate64ProtocolError`` on an answer of another shape.
+        :class:`Ultimate64RouteUnavailableError` when the firmware build has
+        no such route (an HTTP 404 without the API's JSON envelope),
+        :class:`Ultimate64InputUnavailableError` on HTTP 501 (hardware
+        without the block), and ``Ultimate64ProtocolError`` on an answer of
+        another shape.
 
         Source-read at upstream master; see ``backends/ultimate64_input.py``.
         """
@@ -2387,7 +2387,12 @@ class Ultimate64Client:
         sent.  ``mouse`` events are refused locally for now (#605).  A
         batch the firmware still rejects comes back as ``Ultimate64Error``
         with ``status`` 400 and the device's message in ``body``, and has
-        changed nothing.
+        changed nothing.  A build without the route raises
+        :class:`Ultimate64RouteUnavailableError` and hardware without the
+        block :class:`Ultimate64InputUnavailableError`, as for
+        :meth:`get_input_state`; a 404 on the POST that the route's own GET
+        does not confirm (a degraded POST path, #107) stays a plain
+        ``Ultimate64Error``.
 
         A held input stays held until it is released, ``release_all`` is
         sent, or the machine is reset -- measured: a press left by an

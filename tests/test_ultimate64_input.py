@@ -29,6 +29,7 @@ from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Error,
     Ultimate64InputUnavailableError,
     Ultimate64ProtocolError,
+    Ultimate64RouteUnavailableError,
     Ultimate64TempHygieneError,
 )
 from fake_temp_ftp import EmptyTempFTP
@@ -68,6 +69,13 @@ class FakeInputDevice:
         self.keys: list[str] = []
         #: Status every ``machine:input`` request answers with.
         self.input_status = 200
+        #: When set, the status the POST answers with instead (the GET keeps
+        #: ``input_status``): a build that has the route and a bad POST path.
+        self.input_post_status: int | None = None
+        #: Body of a refused ``machine:input`` request.  A route that exists
+        #: answers through the API's JSON envelope; ``route_absent()`` makes
+        #: it the bodiless 404 a build without the route gives.
+        self.input_error_body = b'{"errors": ["the device says no"]}'
         #: When set, the body a successful ``machine:input`` answers with.
         self.input_reply: bytes | None = None
         #: ``readmem`` at these addresses answers HTTP 500.
@@ -96,6 +104,11 @@ class FakeInputDevice:
             for method, path, _q, body, _ct, _p in self.log
             if path == ROUTE and method == "POST"
         ]
+
+    def route_absent(self) -> None:
+        """Answer like a firmware build without the route: 404, no body."""
+        self.input_status = 404
+        self.input_error_body = b""
 
     def memory_requests(self) -> list[tuple]:
         return [e for e in self.log if e[1] in ("/v1/machine:readmem", "/v1/machine:writemem")]
@@ -202,8 +215,11 @@ class FakeInputDevice:
                 self.settled = False
             return _Resp(b"{}")
         if path == ROUTE:
-            if self.input_status != 200:
-                return _Resp(b'{"errors": ["the device says no"]}', status=self.input_status)
+            status = self.input_status
+            if method == "POST" and self.input_post_status is not None:
+                status = self.input_post_status
+            if status != 200:
+                return _Resp(self.input_error_body, status=status)
             if method == "POST":
                 for event in json.loads(req.data)["events"]:
                     self._apply(event)
@@ -433,45 +449,94 @@ def test_an_invalid_call_sends_nothing(device, host, call):
     assert device.input_requests() == []
 
 
-@pytest.mark.parametrize("call", [
+_CALLS = [
     lambda c: c.get_input_state(),
     lambda c: c.joystick_press(1, "up"),
-])
-@pytest.mark.parametrize(
-    "status, reason, says",
-    [(404, "firmware", "firmware build"), (501, "hardware", "hardware lacks")],
-)
-def test_a_device_without_the_route_raises_the_named_error(device, host, call, status, reason, says):
-    device.input_status = status
-    with pytest.raises(Ultimate64InputUnavailableError, match=says) as excinfo:
+]
+
+
+@pytest.mark.parametrize("call", _CALLS)
+def test_a_build_without_the_route_raises_route_unavailable(device, host, call):
+    """404 with no API envelope: the build has no such route."""
+    device.route_absent()
+    with pytest.raises(Ultimate64RouteUnavailableError, match="machine:input") as excinfo:
         call(_client(host))
-    assert excinfo.value.reason == reason
-    assert excinfo.value.status == status
+    assert excinfo.value.route == ROUTE
+    assert excinfo.value.status == 404
+    assert not isinstance(excinfo.value, Ultimate64InputUnavailableError)
+
+
+@pytest.mark.parametrize("call", _CALLS)
+def test_hardware_without_the_block_raises_input_unavailable(device, host, call):
+    """501: the route is there and the hardware cannot do it.  Not a missing route."""
+    device.input_status = 501
+    with pytest.raises(Ultimate64InputUnavailableError, match="hardware lacks") as excinfo:
+        call(_client(host))
+    assert excinfo.value.status == 501
     assert "the device says no" in excinfo.value.body
+    assert not isinstance(excinfo.value, Ultimate64RouteUnavailableError)
     assert isinstance(excinfo.value, Ultimate64Error)
 
 
-def test_a_404_on_the_post_also_names_the_degraded_post_path(device, host):
-    """A POST 404 on a build that has the route is not a missing route (#107);
-    the message must say how to tell.  A GET 404 is unambiguous."""
+@pytest.mark.parametrize("call", _CALLS)
+def test_a_404_from_a_route_that_exists_is_not_a_missing_route(device, host, call):
+    """A 404 carrying the API's ``errors`` envelope came from a route handler."""
     device.input_status = 404
     c = _client(host)
-    with pytest.raises(Ultimate64InputUnavailableError) as post:
-        c.joystick_press(1, "up")
-    assert "get_input_state()" in str(post.value) and "#107" in str(post.value)
-    with pytest.raises(Ultimate64InputUnavailableError) as get:
-        c.get_input_state()
-    assert "#107" not in str(get.value)
+    with pytest.raises(Ultimate64Error) as excinfo:
+        call(c)
+    assert type(excinfo.value) is Ultimate64Error
+    assert excinfo.value.status == 404
+    # No second request to find out: the envelope already said so.
+    assert len(device.input_requests()) == 1
 
 
-def test_the_named_error_survives_pickling(device, host):
+def test_a_bodiless_404_on_the_post_is_checked_with_one_get(device, host):
+    """A POST 404 without an envelope has two readings (#107); the bodyless
+    GET settles it.  Here the GET is a bodiless 404 too: no route."""
+    device.route_absent()
+    with pytest.raises(Ultimate64RouteUnavailableError):
+        _client(host).joystick_press(1, "up")
+    assert [e[0] for e in device.input_requests()] == ["POST", "GET"]
+
+
+def test_a_degraded_post_path_is_not_called_a_missing_route(device, host):
+    """The POST answers a bodiless 404 and the GET answers the state: the
+    route exists, so the POST's own error is raised."""
+    device.input_post_status = 404
+    device.input_error_body = b""
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).joystick_press(1, "up")
+    assert type(excinfo.value) is Ultimate64Error
+    assert excinfo.value.status == 404
+    assert "POST" in str(excinfo.value)
+    assert [e[0] for e in device.input_requests()] == ["POST", "GET"]
+
+
+def test_a_failed_check_leaves_the_posts_own_error(device, host):
+    """The GET check itself fails with something else: nothing is learned,
+    and a missing route is not claimed."""
+    device.input_post_status = 404
+    device.input_status = 500
+    device.input_error_body = b""
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).joystick_press(1, "up")
+    assert type(excinfo.value) is Ultimate64Error
+    assert (excinfo.value.status, "POST" in str(excinfo.value)) == (404, True)
+
+
+def test_both_errors_survive_pickling(device, host):
     device.input_status = 501
-    with pytest.raises(Ultimate64InputUnavailableError) as excinfo:
+    with pytest.raises(Ultimate64InputUnavailableError) as hardware:
         _client(host).get_input_state()
-    copy = pickle.loads(pickle.dumps(excinfo.value))
-    assert type(copy) is Ultimate64InputUnavailableError
-    assert (copy.reason, copy.status, copy.body) == ("hardware", 501, excinfo.value.body)
-    assert str(copy) == str(excinfo.value)
+    device.route_absent()
+    with pytest.raises(Ultimate64RouteUnavailableError) as firmware:
+        _client(host).get_input_state()
+    for original in (hardware.value, firmware.value):
+        copy = pickle.loads(pickle.dumps(original))
+        assert type(copy) is type(original)
+        assert (str(copy), copy.status, copy.body) == (str(original), original.status, original.body)
+    assert pickle.loads(pickle.dumps(firmware.value)).route == ROUTE
 
 
 @pytest.mark.parametrize("status", [400, 429, 500])
@@ -870,19 +935,34 @@ def test_release_or_reset_raises_the_reset_failure_with_the_release_failure_behi
     assert not excinfo.value.__suppress_context__
 
 
-@pytest.mark.parametrize("status", [404, 501])
-def test_release_or_reset_does_not_reset_a_device_without_the_route(device, host, locked, status):
+@pytest.mark.parametrize("absent", ["firmware", "hardware"])
+def test_release_or_reset_does_not_reset_a_device_without_the_route(device, host, locked, absent):
     """Nothing can be held through a route the device does not have."""
-    device.input_status = status
-    with pytest.raises(Ultimate64InputUnavailableError):
+    if absent == "firmware":
+        device.route_absent()
+        expected = Ultimate64RouteUnavailableError
+    else:
+        device.input_status = 501
+        expected = Ultimate64InputUnavailableError
+    with pytest.raises(expected):
         inp.input_release_all_or_reset(_client(host))
     assert _resets(device) == []
 
 
-def test_input_session_on_a_device_without_the_route_raises_on_entry(device, host):
+def test_release_or_reset_resets_on_a_404_from_a_route_that_exists(device, host, locked):
+    """An enveloped 404 is a refusal by a route that is there, so a hold can
+    remain: the lock holder's reset goes."""
+    c = _client(host)
+    c.joystick_press(1, "up")
     device.input_status = 404
+    assert inp.input_release_all_or_reset(c) == "reset"
+    assert len(_resets(device)) == 1
+
+
+def test_input_session_on_a_device_without_the_route_raises_on_entry(device, host):
+    device.route_absent()
     ran = []
-    with pytest.raises(Ultimate64InputUnavailableError):
+    with pytest.raises(Ultimate64RouteUnavailableError):
         with inp.input_session(_client(host)):
             ran.append(True)
     assert ran == []

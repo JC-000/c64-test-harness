@@ -82,9 +82,12 @@ What the source says, for a caller:
   its own measurement first (#605).  Adding them is one more entry in
   ``_EVENT_VALIDATORS``.
 
-A build without the route answers 404 and hardware without the block that
-drives the lines answers 501; the client raises
-``Ultimate64InputUnavailableError`` for both, saying which.
+A build without the route answers a 404 that does not carry the REST API's
+JSON envelope, and the client raises ``Ultimate64RouteUnavailableError``
+(the same error, by the same test, as for any other missing route).
+Hardware without the block that drives the lines answers 501, and the client
+raises ``Ultimate64InputUnavailableError``.  The two are separate classes
+because a 501 is not a missing route.
 
 ``/Temp``: by source the POST body is collected on the heap
 (``input_json_writer``), not written to ``/Temp``.  The client counts it as
@@ -401,8 +404,9 @@ def input_session(client: Any) -> Iterator[Any]:
     failure is raised with the block's exception as its context; if the
     block did not raise, the release failure is raised alone.  Each
     ``release_all`` is a counted POST (see the module docstring), and a
-    device without the route raises ``Ultimate64InputUnavailableError`` on
-    entry.
+    device that cannot serve the route raises on entry
+    (``Ultimate64RouteUnavailableError`` for firmware without it,
+    ``Ultimate64InputUnavailableError`` for hardware without the block).
 
     **The exit release can be refused.**  On leak-prone firmware a counted
     POST is refused when the ``/Temp`` hygiene could not run
@@ -441,11 +445,13 @@ def input_release_all_or_reset(client: Any) -> str:
 
     The release failure is also re-raised, with no reset, when:
 
-    * the device has no input route (``Ultimate64InputUnavailableError``):
-      nothing can be held through a route it does not have.  The one edge is
-      a 404 on the POST from a degraded POST path on a build that does have
-      the route (#107), where a hold could remain; the error message says
-      how to tell;
+    * the device cannot serve the route: the firmware build has none
+      (``Ultimate64RouteUnavailableError``) or the hardware lacks the block
+      (``Ultimate64InputUnavailableError``).  Nothing can be held through a
+      route the device does not have.  A 404 that is *not* a missing route
+      -- one from the route itself, or from a degraded POST path on a build
+      that has the route (#107) -- is an ordinary failure, and a lock
+      holder's reset goes;
     * the release was answered but the answer had an unexpected shape
       (``Ultimate64ProtocolError``): the device applied it.
 
@@ -461,9 +467,14 @@ def input_release_all_or_reset(client: Any) -> str:
         from .ultimate64_client import (
             Ultimate64InputUnavailableError,
             Ultimate64ProtocolError,
+            Ultimate64RouteUnavailableError,
         )
 
-        if isinstance(exc, (Ultimate64InputUnavailableError, Ultimate64ProtocolError)):
+        if isinstance(exc, (
+            Ultimate64RouteUnavailableError,
+            Ultimate64InputUnavailableError,
+            Ultimate64ProtocolError,
+        )):
             raise
         if not client._temp_lock_held():
             raise

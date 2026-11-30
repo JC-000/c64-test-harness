@@ -153,9 +153,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `joystick_release` / `joystick_tap` (ports 1 and 2; up, down, left, right,
   fire, fire2, fire3), `keyboard_press` / `keyboard_release` /
   `keyboard_tap` (named matrix keys and `restore`) and `input_release_all`.
-  Batches are validated locally (`ValueError`, nothing sent). A device
-  without the route raises the new `Ultimate64InputUnavailableError`, with
-  `reason` `"firmware"` (HTTP 404) or `"hardware"` (HTTP 501). New module
+  Batches are validated locally (`ValueError`, nothing sent). A firmware
+  build without the route raises `Ultimate64RouteUnavailableError` (the
+  #606 error, by the same test: a 404 without the API's JSON envelope; on
+  the POST it is confirmed with one bodyless GET, so a degraded POST path
+  is not called a missing route). Hardware without the block that drives
+  the lines (HTTP 501) raises the new `Ultimate64InputUnavailableError`,
+  which is not a subclass of it. `Ultimate64RouteUnavailableError` now
+  survives pickling. New module
   `c64_test_harness.backends.ultimate64_input` with the vocabulary, event
   builders, `input_session` (a context manager that sends `release_all` on
   entry and exit, because a press persists on the device until released),
