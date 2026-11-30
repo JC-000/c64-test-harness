@@ -147,7 +147,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
-- The firmware input route, `GET` / `POST /v1/machine:input` (issue #605;
+- The firmware input route, `GET` / `POST /v1/machine:input` (PR #608, issue #605;
   upstream GideonZ/1541ultimate#698), on `Ultimate64Client`:
   `get_input_state`, `send_input_events`, `joystick_press` /
   `joystick_release` / `joystick_tap` (ports 1 and 2; up, down, left, right,
