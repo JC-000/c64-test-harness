@@ -193,6 +193,24 @@ class _Made:
         self.files: list[str] = []             # paths we created, capture included
         self.capture = None                    # a TapeCaptureSession still recording
 
+    def make_directory(self, parent: str) -> str:
+        """Create this module's own subdirectory of *parent* and record it.
+
+        *parent* must exist; it is listed, never created. The new name is
+        recorded as ours **before** the call that creates it, so a call that
+        fails after creating the directory is still cleaned up; only a name
+        that was already taken (``FileExistsError``) is not ours.
+        """
+        storage_list_dir(_HOST, parent)
+        directory = f"{parent}/h584-{uuid.uuid4().hex[:8]}"
+        self.directory = directory
+        try:
+            storage_mkdir(_HOST, directory, exist_ok=False)
+        except FileExistsError:
+            self.directory = None
+            raise
+        return directory
+
     def delete_files(self) -> None:
         """Delete the files this module created, and only those. A capture
         file is deleted only after a positive "not recording" reading:
@@ -271,16 +289,7 @@ def rig():
     with create_manager(backend="u64", u64_hosts=_HOST, lock_timeout=600.0) as mgr:
         with mgr.instance() as tgt:
             try:
-                storage_list_dir(_HOST, parent)          # it must exist; never created here
-                directory = f"{parent}/h584-{uuid.uuid4().hex[:8]}"
-                # Ours from here on, also if the call fails after creating it;
-                # only a name that was already taken is not.
-                made.directory = directory
-                try:
-                    storage_mkdir(_HOST, directory, exist_ok=False)
-                except FileExistsError:
-                    made.directory = None
-                    raise
+                directory = made.make_directory(parent)
                 tap_path = f"{directory}/{_TAP_NAME}"
                 # The .tap lets the check ask the player too, so a directory the
                 # firmware will not write to is not taken for a device that offers

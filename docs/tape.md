@@ -294,8 +294,11 @@ answered with a popup, after a fresh connection showed no capture). A session
 that is already gone is closed too. `cap.abandon()` is the one call that
 closes a connected session over a capture that may still be recording. While
 a capture is recording or stuck the process itself holds the handle
-(`tape_capture_in_progress(host)` returns it), so a handle the caller dropped
-does not close its connection by being collected; the process ending does.
+(`tape_capture_in_progress(host)` returns it, under any spelling or listed
+alias of the device, as the `DeviceLock` keys it), so a handle the caller
+dropped does not close its connection by being collected; the process ending
+does. While one is held, a second capture on that device is refused before
+any connection. A forked child holds none.
 
 **If the start does not complete** after the name's ENTER (the confirmation
 fails, the lock goes, a `KeyboardInterrupt`), the starting session is asked
@@ -310,14 +313,41 @@ exit raises it too. State `lost`.
 
 **If the session is connected but shows something the driver does not act
 on** (a popup it does not know, no browser, no task menu after the task key,
-a Tape menu with an unknown label), or something fails after the Finish
-ENTER, `cap.finish()` raises `TapeCaptureSessionStuckError`. Nothing is
-resent, **the session is left open**, and `finish()` will not drive it again.
-State `stuck`. A Finish that was sent while fresh connections still show a
-capture raises `RemoteMenuVerifyError` and leaves the handle `stuck` as well.
-While the session is open the recorder still holds a live user interface, so
-this is not the state the issue describes; it becomes that state when the
-process ends or `cap.abandon()` is called.
+a Tape menu with an unknown label), `cap.finish()` raises
+`TapeCaptureSessionStuckError`. Nothing is resent, **the session is left
+open**, and `finish()` will not drive it again. State `stuck`. While the
+session is open the recorder still holds a live user interface, so this is
+not the state the issue describes; it becomes that state when the process
+ends or `cap.abandon()` is called.
+
+**If something fails after the Finish ENTER** (a popup that stays, the
+`DeviceLock` lost before the fresh-connection check), the ENTER is never sent
+a second time, and a fresh connection decides what happens to the session:
+
+- it shows nothing recording: the capture is over, the session is closed, and
+  the failure is raised (`enter_sent` true). `cap.finish()` then reports the
+  file.
+- it still shows a capture, or it cannot be asked (no lock, no connection):
+  `TapeCaptureSessionStuckError` with `enter_sent` true (a Finish that simply
+  did not take raises `RemoteMenuVerifyError`), session left open, state
+  `stuck`. A later `cap.finish()` asks a fresh connection again and, once it
+  shows nothing recording, closes the session and reports the file. It does
+  not send Finish again.
+
+A lock that is missing when `finish()` is called is the only case reported as
+"nothing sent" (`RemoteMenuLockError`).
+
+**A stuck session can keep the recorder's other commands out** (read from
+source at upstream master `9709c50b2`, not measured). A recorder command runs
+under the recorder's own lock (`subsys.cc:19-25`: a command that does not get
+the lock within its wait is not executed, and only the firmware's console
+says so), and the popups the recorder shows from inside a command (the
+file-error popups of a capture start, `tape_recorder.cc:393` and `:398`;
+`Tape capture stopped.`, `:75`) are shown with that lock held. So while a
+session is left open on one of those popups, a Finish from the device's own
+menu, a Finish from another session and a new capture can all be silently
+not executed. That is why the handle closes such a session as soon as a fresh
+connection shows nothing recording, and it bears on the choices below.
 
 In both cases the capture was not shown finished and may still be recording;
 `tape_status(host)` says. The handle does **not** finish it from a new
@@ -325,7 +355,10 @@ session by itself, because that would hide what happened from the caller,
 who is the one who can stop the C64 writing pulses first. Choose one:
 
 - stop the C64 writing pulses, then finish the capture at the device's own
-  menu (with a stuck session, while that session is still open).
+  menu. With a stuck session that is still open this keeps the recorder's
+  user interface live while you do it, but if that session sits on one of the
+  recorder's popups the Finish may be silently not executed (see above): then
+  `cap.abandon()` first.
 - call `Ultimate64TapeMenu(host).finish_orphaned_capture()`. By the source a
   Finish chosen in a Remote Menu session carries that session's user
   interface and the recorder stores it before the Finish branch uses it
@@ -345,6 +378,13 @@ who is the one who can stop the C64 writing pulses first. Choose one:
 - A process that ends while a capture is still recording or stuck ends the
   session with it. That includes a capture the handle could not finish (no
   lock, a stuck session) and nobody finished at the device before the exit.
+- A session left open on one of the recorder's own popups can keep every
+  other recorder command out until it is closed (source-read, not measured;
+  see "A stuck session can keep the recorder's other commands out"). The
+  handle leaves a session open only while a capture still shows, or cannot
+  be asked about; then the choice between an open session that may block the
+  recorder and a closed one that leaves the recorder a deleted user
+  interface is the caller's (`cap.abandon()`).
 - After every capture and every cancelled capture the stored pointer remains,
   because every session ends eventually. By the issue, the uses are a UCI
   Finish and the capture-error popup; nothing in the tape helpers sends the

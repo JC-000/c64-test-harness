@@ -121,7 +121,7 @@ def make(monkeypatch):
     for cap in _OPENED:
         cap.abandon()
     _OPENED.clear()
-    for cap in list(getattr(ut, "_HELD", {}).values()):
+    for cap in list(ut._HELD.values()):
         cap.abandon()
     for f in fakes:
         for s in f.sessions:
@@ -1510,3 +1510,192 @@ def test_a_session_that_ends_while_it_is_driven_to_finish_is_lost_not_stuck(make
         cap.finish()
     assert sess.closed and cap.state == "lost" and err.value.enter_sent is False
     assert ut.tape_capture_in_progress(HOST) is None
+
+
+# ---------------------------------------------------------------------------
+# After the Finish ENTER: sent once, whatever fails next
+# ---------------------------------------------------------------------------
+
+def _finish_enters(fake):
+    return fake.all_commits().count((f"Tape/{FINISH}", "tasks"))
+
+
+def _lose_the_lock_after_the_finish_enter(menu, held, monkeypatch):
+    real = menu._finish_on
+
+    def finish_on(*a, **kw):
+        out = real(*a, **kw)
+        held.release()                              # before the fresh-connection check
+        return out
+
+    monkeypatch.setattr(menu, "_finish_on", finish_on)
+
+
+def test_a_lock_lost_after_the_finish_enter_is_not_reported_as_nothing_sent(make, held,
+                                                                           monkeypatch):
+    fake, menu, storage = make(capture_data=bytes([0x30]) * 8)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    try:
+        with monkeypatch.context() as m:
+            _lose_the_lock_after_the_finish_enter(menu, held, m)
+            with pytest.raises(Ultimate64RemoteMenuError) as err:
+                cap.finish()
+        assert not isinstance(err.value, RemoteMenuLockError)
+        assert err.value.enter_sent is True and cap.state == "stuck"
+        assert not fake.sessions[owner].ended and _finish_enters(fake) == 1
+    finally:
+        assert held.acquire(timeout=5)
+    # The Finish did take: a fresh connection says so, and only then is the
+    # session closed. No second Finish.
+    res = cap.finish()
+    assert res.was_recording and res.status == "ok" and cap.state == "finished"
+    assert _finish_enters(fake) == 1 and fake.orphaned_captures == []
+    _wait(lambda: fake.sessions[owner].ended)
+
+
+def test_a_finish_that_did_not_take_is_never_sent_again_after_a_lost_lock(make, held,
+                                                                         monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu, verify_timeout=0.2)
+    owner = fake.capture_started_by
+    fake.commit_takes_effect = False
+    try:
+        with monkeypatch.context() as m:
+            _lose_the_lock_after_the_finish_enter(menu, held, m)
+            with pytest.raises(Ultimate64RemoteMenuError) as err:
+                cap.finish()
+        assert err.value.enter_sent is True
+    finally:
+        assert held.acquire(timeout=5)
+    with pytest.raises(ut.TapeCaptureSessionStuckError):
+        cap.finish()                                # still recording: not driven again
+    assert _finish_enters(fake) == 1                # exactly one Finish ENTER, ever
+    assert fake.recording == cap.path and not fake.sessions[owner].ended
+    assert fake.orphaned_captures == [] and cap.state == "stuck"
+
+
+@pytest.mark.parametrize("took", [True, False, None], ids=["took", "did-not-take", "unreadable"])
+def test_a_failure_after_the_finish_enter_closes_only_once_nothing_records(make, held,
+                                                                         monkeypatch, took):
+    """*took* ``None``: the Finish took, but no fresh connection can say so."""
+    fake, menu, storage = make(capture_data=bytes([0x30]) * 8)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    sess = cap._sess
+    fake.commit_takes_effect = took is not False
+
+    def refuse(s, popup, what):
+        if took is None:
+            def unreadable():
+                raise ut._rm.RemoteMenuConnectError("Too many connections")
+            monkeypatch.setattr(menu, "tape_status", unreadable)
+        raise RemoteMenuUnexpectedScreenError("the popup is still showing")
+
+    monkeypatch.setattr(menu, "_answer_recorder_popup", refuse)
+    with pytest.raises(Ultimate64RemoteMenuError, match="still showing") as err:
+        cap.finish()
+    assert err.value.enter_sent is True and _finish_enters(fake) == 1
+    gc.collect()
+    if took:
+        # Nothing records (a fresh connection said so): a session left open
+        # on the recorder's popup would only be in the recorder's way.
+        assert sess.closed and cap.state == "finished"
+        _wait(lambda: fake.sessions[owner].ended)
+        assert cap.finish().was_recording           # the file check alone
+    else:
+        assert not sess.closed and cap.state == "stuck"
+        assert isinstance(err.value, ut.TapeCaptureSessionStuckError)
+        assert not fake.sessions[owner].ended
+    assert fake.orphaned_captures == [] and _finish_enters(fake) == 1
+
+
+# ---------------------------------------------------------------------------
+# The captures this process holds
+# ---------------------------------------------------------------------------
+
+def test_a_popup_at_the_start_with_an_unreadable_status_leaves_the_session_open(
+        make, held, monkeypatch):
+    fake, menu, storage = make(capture_error="DISK FULL")     # nothing records, but who knows
+    real, calls = menu.tape_status, []
+
+    def status():
+        calls.append(1)
+        if len(calls) > 1:                          # the read after the popup
+            raise ut._rm.RemoteMenuConnectError("Too many connections")
+        return real()
+
+    monkeypatch.setattr(menu, "tape_status", status)
+    cap = ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu)
+    with pytest.raises(ut.TapeMenuRejectedError):
+        cap.start()
+    _no_orphan(fake)
+    assert cap.state == "stuck" and cap.session_open()
+    assert not any(s.ended for s in fake.sessions if s.commits)
+    assert ut.tape_capture_in_progress(HOST) is cap
+
+
+def test_a_second_capture_is_refused_before_any_connection_while_one_is_held(make, held):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    sessions = len(fake.sessions)
+    storage.calls.clear()
+    other = ut.tape_capture(HOST, "/USB1/Backups", "cap2", menu=menu)
+    with pytest.raises(Ultimate64RemoteMenuError, match="already holds"):
+        other.start()
+    assert len(fake.sessions) == sessions and storage.calls == [] and other.state == "new"
+    assert ut.tape_capture_in_progress(HOST) is cap
+    assert cap.finish().was_recording
+
+
+def test_a_held_capture_is_found_under_every_spelling_of_its_device(make, tmp_path,
+                                                                    monkeypatch):
+    from c64_test_harness.backends import device_aliases
+
+    monkeypatch.setenv("C64_DEVICE_ALIASES", "abc123=127.0.0.1,localhost")
+    device_aliases._reset_alias_cache()
+    lock = DeviceLock(HOST, lock_dir=tmp_path / "locks", heartbeat_interval=None)
+    assert lock.acquire(timeout=5)
+    try:
+        fake, menu, storage = make()
+        cap = _started(fake, menu)
+        owner = fake.capture_started_by
+        sessions = len(fake.sessions)
+        for spelling in ("localhost", "LOCALHOST", "http://127.0.0.1/", HOST):
+            assert ut.tape_capture_in_progress(spelling) is cap
+        alias = ut.Ultimate64TapeMenu("localhost", port=menu.port, timing=FAST,
+                                      connector=fake.connector)
+        with pytest.raises(Ultimate64RemoteMenuError, match=r"not\s+orphaned"):
+            alias.finish_orphaned_capture()
+        other = ut.tape_capture("localhost", "/USB1/Backups", "cap2", menu=alias)
+        with pytest.raises(Ultimate64RemoteMenuError, match="already holds"):
+            other.start()
+        assert len(fake.sessions) == sessions and fake.recording == cap.path
+        assert cap.finish().was_recording and fake.capture_finished_by == owner
+        assert ut.tape_capture_in_progress("localhost") is None
+    finally:
+        for held_cap in list(ut._HELD.values()):
+            held_cap.abandon()
+        lock.release()
+        device_aliases._reset_alias_cache()
+
+
+def test_a_forked_child_does_not_inherit_the_held_capture(make, held):
+    import os
+    import warnings
+
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")             # fork in a process with threads
+        pid = os.fork()
+    if pid == 0:
+        # The child: it must not find, and so cannot drive, the parent's session.
+        os._exit(0 if ut.tape_capture_in_progress(HOST) is None else 3)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+    # The parent still holds it, and the connection is still up.
+    assert ut.tape_capture_in_progress(HOST) is cap and cap.session_open()
+    assert not fake.sessions[owner].ended
+    assert cap.finish().was_recording

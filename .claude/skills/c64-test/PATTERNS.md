@@ -1367,7 +1367,8 @@ Rules:
   it only once nothing records behind it. If the session is gone it raises
   `TapeCaptureSessionLostError`; if it is connected but shows something the
   driver does not act on it raises `TapeCaptureSessionStuckError`, leaves the
-  session open and does not drive it again. Either way no other session
+  session open and does not drive it again. The Finish ENTER is never sent
+  twice, also when the lock is lost right after it. Either way no other session
   finishes, and the capture may still be recording (`docs/tape.md`
   § "One session per capture" has the ways out). If entering the `with` raised
   after the capture began, `tape_capture_in_progress(host)` returns the handle. `Error during tape capture.`

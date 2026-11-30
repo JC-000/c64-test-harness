@@ -188,3 +188,64 @@ def test_an_idle_device_is_reset(monkeypatch):
     t = _Target()
     live._reset_when_not_recording(t)
     assert t.calls == ["reset"]
+
+
+class _Mkdir:
+    def __init__(self, monkeypatch, fail=None, parent_exists=True) -> None:
+        self.calls: list[tuple] = []
+        self.fail = fail
+        self.parent_exists = parent_exists
+        monkeypatch.setattr(live, "storage_list_dir", self.list_dir)
+        monkeypatch.setattr(live, "storage_mkdir", self.mkdir)
+
+    def list_dir(self, host, path, **kw):
+        self.calls.append(("list", path))
+        if not self.parent_exists:
+            raise FileNotFoundError(path)
+        return []
+
+    def mkdir(self, host, path, **kw):
+        self.calls.append(("mkdir", path, kw))
+        if self.fail is not None:
+            raise self.fail
+
+
+def test_the_module_makes_one_directory_of_its_own_below_the_named_one(monkeypatch):
+    _Device(monkeypatch)
+    dev, made = _Mkdir(monkeypatch), live._Made()
+    first = made.make_directory("/USB1/work")
+    assert made.directory == first and first.startswith("/USB1/work/h584-")
+    assert len(first) == len("/USB1/work/h584-") + 8
+    assert dev.calls == [("list", "/USB1/work"), ("mkdir", first, {"exist_ok": False})]
+    assert live._Made().make_directory("/USB1/work") != first       # a new name each run
+
+
+def test_a_directory_made_by_a_call_that_then_failed_is_still_removed(monkeypatch):
+    dev = _Device(monkeypatch)
+    _Mkdir(monkeypatch, fail=OSError("the reply was lost"))
+    made = live._Made()
+    with pytest.raises(OSError):
+        made.make_directory("/USB1/work")
+    assert made.directory is not None and made.directory.startswith("/USB1/work/h584-")
+    ours = made.directory
+    made.remove_directory()
+    assert [(c[0], c[1]) for c in dev.calls] == [("rmdir", ours)]
+
+
+def test_a_name_that_was_already_taken_is_not_ours_to_remove(monkeypatch):
+    dev = _Device(monkeypatch)
+    _Mkdir(monkeypatch, fail=FileExistsError("taken"))
+    made = live._Made()
+    with pytest.raises(FileExistsError):
+        made.make_directory("/USB1/work")
+    assert made.directory is None
+    made.remove_directory()
+    assert dev.calls == []
+
+
+def test_the_named_directory_itself_is_never_created(monkeypatch):
+    _Device(monkeypatch)
+    dev, made = _Mkdir(monkeypatch, parent_exists=False), live._Made()
+    with pytest.raises(FileNotFoundError):
+        made.make_directory("/USB1/work")
+    assert dev.calls == [("list", "/USB1/work")] and made.directory is None
