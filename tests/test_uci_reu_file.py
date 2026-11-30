@@ -445,6 +445,12 @@ def test_the_existence_check_refuses_a_missing_directory_and_a_file_in_its_place
     ftp.files["/USB1/plain"] = b"x"
     with pytest.raises(NotADirectoryError):
         rf_real._kinds_on_device("198.51.100.9", "op", "/USB1/plain", ["a.reu"])
+    # A file as an ancestor is refused top-down: nothing is asked for through
+    # it (a stat through a disk image would mount it).
+    with pytest.raises(NotADirectoryError):
+        rf_real._kinds_on_device("198.51.100.9", "op", "/USB1/plain/sub", ["a.reu"])
+    assert "MLST /USB1/plain/sub" not in ftp.log
+    assert not any(line.startswith("MLST /USB1/plain/sub/") for line in ftp.log)
 
 
 def test_save_to_file_refuses_a_missing_directory_before_any_write(sleeps, held, rf):

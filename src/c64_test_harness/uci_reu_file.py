@@ -43,12 +43,18 @@ What the source says, and what follows from it here:
   ``MLST`` matches a name without regard to ASCII case. The name must have
   an extension other than ``.bu``, which keeps the backup name a different
   file in the same directory, and must not contain ``~``.
-  **Residual:** ``MLST`` does not find a file through its 8.3 short-name
-  alias, and FatFs would. Refusing ``~`` is meant to close that, on the
-  reading that FatFs gives a numbered ``~N`` alias to every name that needs
-  one; that reading is from the FatFs source and is not measured. A file
-  another party creates between the check and the command is not seen
-  either.
+  **Residual:** a name that is the 8.3 short-name alias of another file.
+  ``MLST`` does not find a file through its alias, and neither do the
+  firmware's delete and rename, which resolve long names the same way
+  (``filemanager.cc`` ``delete_file_impl`` / ``rename_impl`` ->
+  ``walk_path``, ``file_system.cc:106-108``), so the other file is neither
+  deleted nor renamed. Only the create reaches FatFs by name, and it is
+  opened with ``FA_CREATE_NEW`` (``reu_preloader.cc:161``), for which
+  FatFs answers "exists": the save fails with status ``85``. At worst, on
+  a FatFs that ignored that flag, the other file would be overwritten.
+  Source-read, not measured. The ``~`` refusal is extra caution on top
+  (FatFs numbers its aliases ``~N``). A file another party creates between
+  the check and the command is not seen either.
 * **The firmware creates no directory**, and neither do these: the
   directory must exist. The path is the caller's; there is no default.
 * **A load reads what the file holds.** A file shorter than the REU leaves
@@ -167,7 +173,7 @@ def _check_image_path(path: str) -> list[str]:
         raise ValueError(
             f"{path!r}: a '~' in the file name is refused; it could be the 8.3 "
             "short-name alias of another file, which the existence check would "
-            "not find and the firmware would delete or rename")
+            "not find (by source the save would then fail with status 85)")
     if ext.casefold() == "bu":
         raise ValueError(
             f"{path!r}: the extension .bu is the backup name a save deletes and "

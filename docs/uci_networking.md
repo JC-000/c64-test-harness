@@ -243,10 +243,14 @@ What the source says, which is not what the command names suggest:
   not delete or rename a file it did not create. A directory listing would
   not do: it leaves out hidden files, and the firmware's delete and rename
   do not (`filemanager.cc:587-588`, `file_system.cc:97-112`). The file name
-  must have an extension other than `.bu` and no `~`. Residual: `MLST` does
-  not find a file through its 8.3 short-name alias, and FatFs would; the `~`
-  refusal is meant to close that, on the reading (FatFs source, not
-  measured) that every such alias carries a `~N`. A file another party
+  must have an extension other than `.bu` and no `~`. Residual: a name that
+  is the 8.3 short-name alias of another file. `MLST` does not find a file
+  through its alias, and neither do the firmware's delete and rename, which
+  resolve long names the same way, so that file is neither deleted nor
+  renamed; the create is opened with `FA_CREATE_NEW`, for which FatFs
+  answers "exists", so the save fails with status `85` (at worst, on a FatFs
+  that ignored the flag, the file would be overwritten). Source-read, not
+  measured; the `~` refusal is extra caution on top. A file another party
   creates between the check and the command is not seen. A save is never cut short:
   after a `TimeoutError` (which resets the 6510, as for every routine) the
   firmware may still be writing, so the file is neither fetched nor deleted.
