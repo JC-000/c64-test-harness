@@ -3183,8 +3183,19 @@ def uci_control_command(
     *turbo_safe* is as for :func:`build_uci_command`, which also bounds
     *params* at turbo speed (the routine must end before the reply area).
 
-    **Not run on a device.** The target number and the command number are
-    read from firmware source (see :data:`CTRL_CMD_IDENTIFY`).
+    * **Not a recorder command after a closed Remote Menu session.** On
+      firmware without GideonZ/1541ultimate#1167, a control-target command
+      that acts on the tape recorder must not follow a capture or a
+      cancelled capture made over a Remote Menu session that has since
+      closed (GideonZ/1541ultimate#1166).
+
+    The target number and the command number are read from firmware source
+    (see :data:`CTRL_CMD_IDENTIFY`). Run once on a device (2026-11-29, n=1,
+    an Ultimate 64 Elite, firmware 3.15a, core 1.50, running a
+    work-in-progress firmware build loaded into RAM; a bench runner, not the
+    pytest module): identify returned ``00,OK`` and ``CONTROL TARGET V1.1``,
+    and one other command sent with ``allow_unlisted=True`` returned
+    ``00,OK`` with empty data.
 
     :raises UCILockError: no lock, or not an Ultimate transport.
     :raises ValueError: *cmd* or a parameter is not a byte, *cmd* is not

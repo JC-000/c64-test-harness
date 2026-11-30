@@ -954,6 +954,8 @@ class _Session:
         self.received = 0
         self.keys: list[str] = []
         self.sel_attr: tuple[str, bool] | None = None
+        #: True once :meth:`close` has been called on this session.
+        self.closed = False
         sock.setblocking(False)
 
     def drain(self, *, expect: bool, max_drain: float | None = None) -> int:
@@ -1049,6 +1051,7 @@ class _Session:
         return self.drain(expect=True)
 
     def close(self) -> None:
+        self.closed = True
         try:
             self.sock.close()
         except OSError:
@@ -1097,7 +1100,8 @@ class Ultimate64RemoteMenu:
     """Drive an Ultimate's Telnet Remote Menu.
 
     Each public call opens its own connections and closes them before it
-    returns; no session outlives a call. The device's "Telnet Remote Menu"
+    returns; no session outlives a call (the tape subclass's capture session
+    is the one exception, ``backends/ultimate64_tape.py``). The device's "Telnet Remote Menu"
     service must be enabled (it is on by default on 3.x and on the bench
     images, off by default on the official C64U 1.1.0).
 

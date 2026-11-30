@@ -157,11 +157,20 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `<device>` / `<host>` placeholders (PR #581).
 - Tape on an Ultimate, driven through the Telnet Remote Menu (PR #589,
   issue #584): `tape_require_supported`, `tape_status`,
-  `tape_capture_start` / `tape_capture_stop` (record the cassette write
-  line to a named `.tap`), `tape_play` / `tape_stop`, and
+  `tape_capture` (a context manager, `TapeCaptureSession`: it records the
+  cassette write line to a named `.tap`, starting on entry and finishing on
+  exit on one Remote Menu session that stays open in between, because of
+  GideonZ/1541ultimate#1166, and is closed only once nothing records
+  behind it; a session that is gone raises `TapeCaptureSessionLostError`,
+  one the driver cannot drive further is left open and raises
+  `TapeCaptureSessionStuckError`, and no other session finishes for either
+  (`tape_capture_in_progress(host)` returns a capture this process still
+  holds); the
+  recorder's "Error during tape capture." popup is answered and raised as
+  `TapeCaptureFailedError`), `tape_play` / `tape_stop`, and
   `tape_load_and_verify` (type `LOAD`, start the tape, wait the load out,
   check the program), with `Ultimate64TapeMenu`, the result types
-  `TapeStatus`, `TapeCapture`, `TapeCaptureResult`, `TapePlayResult` and
+  `TapeStatus`, `TapeCaptureResult`, `TapePlayResult` and
   `TapeLoadResult`, and the errors `TapeUnsupportedError`,
   `TapeCaptureNotOfferedError`, `TapeCaptureNotStoppedError` and
   `TapeMenuRejectedError`. Every one needs the caller to hold the
@@ -169,19 +178,22 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   helpers and a cassette-port stimulus that need no device: `build_tap`,
   `build_tap_from_prg`, `parse_tap`, `decode_tap_blocks`, `TapFile`,
   `TapeBlock`, `tape_test_program`, `build_tape_pulse_stimulus`,
-  `run_tape_stimulus`, `TapeStimulus`, `CASSETTE_BUFFER` and
-  `cassette_buffer_reserved`. No existing behaviour changes. Evidence
-  grade: menu names and recorder behaviour are read from firmware source;
-  the only device contact is the read-only support check
-  (`tape_require_supported`, one call each on an Ultimate 64 Elite and an
-  Ultimate 64-II), so no capture, playback or load has run on a device.
-  See `docs/tape.md`.
+  `run_tape_stimulus`, `start_tape_stimulus` / `TapeStimulusRun` (start a
+  stimulus built with `lead_in_units` before a capture, so that no memory
+  write falls inside it, and read its result after), `TapeStimulus`,
+  `CASSETTE_BUFFER` and `cassette_buffer_reserved`. No existing behaviour
+  changes. Evidence grade: menu names and recorder behaviour are read from
+  firmware source; a capture's start and finish, playback and a load have
+  not run on any device (the read-only support check ran once each on an
+  Ultimate 64 Elite and an Ultimate 64-II). The live module now needs
+  `TAPE_LIVE_DIR`, the device directory it may create its own subdirectory
+  in. See `docs/tape.md`.
 - `tape_capture_cancel(host, directory)`: opens Tape > "Capture save to
   TAP", cancels at the name prompt, and then requires from a fresh
   connection that no capture is running and that the directory holds no
   new name (`TapeCancelResult`, `TapeCancelVerifyError`). Nothing is typed
-  and nothing is recorded (PR #596, issue #594). Not run on a device. See
-  `docs/tape.md`.
+  and nothing is recorded (PR #596, issue #594). Run once on a device
+  (2026-11-29, n=1, Ultimate 64 Elite). See `docs/tape.md`.
 - `uci_control_command(transport, cmd, params=b"")`: sends one command to
   the UCI control target and returns its status string and reply data
   (`UCIControlReply`). It needs the `DeviceLock` and an Ultimate transport
@@ -190,8 +202,12 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `allow_unlisted=True` and is the caller's responsibility. A reply longer
   than 255 bytes raises `UCIError`. `build_uci_command` gains a
   keyword-only `count_reply_overflow`, off by default, so the routines it
-  built before are byte for byte the same (PR #596, issue #594). Not run
-  on a device. See `docs/uci_networking.md`.
+  built before are byte for byte the same (PR #596, issue #594). Run once
+  on a device (2026-11-29, n=1, Ultimate 64 Elite). On firmware without
+  GideonZ/1541ultimate#1167, a control-target command that acts on the tape
+  recorder must not follow a capture or cancel made over a Remote Menu
+  session that has closed (GideonZ/1541ultimate#1166). See
+  `docs/uci_networking.md`.
 
 ## 0.15.0 (tag `v0.15.0`, 2026-11-21)
 

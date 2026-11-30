@@ -147,6 +147,10 @@ Rules, checked before anything is sent:
   value is refused). The other control-target commands have effects on the
   machine and on the firmware that this harness has not established; with
   `allow_unlisted=True` they are the caller's responsibility.
+- **Not a recorder command after a closed Remote Menu session.** On firmware
+  without GideonZ/1541ultimate#1167, a control-target command that acts on the
+  tape recorder must not follow a capture or a cancelled capture made over a
+  Remote Menu session that has since closed (GideonZ/1541ultimate#1166).
 
 A reply holds at most 255 bytes: the drain indexes one page. A reply that did
 not fit raises `UCIError` after the command has run, instead of coming back
@@ -155,10 +159,15 @@ routine count past the page; the default routine is unchanged). Cost on
 leak-prone firmware: zero `/Temp` attachments, as for every routine that goes
 through the transport.
 
-**It has not been run on a device.** It is tested offline
-(`tests/test_uci_control_target.py`): the uploaded routine is executed by a
-6502 and UCI model in front of a model of the control target built from that
-source reading.
+It is tested offline (`tests/test_uci_control_target.py`): the uploaded
+routine is executed by a 6502 and UCI model in front of a model of the control
+target built from that source reading. On a device it has run once
+(2026-11-29, n=1, an Ultimate 64 Elite, firmware 3.15a, core 1.50, running a
+work-in-progress firmware build loaded into RAM; driven by a bench runner, not
+by the pytest module): `CTRL_CMD_IDENTIFY` returned status `00,OK` and data
+`CONTROL TARGET V1.1`; one other control-target command, sent with
+`allow_unlisted=True`, returned `00,OK` with empty data; the device answered
+afterwards.
 
 ## How the 6502 routine is dispatched
 

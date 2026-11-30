@@ -9,8 +9,10 @@ Three things live here, all pure Python:
 * **A known program to load from tape**: :func:`tape_test_program`.
 * **A C64-side stimulus for a capture**: :func:`build_tape_pulse_stimulus`,
   a routine that puts a known number of pulses of one known length on the
-  cassette write line, and :func:`run_tape_stimulus`, which starts it and
-  waits it out.
+  cassette write line, :func:`run_tape_stimulus`, which starts it and
+  waits it out, and :func:`start_tape_stimulus`, which starts it and
+  returns, for a routine built with a lead-in so that an Ultimate capture
+  can be started after the last memory write and before the first pulse.
 
 Driving an Ultimate's tape recorder and TAP player is in
 :mod:`c64_test_harness.backends.ultimate64_tape`, which also says which
@@ -44,7 +46,7 @@ import math
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .memory_policy import MemoryRegion
 from .verify import PrgFile
@@ -54,6 +56,7 @@ __all__ = [
     "NTSC_CLOCK_HZ",
     "PAL_CLOCK_HZ",
     "STIMULUS_DONE",
+    "STIMULUS_LEAD_IN_UNIT_CYCLES",
     "TAP_HEADER_LEN",
     "TAP_LONG",
     "TAP_MEDIUM",
@@ -62,6 +65,7 @@ __all__ = [
     "TapFile",
     "TapeBlock",
     "TapeStimulus",
+    "TapeStimulusRun",
     "build_tap",
     "build_tap_from_prg",
     "build_tape_pulse_stimulus",
@@ -70,6 +74,7 @@ __all__ = [
     "decode_tap_blocks",
     "parse_tap",
     "run_tape_stimulus",
+    "start_tape_stimulus",
     "tape_test_program",
 ]
 
@@ -432,15 +437,29 @@ class TapeStimulus:
     pulses: int
     tap_value: int
     period_cycles: int
+    #: CPU cycles the routine spends in its lead-in before anything else
+    #: (0 without one); see ``lead_in_units`` of the builder.
+    lead_in_cycles: int = 0
 
     def duration_seconds(self, clock_hz: int = PAL_CLOCK_HZ) -> float:
-        """How long the pulse train lasts at *clock_hz*, without the up to
-        two video frames the routine waits before its first pulse."""
+        """How long the pulse train lasts at *clock_hz*, without the lead-in
+        and without the up to two video frames the routine waits before its
+        first pulse."""
         return self.pulses * self.period_cycles / clock_hz
+
+    def lead_in_seconds(self, clock_hz: int = PAL_CLOCK_HZ) -> float:
+        """How long the lead-in lasts at *clock_hz* (CPU at 1 MHz)."""
+        return self.lead_in_cycles / clock_hz
+
+
+#: Cycles of one lead-in unit: two nested 256-step loops (328703), the two
+#: loads (4), the unit count (6) and its taken branch (3).
+STIMULUS_LEAD_IN_UNIT_CYCLES = 328716
 
 
 def build_tape_pulse_stimulus(pulses: int = 2000, *, tap_value: int = TAP_SHORT,
-                              load_address: int = 0x0801) -> TapeStimulus:
+                              load_address: int = 0x0801,
+                              lead_in_units: int = 0) -> TapeStimulus:
     """A routine that writes *pulses* pulses on the cassette write line.
 
     Each period is exactly ``tap_value * 8`` CPU cycles. A recorder that
@@ -458,23 +477,34 @@ def build_tape_pulse_stimulus(pulses: int = 2000, *, tap_value: int = TAP_SHORT,
     nothing in the cassette buffer. It does not drive the motor line or read
     the sense line; add that in your own program if a recorder needs it.
 
+    *lead_in_units* makes the routine wait first, with interrupts off, for
+    that many units of :data:`STIMULUS_LEAD_IN_UNIT_CYCLES` CPU cycles
+    (about a third of a second each at 1 MHz; ``lead_in_cycles`` in the
+    result is exact). It is there so the routine can be started **before** a
+    capture and still write its pulses inside it: starting it takes memory
+    writes, and on an Ultimate those must not happen while a capture runs
+    (:func:`start_tape_stimulus`). With the default 0 the program is the
+    same as without the parameter.
+
     With the default *load_address* ``$0801`` the PRG starts with a BASIC
     stub (``10 SYS2061``) so :func:`run_tape_stimulus` and ``RUN`` both
     start it. At any other address the PRG is the bare routine and
     ``sys_address`` is its first byte.
 
     :raises ValueError: *pulses* outside 1..65535, *tap_value* outside
-        8..255, or a *load_address* that puts the routine across a page
+        8..255, *lead_in_units* outside 0..255, or a *load_address* that puts the routine across a page
         boundary (a branch that crosses a page costs an extra cycle).
     """
     for label, value in (("pulses", pulses), ("tap_value", tap_value),
-                         ("load_address", load_address)):
+                         ("load_address", load_address), ("lead_in_units", lead_in_units)):
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError(f"{label} must be an int, not {value!r}")
     if not 1 <= pulses <= 0xFFFF:
         raise ValueError(f"pulses must be 1..65535, not {pulses}")
     if not 8 <= tap_value <= 0xFF:
         raise ValueError(f"tap_value must be 8..255, not {tap_value}")
+    if not 0 <= lead_in_units <= 0xFF:
+        raise ValueError(f"lead_in_units must be 0..255, not {lead_in_units}")
     period = tap_value * 8
     spare = period - _STIMULUS_FIXED_CYCLES
     pad = _PAD_FOR_REMAINDER[spare % 5]
@@ -489,12 +519,19 @@ def build_tape_pulse_stimulus(pulses: int = 2000, *, tap_value: int = TAP_SHORT,
 
     def assemble(data_at: int) -> bytes:
         cnt_lo, cnt_hi, save01, save11, save15, done = range(data_at, data_at + 6)
+        lead = data_at + 6
 
         def a(addr: int) -> bytes:
             return bytes((addr & 0xFF, addr >> 8))
 
         c = bytearray()
         c += b"\x78"                                              # SEI
+        if lead_in_units:
+            c += bytes((0xA9, lead_in_units, 0x8D)) + a(lead)     # LDA #units / STA lead
+            c += b"\xA2\x00\xA0\x00"                              # unit: LDX #0 / LDY #0
+            c += b"\xCA\xD0\xFD"                                  # in: DEX / BNE in
+            c += b"\x88\xD0\xFA"                                  # DEY / BNE in
+            c += b"\xCE" + a(lead) + b"\xD0\xF1"                   # DEC lead / BNE unit
         c += bytes((0xA9, pulses & 0xFF, 0x8D)) + a(cnt_lo)       # LDA #<n / STA cnt_lo
         c += bytes((0xA9, pulses >> 8, 0x8D)) + a(cnt_hi)         # LDA #>n / STA cnt_hi
         c += bytes((0xA9, 0x00, 0x8D)) + a(done)                  # LDA #0  / STA done
@@ -540,11 +577,105 @@ def build_tape_pulse_stimulus(pulses: int = 2000, *, tap_value: int = TAP_SHORT,
             f"the routine would span ${base:04X}-${data_at - 1:04X}, across a page "
             "boundary; a branch across it costs a cycle and the pulses would no longer "
             "be exact. Choose another load_address.")
-    if data_at + 6 > 0x10000:
+    n_data = 7 if lead_in_units else 6
+    if data_at + n_data > 0x10000:
         raise ValueError(f"the routine does not fit below $FFFF at ${load_address:04X}")
-    body = stub + code + bytes(6)
+    body = stub + code + bytes(n_data)
     prg = bytes((load_address & 0xFF, load_address >> 8)) + body
-    return TapeStimulus(prg, load_address, base, data_at + 5, pulses, tap_value, period)
+    # LDA # / STA abs (6), then the units; the last unit's branch is not taken (-1).
+    lead_cycles = 6 + lead_in_units * STIMULUS_LEAD_IN_UNIT_CYCLES - 1 if lead_in_units else 0
+    return TapeStimulus(prg, load_address, base, data_at + 5, pulses, tap_value, period,
+                        lead_cycles)
+
+
+@dataclass
+class TapeStimulusRun:
+    """A stimulus started by :func:`start_tape_stimulus`.
+
+    ``typed_after`` / ``typed_before`` bracket the moment the ``SYS`` was
+    typed (``time.monotonic``): the call began at ``typed_after`` and had
+    returned by ``typed_before``.
+    """
+
+    stimulus: TapeStimulus
+    transport: Any
+    typed_after: float
+    typed_before: float
+    clock_hz: int = PAL_CLOCK_HZ
+    margin: float = 1.0
+    clock: Callable[[], float] = time.monotonic
+
+    @property
+    def done_at(self) -> float:
+        """When the routine has certainly returned (CPU at 1 MHz)."""
+        s = self.stimulus
+        return (self.typed_before + s.lead_in_seconds(self.clock_hz)
+                + s.duration_seconds(self.clock_hz) + 0.05 + self.margin)
+
+    def seconds_to_first_pulse(self) -> float:
+        """A lower bound on the time left before the first pulse.
+
+        Counted from the start of the call that typed the ``SYS``, so it
+        errs early. Zero or less means the lead-in may already be over:
+        whatever had to be running by the first pulse (a capture) was not
+        shown to be in time.
+        """
+        return (self.typed_after + self.stimulus.lead_in_seconds(self.clock_hz)
+                - self.clock())
+
+    def wait(self, sleep: Callable[[float], None] = time.sleep) -> float:
+        """Sleep until the routine has returned; read nothing. Returns the
+        seconds slept."""
+        left = max(0.0, self.done_at - self.clock())
+        if left:
+            sleep(left)
+        return left
+
+    def finished(self) -> bool:
+        """Read the done marker: ``True`` when the routine returned.
+
+        This is a memory read, so on an Ultimate it stops the 6510 (#573):
+        call it after :meth:`wait` **and after the capture is finished**. It
+        raises ``RuntimeError`` before the routine can have returned.
+        """
+        from .memory import read_bytes
+
+        if self.clock() < self.done_at:
+            raise RuntimeError(
+                "the stimulus may still be writing pulses "
+                f"({self.done_at - self.clock():.1f} s left): reading its done marker "
+                "now would stop the CPU in the middle of the pulse train (#573). Call "
+                "wait() first.")
+        return read_bytes(self.transport, self.stimulus.done_address, 1)[0] == STIMULUS_DONE
+
+
+def start_tape_stimulus(target: Any, stimulus: TapeStimulus, *, reset: bool = False,
+                        clock_hz: int = PAL_CLOCK_HZ, margin: float = 1.0,
+                        clock: Callable[[], float] = time.monotonic) -> TapeStimulusRun:
+    """Write *stimulus* and type its ``SYS``, then return without waiting.
+
+    For a capture on an Ultimate: every memory write and read stops the
+    6510 while the recorder's clock runs on (#573), so nothing may be
+    written or read between the capture's start and its finish. Build the
+    stimulus with a lead-in (``lead_in_units``) long enough to start the
+    capture in, start it with this call **before** the capture, start the
+    capture, check :meth:`TapeStimulusRun.seconds_to_first_pulse` is still
+    positive, :meth:`~TapeStimulusRun.wait`, finish the capture, and only
+    then call :meth:`~TapeStimulusRun.finished`.
+
+    The program is written with ``run_prg_via_sys`` (through the transport's
+    ``MemoryPolicy``, no override). With ``reset=True`` the lower bound of
+    ``seconds_to_first_pulse`` also loses the whole boot wait; reset first
+    and pass ``reset=False`` to keep it tight. *margin* and *clock_hz* are
+    checked first (:func:`check_wait`).
+    """
+    from .execute import run_prg_via_sys
+
+    check_wait(clock_hz=clock_hz, margin=margin)
+    transport = getattr(target, "transport", target)
+    began = clock()
+    run_prg_via_sys(target, stimulus.prg, sys_addr=stimulus.sys_address, reset=reset)
+    return TapeStimulusRun(stimulus, transport, began, clock(), clock_hz, margin, clock)
 
 
 def run_tape_stimulus(target: Any, stimulus: TapeStimulus, *, reset: bool = False,

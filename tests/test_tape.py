@@ -208,11 +208,12 @@ class _Cpu:
         self.port_at_entry = port
         self.mem[0xD011] = 0x1B
         self.mem[0xD015] = 0x81
-        self.a = self.x = 0
+        self.a = self.x = self.y = 0
         self.z = self.n = False
         self.i = False
         self.cycles = 0
         self.port_writes: list[tuple[int, int]] = []
+        self.first_write: dict[int, int] = {}
         self.d011_writes: list[int] = []
         self.d011_reads: list[tuple[int, int]] = []
         self.d015_writes: list[tuple[int, int]] = []
@@ -225,6 +226,7 @@ class _Cpu:
         return self.mem[addr]
 
     def wr(self, addr, v):
+        self.first_write.setdefault(addr, self.cycles)
         self.mem[addr] = v
         if addr == 0x01:
             self.port_writes.append((self.cycles, v))
@@ -273,6 +275,10 @@ class _Cpu:
                 self.cycles += 6; v = (self.rd(ab) - 1) & 0xFF; self.wr(ab, v); self.nz(v); pc += 3
             elif op == 0xCA:
                 self.x = (self.x - 1) & 0xFF; self.nz(self.x); pc += 1; self.cycles += 2
+            elif op == 0xA0:
+                self.y = lo; self.nz(lo); pc += 2; self.cycles += 2
+            elif op == 0x88:
+                self.y = (self.y - 1) & 0xFF; self.nz(self.y); pc += 1; self.cycles += 2
             elif op == 0x4C:
                 pc = ab; self.cycles += 3
             elif op in (0xD0, 0x10, 0x30):
@@ -417,6 +423,45 @@ def test_stimulus_refuses_what_it_cannot_time_exactly(kw):
         tp.build_tape_pulse_stimulus(**kw)
 
 
+@pytest.mark.parametrize("units", [1, 2])
+def test_a_lead_in_delays_the_first_pulse_by_exactly_its_cycles(units):
+    plain = tp.build_tape_pulse_stimulus(5, tap_value=0x30)
+    late = tp.build_tape_pulse_stimulus(5, tap_value=0x30, lead_in_units=units)
+    assert plain.lead_in_cycles == 0
+    assert late.lead_in_cycles == 6 + units * tp.STIMULUS_LEAD_IN_UNIT_CYCLES - 1
+    cpu, ref = _run(late), _run(plain)
+    edges, base = _rising(cpu), _rising(ref)
+    # The pulse train is the same one, and nothing touched $01 during the lead-in.
+    assert [b - a for a, b in zip(edges, edges[1:])] == [b - a for a, b in zip(base, base[1:])]
+    assert cpu.port_writes[0][0] > late.lead_in_cycles
+    # The first thing both do after it is store the pulse count's low byte
+    # (five bytes below the done marker): later by exactly the lead-in.
+    assert (cpu.first_write[late.done_address - 5] - ref.first_write[plain.done_address - 5]
+            == late.lead_in_cycles)
+    assert cpu.mem[late.done_address] == tp.STIMULUS_DONE and cpu.i is False
+    assert late.lead_in_seconds(1_000_000) == pytest.approx(late.lead_in_cycles / 1e6)
+
+
+@pytest.mark.parametrize("kw,size,digest", [
+    ({}, 151, "ea1c43c04cb58247"),
+    ({"pulses": 3000, "tap_value": 0x42}, 152, "89e0e431b3a9696f"),
+    ({"pulses": 10, "load_address": 0xC000}, 139, "e6c177d3f448367a"),
+])
+def test_without_a_lead_in_the_program_is_the_one_it_was_before_the_parameter(kw, size, digest):
+    """The digests are of the programs the builder produced before it took
+    ``lead_in_units`` (the ones ``tests/test_tape_vice_live.py`` ran)."""
+    import hashlib
+    for extra in ({}, {"lead_in_units": 0}):
+        prg = tp.build_tape_pulse_stimulus(**kw, **extra).prg
+        assert (len(prg), hashlib.sha256(prg).hexdigest()[:16]) == (size, digest)
+
+
+@pytest.mark.parametrize("units", [-1, 256, 1.5, True])
+def test_a_lead_in_outside_one_byte_is_refused(units):
+    with pytest.raises(ValueError):
+        tp.build_tape_pulse_stimulus(5, lead_in_units=units)
+
+
 def test_duration_is_pulses_times_period_over_the_clock():
     stim = tp.build_tape_pulse_stimulus(1000, tap_value=0x30)
     assert stim.duration_seconds(1000) == pytest.approx(1000 * 384 / 1000)
@@ -510,3 +555,61 @@ def test_guard_leaves_a_transport_without_a_policy_alone():
         pass
     with tp.cassette_buffer_reserved(Bare()):
         pass
+
+
+# ---------------------------------------------------------------------------
+# start_tape_stimulus: started before a capture, read only after it
+# ---------------------------------------------------------------------------
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_started_stimulus_is_not_read_until_its_pulses_are_over():
+    t, clock = _Transport(), _Clock()
+    stim = tp.build_tape_pulse_stimulus(2000, tap_value=0x30, lead_in_units=30)
+    orig_keys = t.inject_keys
+
+    def keys(codes):               # typing takes a moment
+        orig_keys(codes)
+        clock.now += 0.5
+
+    t.inject_keys = keys
+    run = tp.start_tape_stimulus(t, stim, clock_hz=985248, margin=0.5, clock=clock)
+    kinds = [e[0] for e in t.log]
+    assert "read" not in kinds[max(i for i, k in enumerate(kinds) if k == "keys"):]
+    lead, train = stim.lead_in_seconds(985248), 2000 * 384 / 985248
+    assert lead == pytest.approx(30 * 328716 / 985248, rel=1e-4)
+    # The lower bound counts from before the call; the end from after it.
+    assert run.seconds_to_first_pulse() == pytest.approx(lead - (clock.now - 100.0))
+    assert run.done_at == pytest.approx(clock.now + lead + train + 0.05 + 0.5)
+    n = len(t.log)
+    with pytest.raises(RuntimeError, match="#573"):
+        run.finished()                                  # too early: refused, not read
+    assert len(t.log) == n
+    clock.now += lead + 0.1
+    assert run.seconds_to_first_pulse() < 0             # a capture starting now is late
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.now += seconds
+        t.mem[stim.done_address] = tp.STIMULUS_DONE
+
+    assert run.wait(sleep) == pytest.approx(train + 0.05 + 0.5 - 0.1)
+    assert slept == [pytest.approx(train + 0.45)] and len(t.log) == n   # waiting reads nothing
+    assert run.finished() is True
+    assert t.log[n:] == [("read", stim.done_address, 1)]
+    assert run.wait(sleep) == 0.0 and len(slept) == 1
+
+
+@pytest.mark.parametrize("kw", [{"margin": -1.0}, {"clock_hz": 0}])
+def test_start_tape_stimulus_refuses_a_wait_that_could_end_early(kw):
+    t = _Transport()
+    with pytest.raises(ValueError):
+        tp.start_tape_stimulus(t, tp.build_tape_pulse_stimulus(10), **kw)
+    assert t.log == []
