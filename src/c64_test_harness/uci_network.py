@@ -188,6 +188,25 @@ CTRL_CMD_IDENTIFY = 0x01
 #: ``allow_unlisted=True``.
 _CONTROL_LISTED = frozenset({CTRL_CMD_IDENTIFY})
 
+#: Control target: load the REU from, and save it to, the file named by the
+#: ``REU Preload Image`` config item (``control_target.h:13-14`` and
+#: ``control_target.cc:349-382`` at upstream master 9709c50b2). Sent by
+#: :func:`uci_reu_load` / :func:`uci_reu_save`; they are not added to the
+#: commands :func:`uci_control_command` sends without ``allow_unlisted``.
+CTRL_CMD_LOAD_REU = 0x08
+CTRL_CMD_SAVE_REU = 0x09
+
+#: The firmware runs either command only when the whole command is at least
+#: five bytes (``command->length >= 5``, else ``81,INVALID PARAMS``) and reads
+#: none of the bytes after the command number, so three zero bytes follow it.
+_REU_FILE_PARAMS = bytes(3)
+
+#: Default seconds the REU file wrappers wait for the firmware. The command
+#: returns only when the file is written or read (up to 16 MiB to or from the
+#: device's storage). **Not measured**: no transfer has been timed through the
+#: harness.
+REU_FILE_TIMEOUT = 120.0
+
 # ---------------------------------------------------------------------------
 # Data queue limits
 # ---------------------------------------------------------------------------
@@ -3226,6 +3245,14 @@ def uci_control_command(
         turbo_safe=turbo_safe,
         count_reply_overflow=True,
     )
+    return _run_control_routine(transport, cmd, code, timeout)
+
+
+def _run_control_routine(
+    transport: C64Transport, cmd: int, code: bytes, timeout: float,
+) -> UCIControlReply:
+    """Run a control-target routine built with ``count_reply_overflow=True``
+    and collect its status and reply. The caller has checked the lock."""
     _execute_uci_routine(transport, code, timeout=timeout)
     status = _read_status_string(transport)
     lo, hi = transport.read_memory(_RESP_LEN_ADDR, 2)[:2]
@@ -3237,6 +3264,178 @@ def uci_control_command(
             "returned. The command has run.")
     data = bytes(transport.read_memory(_RESP_ADDR, resp_len)) if resp_len else b""
     return UCIControlReply(cmd, status, data)
+
+
+# ---------------------------------------------------------------------------
+# Control target: REU <-> file (issue #607)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class UCIReuReply:
+    """What ``LOAD_REU`` / ``SAVE_REU`` answered when it succeeded.
+
+    :ivar command: :data:`CTRL_CMD_LOAD_REU` or :data:`CTRL_CMD_SAVE_REU`.
+    :ivar status: the firmware's status string (``"00,OK"``).
+    :ivar transferred: bytes moved between the REU and the file: the first
+        four reply bytes, a little-endian count.
+    :ivar message: the firmware's text after the count, upper-cased by it,
+        e.g. ``"REU SAVE: SAVED 2097152 BYTES FROM $     0 TO /USB1/D/X.REU"``.
+    """
+
+    command: int
+    status: str
+    transferred: int
+    message: str
+
+
+class UCIReuError(UCIError):
+    """``LOAD_REU`` / ``SAVE_REU`` ran and the firmware reported a failure.
+
+    :ivar command: the command byte.
+    :ivar status: the status string, e.g. ``"84,REU NOT ENABLED"``.
+    :ivar status_code: its two leading digits as an int, or ``None``. As
+        read at upstream master 9709c50b2: ``81`` the command was too short,
+        ``84`` the ``RAM Expansion Unit`` item is not enabled, ``85`` the
+        file could not be opened, ``86`` (save only) the ``REU Preload
+        Offset`` is not below the REU size.
+    :ivar result: the signed result word from the reply (``-1`` to ``-3``),
+        or ``None`` when the reply carried none.
+    :ivar message: the firmware's text, ``""`` when it sent none.
+    """
+
+    def __init__(self, command: int, status: str, status_code: int | None,
+                 result: int | None, message: str) -> None:
+        self.command = command
+        self.status = status
+        self.status_code = status_code
+        self.result = result
+        self.message = message
+        name = "LOAD_REU" if command == CTRL_CMD_LOAD_REU else "SAVE_REU"
+        super().__init__(
+            f"UCI {name} failed: status {status!r}, result {result!r}"
+            + (f", {message!r}" if message else ""))
+
+
+def _reu_reply(reply: UCIControlReply) -> UCIReuReply:
+    """Decode a ``LOAD_REU`` / ``SAVE_REU`` reply, or raise :class:`UCIReuError`.
+
+    The reply is a 32-bit little-endian result followed by text
+    (``control_target.cc:364-368`` at 9709c50b2). With the REU disabled the
+    result is ``-2`` and the firmware writes no text; firmware without the
+    clear at ``control_target.cc:358`` sends whatever an earlier command left
+    in the buffer there, so that text is dropped.
+    """
+    result = (int.from_bytes(reply.data[:4], "little", signed=True)
+              if len(reply.data) >= 4 else None)
+    message = reply.data[4:].decode("ascii", errors="replace").rstrip("\x00")
+    if result == -2:
+        message = ""
+    if not reply.ok or result is None or result < 0:
+        raise UCIReuError(reply.command, reply.status, reply.status_code, result, message)
+    return UCIReuReply(reply.command, reply.status, result, message)
+
+
+@refuses_bool_address_args
+def build_reu_load(code_addr: int = _CODE_ADDR, turbo_safe: bool = False) -> bytes:
+    """Build the routine that sends ``LOAD_REU`` to the control target.
+
+    Target 4, command ``$08``, three zero bytes (:data:`_REU_FILE_PARAMS`):
+    :func:`build_uci_command` with the reply counted past one page. The
+    command names no file: the firmware reads the path from the ``REU Preload
+    Image`` config item. *turbo_safe* is as for :func:`build_uci_command`;
+    the fenced routine fits below the reply area.
+    """
+    return build_uci_command(
+        target=TARGET_CONTROL, cmd=CTRL_CMD_LOAD_REU, params=_REU_FILE_PARAMS,
+        code_addr=code_addr, turbo_safe=turbo_safe, count_reply_overflow=True)
+
+
+@refuses_bool_address_args
+def build_reu_save(code_addr: int = _CODE_ADDR, turbo_safe: bool = False) -> bytes:
+    """Build the routine that sends ``SAVE_REU`` (``$09``) to the control
+    target; otherwise as :func:`build_reu_load`."""
+    return build_uci_command(
+        target=TARGET_CONTROL, cmd=CTRL_CMD_SAVE_REU, params=_REU_FILE_PARAMS,
+        code_addr=code_addr, turbo_safe=turbo_safe, count_reply_overflow=True)
+
+
+def uci_reu_load(
+    transport: C64Transport,
+    *,
+    timeout: float = REU_FILE_TIMEOUT,
+    turbo_safe: bool = False,
+) -> UCIReuReply:
+    """Load the REU from the file the ``REU Preload Image`` config item names.
+
+    Sends ``LOAD_REU`` (:func:`build_reu_load`) and returns the firmware's
+    answer; :func:`~c64_test_harness.uci_reu_file.reu_load_from_file` puts a
+    file on the device, points the config item at it and calls this.
+
+    What the firmware does, read at upstream master 9709c50b2
+    (``control_target.cc:349-382``, ``reu_preloader.cc:82-121``): nothing in
+    the command names a file, an offset or a length. It opens the path in
+    ``REU Preload Image`` and reads up to (``REU Size`` minus ``REU Preload
+    Offset``) bytes into the REU from that offset. A shorter file loads what
+    it holds and leaves the rest of the REU as it was; a longer one is cut
+    off. So :attr:`UCIReuReply.transferred` is the only statement of how much
+    was loaded: compare it. With the offset at or past the size the firmware
+    loads nothing and still answers ``00,OK`` with a count of 0. A load can
+    end early, again with ``00,OK``, when the C64 is reset or writes ABORT
+    while it runs.
+
+    The rules of :func:`uci_control_command` apply (``DeviceLock``, an
+    ``Ultimate64Transport``, Command Interface enabled, BASIC prompt, no disk
+    or tape I/O in progress). Cost on leak-prone firmware: zero ``/Temp``
+    attachments.
+
+    **On a timeout the 6510 is reset** (:func:`_execute_uci_routine`), and by
+    source that ends a load at its next 64 KiB slice on firmware that has the
+    sliced transfer; older firmware reads the file in one call. Do not delete
+    or rewrite the file until the device has answered another UCI command.
+
+    Not run on a device through this harness.
+
+    :raises UCIReuError: the firmware reported a failure (``84``, ``85``,
+        ``81``), or the reply had no result word.
+    :raises UCILockError, UCIInterfaceAbsentError, UCIError, TimeoutError:
+        as :func:`uci_control_command`.
+    """
+    _require_device_lock(transport, "UCI LOAD_REU")
+    code = build_reu_load(turbo_safe=turbo_safe)
+    return _reu_reply(_run_control_routine(transport, CTRL_CMD_LOAD_REU, code, timeout))
+
+
+def uci_reu_save(
+    transport: C64Transport,
+    *,
+    timeout: float = REU_FILE_TIMEOUT,
+    turbo_safe: bool = False,
+) -> UCIReuReply:
+    """Save the REU to the file the ``REU Preload Image`` config item names.
+
+    Sends ``SAVE_REU`` (:func:`build_reu_save`);
+    :func:`~c64_test_harness.uci_reu_file.reu_save_to_file` points the config
+    item at a file, calls this and fetches the file.
+
+    What the firmware does, read at upstream master 9709c50b2
+    (``reu_preloader.cc:123-179``): it writes (``REU Size`` minus ``REU
+    Preload Offset``) bytes of the REU, from that offset, to the path in
+    ``REU Preload Image``. **Before it opens the file it deletes the file of
+    the same name with the extension** ``.bu`` **and renames an existing
+    target to that name** (``set_extension`` cuts the path at its last
+    ``.``). It creates no directory. A save is never cut short by a reset or
+    an ABORT: after a timeout here the firmware may still be writing.
+
+    Rules, cost and the timeout reset are as for :func:`uci_reu_load`.
+
+    Not run on a device through this harness.
+
+    :raises UCIReuError: the firmware reported a failure (``84``, ``85``,
+        ``86``, ``81``), or the reply had no result word.
+    """
+    _require_device_lock(transport, "UCI SAVE_REU")
+    code = build_reu_save(turbo_safe=turbo_safe)
+    return _reu_reply(_run_control_routine(transport, CTRL_CMD_SAVE_REU, code, timeout))
 
 
 # ---------------------------------------------------------------------------

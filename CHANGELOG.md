@@ -147,6 +147,16 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- The REU to and from a file on an Ultimate's storage, through the UCI
+  control target's `LOAD_REU` / `SAVE_REU` (issue #607): `build_reu_load`,
+  `build_reu_save`, `uci_reu_load`, `uci_reu_save` (`UCIReuReply`,
+  `UCIReuError`, `CTRL_CMD_LOAD_REU`, `CTRL_CMD_SAVE_REU`), and
+  `reu_save_to_file` / `reu_load_from_file` (`Ultimate64ReuFileError`,
+  `reu_backup_path`, `REU_IMAGE_PATH_MAX`), which point the firmware's
+  `REU Preload Image` config item at the file for the call and move the
+  file with `storage_*`. Built from the firmware source; **not run on a
+  device**. `extract_reu_contents` and `Snapshot` are unchanged. See
+  `docs/uci_networking.md` § "The REU to and from a file".
 - `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
   U64-line application over JTAG through a USB-Blaster-compatible adapter
   (PR #586).

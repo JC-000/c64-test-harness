@@ -19,7 +19,8 @@ measured on the U64E unless it says otherwise.
   `build_uci_status_peek`.
 - Config helpers (REST): `get_uci_enabled`, `enable_uci`, `disable_uci`.
 - Control target (not networking; see "The control target" below):
-  `uci_control_command`.
+  `uci_control_command`; the REU to and from a file: `uci_reu_load`,
+  `uci_reu_save`, `reu_save_to_file`, `reu_load_from_file`.
 
 **Prerequisite:** UCI must be enabled in the device settings:
 *C64 and Cartridge Settings → Command Interface → Enabled*.
@@ -168,6 +169,103 @@ by the pytest module): `CTRL_CMD_IDENTIFY` returned status `00,OK` and data
 `CONTROL TARGET V1.1`; one other control-target command, sent with
 `allow_unlisted=True`, returned `00,OK` with empty data; the device answered
 afterwards.
+
+## The REU to and from a file (`LOAD_REU` / `SAVE_REU`)
+
+The control target has two commands that move the whole REU between its
+memory and a file on the device's storage: `LOAD_REU` (`$08`) and `SAVE_REU`
+(`$09`). The harness has a routine builder and a wrapper for each, and a pair
+on top of them that moves the file with the `storage_*` helpers:
+
+| | |
+|---|---|
+| `build_reu_load(code_addr=$C000, turbo_safe=False)`, `build_reu_save(...)` | the 6510 routine: `build_uci_command(target=4, cmd, three zero bytes, count_reply_overflow=True)` |
+| `uci_reu_load(transport, *, timeout=120.0, turbo_safe=False)`, `uci_reu_save(...)` | run it; return `UCIReuReply(command, status, transferred, message)`, raise `UCIReuError` on a failure status |
+| `reu_save_to_file(transport, path, *, timeout, turbo_safe, keep_file=False) -> bytes` | save the REU to *path*, fetch it, delete it |
+| `reu_load_from_file(transport, path, data, *, timeout, turbo_safe, keep_file=False) -> UCIReuReply` | put *data* at *path*, load it into the REU, delete it |
+
+```python
+from c64_test_harness import reu_load_from_file, reu_save_to_file
+
+# DeviceLock held; REU and Command Interface enabled; machine at READY.
+image = reu_save_to_file(transport, "/USB1/work/dump.reu")      # len == REU Size
+reu_load_from_file(transport, "/USB1/work/fill.reu", new_image)
+```
+
+**Not run on a device through the harness.** All of this is read from
+GideonZ/1541ultimate upstream master `9709c50b2`
+(`software/io/command_interface/control_target.cc:349-382`,
+`software/io/c64/reu_preloader.cc:82-179`, `software/io/c64/c64.cc:167-171`,
+`software/components/config.cc:862-874`, `software/components/pattern.cc:276`)
+and tested against a model of that reading (`tests/test_uci_reu_file.py`).
+The live module `tests/test_uci_reu_file_live.py` is written and has not run.
+`extract_reu_contents` and `Snapshot` still use the staging window; this is
+the planned alternative once it has device rows on both generations (#607).
+
+What the source says, which is not what the command names suggest:
+
+- **The command carries no path, no offset and no length.** The firmware
+  requires the whole command to be at least five bytes (else
+  `81,INVALID PARAMS`) and reads none of the bytes after the command number.
+  The path is the `REU Preload Image` item of `C64 and Cartridge Settings`,
+  the transfer starts at `REU Preload Offset` and runs to `REU Size`.
+  `uci_reu_load` / `uci_reu_save` send the command and nothing else: they use
+  whatever those items hold.
+- **`REU Preload Image` holds 31 characters.** A longer value is cut to 31
+  with a `*` in the last place. So the pair refuses a path over 31 characters
+  (`REU_IMAGE_PATH_MAX`) before anything is sent, writes the item with a
+  read-back, and writes the value it read at entry back afterwards whatever
+  happened. Config PUTs are memory-only; nothing is saved to flash.
+- **The reply is a 32-bit little-endian result and a line of text**, the text
+  upper-cased by the firmware. A result of 0 or more is the number of bytes
+  moved (`UCIReuReply.transferred`). Failures (`UCIReuError.status_code`,
+  `.result`): `84,REU NOT ENABLED` (-2; `RAM Expansion Unit` is `Disabled`),
+  `85,REU FILE CANNOT BE OPENED` (-1), `86,REU OFFSET > SIZE. NOT SAVED`
+  (-3, save only), `81,INVALID PARAMS`. With the REU disabled the firmware
+  writes no text; firmware without the buffer clear at
+  `control_target.cc:358` then sends whatever an earlier command left in the
+  reply buffer, so the wrappers drop the text for that result. If that
+  leftover is longer than 255 bytes the wrapper raises the plain `UCIError`
+  for an over-long reply instead.
+- **A load reads what the file holds.** A file shorter than the REU leaves
+  the rest of the REU as it was; a longer one is cut off; both answer
+  `00,OK`. With the offset at or past the size nothing is loaded and the
+  answer is still `00,OK` with a count of 0. On master a load is read in
+  64 KiB slices and ends early, again `00,OK`, when the C64 is reset or
+  writes ABORT. The count is the only statement of how much was loaded:
+  `reu_load_from_file` compares it with `len(data)`, and refuses data longer
+  than the REU.
+- **A save deletes `<name>.bu` and renames an existing target to it** before
+  it opens the file (`set_extension` cuts the path at its last `.`), and it
+  creates no directory. `reu_save_to_file` lists the directory first and
+  refuses when the target or that `.bu` name (`reu_backup_path(path)`) is
+  there, so it never deletes or renames a file it did not create; the file
+  name must have an extension other than `.bu`. A save is never cut short:
+  after a `TimeoutError` (which resets the 6510, as for every routine) the
+  firmware may still be writing, so the file is neither fetched nor deleted.
+- **`GeoRAM Mode` passes the firmware's own check** (it tests the item for
+  non-zero) although no REU is on the bus. The pair requires `Enabled`.
+
+The pair also refuses unless `REU Preload Offset` reads `0 KB`; it does not
+write that item. It enables nothing: `set_reu`, `enable_uci` and
+`enable_ftp_service` are the caller's. The rules are those of the `storage_*`
+helpers (the `DeviceLock`, never `/Temp` or `/Flash`, a directory below the
+volume that the caller names and that exists) and of `uci_control_command`
+(BASIC prompt, Command Interface enabled, no disk or tape I/O in progress).
+
+Cost on leak-prone firmware: zero `/Temp` attachments. The routine goes
+through `transport.write_memory`, the config reads and writes carry no body,
+and the file moves over FTP, which writes straight to the named volume.
+
+The default timeout (`REU_FILE_TIMEOUT`, 120 s) is not measured; no transfer
+has been timed through the harness.
+
+**The C64 Ultimate.** Both commands, the same status strings and the same
+use of `REU Preload Image` are in the public `u64ii` branch of
+GideonZ/1541ultimate (`49dce4415`). There the file is read or written in one
+call rather than in slices, a load cannot be stopped, and the reply buffer is
+not cleared when the REU is disabled. Whether the 1.1.0 release matches that
+branch was not established from public sources.
 
 ## How the 6502 routine is dispatched
 
