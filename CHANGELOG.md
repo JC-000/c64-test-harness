@@ -165,7 +165,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   one the driver cannot drive further is left open and raises
   `TapeCaptureSessionStuckError`, and no other session finishes for either
   (`tape_capture_in_progress(host)` returns a capture this process still
-  holds); the
+  holds; two recovery calls live in `c64_test_harness.backends.ultimate64_tape`
+  only and are not package-root exports: `tape_abandon_left_open(host)` and
+  the driver method `Ultimate64TapeMenu.finish_orphaned_capture()`); the
   recorder's "Error during tape capture." popup is answered and raised as
   `TapeCaptureFailedError`), `tape_play` / `tape_stop`, and
   `tape_load_and_verify` (type `LOAD`, start the tape, wait the load out,

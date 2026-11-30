@@ -101,9 +101,9 @@ Ultimate-II+ or a 1541 Ultimate-II, so its REST transport,
 handling are unproven there.
 
 The menu names and the recorder's behaviour are read from the 1541ultimate
-source at `69a5f83eb` (a working tree on a development branch of the 3.x
-line; the tape files were not compared with a release tag). The offline
-tests run against a fake built from that reading.
+source at upstream commit `cc4af99e5` (the tape files were not compared with
+a release tag), except where upstream master `9709c50b2` is named. The
+offline tests run against a fake built from that reading.
 `tests/test_tape_vice_live.py` checks the TAP encoder and the stimulus
 against a real KERNAL under VICE: 2 passed in 6.7 s, run alone on 2026-11-30
 (macOS, x64sc, VICE 3.10), and it passed inside each full-suite run before
@@ -124,6 +124,8 @@ commit.
 | `tape_capture_cancel` (#594) | `c64_test_harness.backends.ultimate64_tape` (package-root exports) |
 | `build_tap_from_prg`, `parse_tap`, `build_tap`, `decode_tap_blocks`, `tape_test_program` | `c64_test_harness.tape` (package-root exports) |
 | `build_tape_pulse_stimulus`, `start_tape_stimulus`, `run_tape_stimulus`, `cassette_buffer_reserved` | `c64_test_harness.tape` (package-root exports) |
+| `tape_capture_in_progress` | `c64_test_harness.backends.ultimate64_tape` (package-root export) |
+| `tape_abandon_left_open`; `Ultimate64TapeMenu.finish_orphaned_capture` (a driver method) | `c64_test_harness.backends.ultimate64_tape` only: recovery calls, **not** package-root exports |
 
 ## Rules the helpers enforce
 
@@ -182,7 +184,7 @@ commit.
 | Tape, a tape playing | `Pause Tape Playback` | `tape_controller.cc:77` |
 | Tape, a tape paused | `Resume Tape Playback`, `Stop Tape Playback` | `tape_controller.cc:78-79` |
 | a `.tap` file's context menu | `Enter (index)`, `Run Tape`, `Write to Tape`, `Start Tape` | `filetype_tap.cc:153-159` |
-| name prompt | `Give name for tap file..` (22 characters) | `tape_recorder.cc:382` |
+| name prompt | `Give name for tap file..` (22 characters) | `tape_recorder.cc:335` (`:382` at upstream master `9709c50b2`) |
 | name prompt, cancelled | RUN/STOP (`$11`): no file, no capture | `ui_elements.cc:438-440`, `tape_recorder.cc:382-383` (upstream master `9709c50b2`) |
 | after Finish | popup `Tape capture stopped.` (Ok) | `tape_recorder.cc:75` |
 | a capture error | popup `Error during tape capture.` (Ok), from the recorder's own task | `tape_recorder.cc:327` (upstream master `9709c50b2`) |
@@ -263,7 +265,8 @@ when this was written) reports, for upstream master `9709c50b2`:
   one and never clears it (`tape_recorder.cc:60-62`);
 - a Remote Menu session deletes its user interface when the session ends
   (`socket_gui.cc:205`);
-- a Finish sent over the UCI (`CTRL_CMD_FINISH_CAPTURE`) has no user interface
+- a Finish sent over the UCI (`CTRL_CMD_FINISH_CAPTURE`, the firmware's name
+  for control-target command `$03`; the harness has no constant for it) has no user interface
   of its own, so it uses the stored one; and the recorder's task uses the
   same pointer for the `Error during tape capture.` popup
   (`tape_recorder.cc:324-327`), which a FIFO overflow, a failed write or a
@@ -318,7 +321,9 @@ under that popup. A session no handle owns (a start or a
 `tape_capture_cancel` that stopped before the name's ENTER, an orphan finish)
 that has that popup on it gets one `o`, as a finish gives it, and is closed
 only if the popup is then gone; if it stays, the session is left open, the
-log says so, and `tape_abandon_left_open(host)` is its explicit close. While
+log says so, and
+`c64_test_harness.backends.ultimate64_tape.tape_abandon_left_open(host)` (not
+a package-root export) is its explicit close. While
 a capture is recording or stuck the process itself holds the handle
 (`tape_capture_in_progress(host)` returns it, under any spelling or listed
 alias of the device, as the `DeviceLock` keys it), so a handle the caller
@@ -407,7 +412,8 @@ under that popup, whether a stuck handle holds it or nobody does, it refuses
 on that device, under any spelling or alias, before any connection. A handle
 stuck under the error popup keeps new captures on that device refused for
 the life of the process, unless `cap.abandon()` is called; for a session
-nobody owns the call is `tape_abandon_left_open(host)`. Answering the popup
+nobody owns the call is
+`c64_test_harness.backends.ultimate64_tape.tape_abandon_left_open(host)`. Answering the popup
 at the device lets the recorder go on, but the process keeps refusing until
 one of those calls or its end. Another process is not told any of this.
 
@@ -421,7 +427,8 @@ who is the one who can stop the C64 writing pulses first. Choose one:
   user interface live while you do it, but if that session sits on one of the
   recorder's popups the Finish may be silently not executed (see above): then
   `cap.abandon()` first.
-- call `Ultimate64TapeMenu(host).finish_orphaned_capture()`. By the source a
+- call `Ultimate64TapeMenu(host).finish_orphaned_capture()` (a method of the
+  driver class, not a package-root function). By the source a
   Finish chosen in a Remote Menu session carries that session's user
   interface and the recorder stores it before the Finish branch uses it
   (`tape_recorder.cc:60-63`), so that Finish shows its popup on a live
@@ -453,9 +460,9 @@ who is the one who can stop the C64 writing pulses first. Choose one:
 - After every capture and every cancelled capture the stored pointer remains,
   because every session ends eventually. By the issue, the uses are a UCI
   Finish and the capture-error popup; nothing in the tape helpers sends the
-  first, and no capture runs to reach the second. Do not send
-  `CTRL_CMD_FINISH_CAPTURE` with `uci_control_command` after a capture or a
-  cancel made over the Remote Menu.
+  first, and no capture runs to reach the second. Do not send the firmware's
+  finish command (control-target command `$03`) with `uci_control_command`
+  after a capture or a cancel made over the Remote Menu.
 - A capture error while the session is open is shown on that session by the
   recorder's own task, while the session's own task runs the browser on the
   same screen and keyboard. Whether that is safe is not established: #1166
@@ -546,8 +553,8 @@ Choosing the capture item is a tape command, so the recorder stores this
 call's session before the prompt opens, and the session is closed when the
 call returns (GideonZ/1541ultimate#1166). Nothing records, so nothing uses
 the stored pointer by itself. On firmware without #1167, do not follow a
-cancel with a UCI `CTRL_CMD_FINISH_CAPTURE`: that sequence is the issue's
-reproduction.
+cancel with the UCI finish command (the firmware's control-target command
+`$03`): that sequence is the issue's reproduction.
 
 ## Playing a tape and proving it
 
@@ -606,10 +613,15 @@ What runs between a capture's start and its Finish, in the helpers:
 | `TapeCaptureSession.finish`: Finish and its popup | telnet, the capture's session |
 
 After the Finish: a fresh telnet session confirms that recording ended, the
-capture's session is closed, then FTP lists the directory and reads the file. Between `Start Tape` and the
-tape's stop, `tape_load_and_verify` makes telnet calls and sleeps; its two
-clearing writes and the typed `LOAD` come before the tape starts and
-`verify_load` after it has stopped.
+capture's session is closed, then FTP lists the directory and reads the file.
+
+For a load, the window is the KERNAL's cassette I/O, not the tape's playing
+time. Between `Start Tape` and the end of its computed wait,
+`tape_load_and_verify` makes telnet calls and sleeps; its two clearing writes
+and the typed `LOAD` come before the tape starts, and `verify_load` reads
+after the wait. With the default `stop_after=True` the tape has been stopped
+by then. With `stop_after=False` it may still be playing its trailer while
+`verify_load` reads: the load itself is over, the tape is not.
 
 ## The cassette buffer and `MemoryPolicy`
 

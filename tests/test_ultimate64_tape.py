@@ -2,7 +2,7 @@
 
 Functional: the tape helpers are run against ``tests/remote_menu_fake.py``
 with ``tape=True``. That part of the fake is built from the firmware source
-(69a5f83eb), not from recorded device bytes: it shows what the driver does
+(1541ultimate upstream cc4af99e5), not from recorded device bytes: it shows what the driver does
 with the menus as read, not that a device draws them this way.
 ``tests/test_tape_live.py`` is the device check.
 

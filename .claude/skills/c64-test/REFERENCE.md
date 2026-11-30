@@ -836,7 +836,7 @@ Ultimate 64-II on firmware 3.15a offer a capture item (on the Ultimate
 64-II the driver first answered a "SID changed. Please review settings" popup
 with Ok), the Ultimate 64-II's player is unmeasured, and other Ultimate 64 family products are unknown. A device that
 offers neither gets `TapeUnsupportedError` (`.product` names it). Source-read
-at 1541ultimate `69a5f83eb`. Run on one device: `tests/test_tape_live.py` on an
+at 1541ultimate upstream `cc4af99e5`. Run on one device: `tests/test_tape_live.py` on an
 Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress
 firmware build carrying the fix proposed in GideonZ/1541ultimate#1167 (a
 capture started and finished on one session; a played `.tap` loaded); not on

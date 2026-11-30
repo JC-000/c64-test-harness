@@ -52,7 +52,8 @@ What it models, and where each behaviour comes from:
   ones the 1541ultimate lane recorded on the U64E (3.15a,
   ``lanes/async-impl/printer-uaf/hw-uaf-probe.log``, 2026-11-13).
 
-* **Tape** (#584; **source-read at 69a5f83eb, not recorded from a device**):
+* **Tape** (#584; **source-read at 1541ultimate upstream cc4af99e5, not recorded
+  from a device**):
   the ``Tape`` task category and its six actions (``TapeController`` /
   ``TapeRecorder`` ``create_task_items`` and ``update_task_items``), the
   recorder's file-name prompt (``UIStringBox``: a 27x5 window, the prompt on
@@ -128,7 +129,7 @@ UPDATE_EXTENSIONS = ("U64", "UE2", "CFW")
 STILL_PRINTING = "The page is still printing.\nIt is saved when it is done."
 ESP_ACTION = "Flash into ESP32"
 #: Tape strings, read from tape_recorder.cc / tape_controller.cc /
-#: filetype_tap.cc at 69a5f83eb (source-read, not recorded).
+#: filetype_tap.cc at 1541ultimate upstream cc4af99e5 (source-read, not recorded).
 TAPE_PROMPT = "Give name for tap file.."
 TAPE_STOPPED = "Tape capture stopped."
 #: ``TapeRecorder::poll``, ``tape_recorder.cc:327`` at upstream master 9709c50b2.

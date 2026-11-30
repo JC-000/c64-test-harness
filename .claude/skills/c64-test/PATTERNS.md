@@ -1324,7 +1324,7 @@ cannot tell "unsupported" from "idle". A directory the firmware will not
 write to also reads as unsupported unless you pass `tap_path=`; then a device
 with a player and no capture item raises `TapeCaptureNotOfferedError` (the
 directory is not writable, or the build has no recorder). **Source-read (menu names from
-1541ultimate `69a5f83eb`), and run on one device:** `tests/test_tape_live.py` on an
+1541ultimate upstream `cc4af99e5`), and run on one device:** `tests/test_tape_live.py` on an
 Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress firmware build
 carrying the fix proposed in GideonZ/1541ultimate#1167 (a capture started and finished on one
 session; a played `.tap` loaded). Not run on the Ultimate 64-II, on released firmware, or on

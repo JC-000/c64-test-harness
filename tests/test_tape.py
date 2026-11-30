@@ -51,6 +51,10 @@ def test_pulses_decode_overflows_by_version():
     v0 = tp.parse_tap(tp.build_tap(bytes([0x30, 0x00, 0x42]), version=0))
     assert v0.pulses() == [0x30 * 8, 2048, 0x42 * 8]
     assert v1.duration_seconds(1000) == pytest.approx((0x30 * 8 + 10000 + 0x42 * 8) / 1000)
+    # All three bytes of a v1 overflow count: 00 | 01 00 01 is 65537 cycles.
+    long = tp.parse_tap(tp.build_tap(bytes([0x00, 0x01, 0x00, 0x01, 0x30]), version=1))
+    assert long.pulses() == [65537, 0x30 * 8]
+    assert long.duration_seconds(1000) == pytest.approx((65537 + 0x30 * 8) / 1000)
 
 
 def test_a_truncated_overflow_is_dropped_not_misread():

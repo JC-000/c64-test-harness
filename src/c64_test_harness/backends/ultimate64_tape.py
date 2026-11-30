@@ -67,7 +67,8 @@ that had one and never clears it (``tape_recorder.cc:60-62``); a Remote
 Menu session deletes its user interface when the session ends
 (``socket_gui.cc:205``); the recorder then uses the stored pointer for a
 Finish that has no user interface of its own (the UCI
-``CTRL_CMD_FINISH_CAPTURE``) and, from its own task, for the "Error during
+``CTRL_CMD_FINISH_CAPTURE``, which is the firmware's name for control-target
+command ``$03``, not a harness constant) and, from its own task, for the "Error during
 tape capture." popup (``tape_recorder.cc:324-327``). The sequence was not
 run on hardware without the fix, so what the call on freed memory does on
 a device is not known. So :class:`TapeCaptureSession` keeps the session
@@ -115,7 +116,7 @@ Tape, a tape paused          ``Resume Tape Playback``,                   ``tape_
                              ``Stop Tape Playback``
 a ``.tap`` file's menu       ``Enter (index)``, ``Run Tape``,            ``filetype_tap.cc:153-159``
                              ``Write to Tape``, ``Start Tape``
-name prompt                  ``Give name for tap file..``                ``tape_recorder.cc:382``
+name prompt                  ``Give name for tap file..``                ``tape_recorder.cc:335``
 name prompt, cancelled       RUN/STOP (``$11``): no file, no capture     ``ui_elements.cc:438-440``,
                                                                          ``tape_recorder.cc:382-383``
                                                                          (upstream master 9709c50b2)
@@ -187,9 +188,9 @@ How the firmware behaves, as read:
   refuses them the call stops before the ``LOAD`` is typed.
 
 **Evidence.** Every menu name, prompt and popup above is read from the
-1541ultimate source tree at 69a5f83eb (a working tree on a development
-branch of the 3.x Ultimate line; the tape files were not compared with a
-release tag), except where upstream master 9709c50b2 is named. Device
+1541ultimate source at upstream commit cc4af99e5 (the tape files were not
+compared with a release tag), except where upstream master 9709c50b2 is
+named. Device
 contact so far: the read-only support check described above, and one run
 of :func:`tape_capture_cancel` (2026-11-29, n=1, an Ultimate 64 Elite,
 firmware 3.15a, core 1.50, running a work-in-progress firmware build
@@ -1062,7 +1063,8 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
             _LEFT_OPEN.setdefault(_held_key(self.host), []).append(sess)
         _log.error("Remote Menu on %s: %s: the recorder's %r popup is still on the session "
                    "after one 'o'; the session is LEFT OPEN, and no capture is started on "
-                   "this device until tape_abandon_left_open() or the end of this process",
+                   "this device until c64_test_harness.backends.ultimate64_tape."
+                   "tape_abandon_left_open() or the end of this process",
                    self.host, what, CAPTURE_ERROR)
 
     def error_popup_showing(self, sess: Any) -> bool:
@@ -2064,7 +2066,8 @@ def _refuse_under_recorder_popup(host: str, what: str) -> None:
             "which did not go away after one 'o'. By the firmware source that popup "
             "keeps the recorder's own task waiting, and that task is what writes a "
             "capture out, so a capture started now would not be written correctly. "
-            "Answer the popup at the device, or call tape_abandon_left_open(host) "
+            "Answer the popup at the device, or call c64_test_harness.backends."
+            "ultimate64_tape.tape_abandon_left_open(host) "
             "(read its docstring), or end this process.")
 
 
@@ -2171,8 +2174,9 @@ def tape_capture_cancel(host: str, directory: str, *,
     session's user interface before the prompt opens, and the session is
     closed when this returns. Nothing records, so nothing uses it by
     itself; but on firmware without #1167 do not follow this call with a
-    UCI ``CTRL_CMD_FINISH_CAPTURE`` (:func:`uci_control_command`), which
-    brings no user interface of its own and uses the stored one. That
+    UCI finish command (the firmware's control-target command ``$03``,
+    sent with :func:`uci_control_command`; the harness has no constant for
+    it), which brings no user interface of its own and uses the stored one. That
     sequence is the issue's own reproduction.
 
     :raises TapeUnsupportedError: the directory lists no Tape category.

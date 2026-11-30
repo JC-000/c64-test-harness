@@ -274,7 +274,8 @@ _TEXT_CHARS = frozenset(
 #: ``software/io/c64/keyboard.h:27``), and the telnet keyboard hands that byte
 #: on unchanged (``Keyboard_VT100::getch``,
 #: ``software/io/stream/keyboard_vt100.cc:48-49``). Read at 1541ultimate
-#: upstream master 9709c50b2; never sent to a device. ``ESC`` cancels too but
+#: upstream master 9709c50b2, and sent on an Ultimate 64 Elite, where it
+#: cancelled the box (``docs/tape.md`` § "Evidence grade"). ``ESC`` cancels too but
 #: is not used: alone on a telnet stream it is the start of a key sequence.
 _BOX_CANCEL = b"\x11"
 
