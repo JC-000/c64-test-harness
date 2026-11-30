@@ -286,6 +286,11 @@ class FakeUltimate:
         session (a write that failed while the capture was being ended:
         ``end_capture`` leaves the error for the task to show,
         ``tape_recorder.cc:292-293`` and ``:322-327`` at 9709c50b2).
+    :param error_popup_ignores_ok: the ``o`` sent to the recorder's error
+        popup does not reach it. On the firmware that popup is run by the
+        recorder's task while the session's own task also reads the
+        session's keys; which of them gets a key is not established. This
+        models the case where the popup does not.
     :param capture_message: a popup that opens on the committing session
         right after a capture has started (a queued device message the
         browser shows next): the capture is recording all the same.
@@ -354,6 +359,7 @@ class FakeUltimate:
         finish_popup: str | None = TAPE_STOPPED,
         finish_error_follows: bool = False,
         capture_message: str | None = None,
+        error_popup_ignores_ok: bool = False,
         tap_start: str = "ok",
         box_drops: str = "",
         tape_category_runs_capture: bool = False,
@@ -433,6 +439,7 @@ class FakeUltimate:
         self.finish_popup = finish_popup
         self.finish_error_follows = finish_error_follows
         self.capture_message = capture_message
+        self.error_popup_ignores_ok = error_popup_ignores_ok
         self.tap_start = tap_start
         self.box_drops = box_drops
         self.tape_category_runs_capture = tape_category_runs_capture
@@ -793,6 +800,8 @@ class _Session:
             return
         self.log.keys.append(name)
         if self.popup is not None:
+            if self.popup[0] == TAPE_ERROR and self.dev.error_popup_ignores_ok:
+                return
             if name == "o" and "Ok" in self.popup[1]:
                 self.popup, self.next_popup = self.next_popup, None
                 if self.popup_esp:

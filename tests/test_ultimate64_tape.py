@@ -123,6 +123,9 @@ def make(monkeypatch):
     _OPENED.clear()
     for cap in list(ut._HELD.values()):
         cap.abandon()
+    for sess in list(ut._LEFT_OPEN):
+        sess.close()
+    ut._LEFT_OPEN.clear()
     for f in fakes:
         for s in f.sessions:
             assert set(s.keys) <= _NAV_KEYS | _TEXT, f"disallowed key sent: {s.keys}"
@@ -1691,11 +1694,253 @@ def test_a_forked_child_does_not_inherit_the_held_capture(make, held):
         warnings.simplefilter("ignore")             # fork in a process with threads
         pid = os.fork()
     if pid == 0:
-        # The child: it must not find, and so cannot drive, the parent's session.
-        os._exit(0 if ut.tape_capture_in_progress(HOST) is None else 3)
+        # The child: it must not find, and so cannot drive, the parent's
+        # session. Whatever happens, it leaves here and runs no more tests.
+        code = 4
+        try:
+            code = 0 if ut.tape_capture_in_progress(HOST) is None else 3
+        finally:
+            os._exit(code)
     _, status = os.waitpid(pid, 0)
     assert os.waitstatus_to_exitcode(status) == 0
     # The parent still holds it, and the connection is still up.
     assert ut.tape_capture_in_progress(HOST) is cap and cap.session_open()
     assert not fake.sessions[owner].ended
     assert cap.finish().was_recording
+
+
+# ---------------------------------------------------------------------------
+# The recorder's own popup: never closed over, and a failed capture stays failed
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kw,oks", [({"finish_error_follows": True}, 2),
+                                    ({"finish_popup": rmf.TAPE_ERROR}, 1)],
+                         ids=["stopped-then-error", "error-alone"])
+def test_an_error_popup_that_stays_after_finish_is_not_closed_over_and_is_not_ok(
+        make, held, kw, oks):
+    """The Finish took, the recorder then reported an error, and the one
+    ``o`` for that popup did not reach it."""
+    fake, menu, storage = make(error_popup_ignores_ok=True,
+                               capture_data=bytes([0x30]) * 8, **kw)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    with pytest.raises(Ultimate64RemoteMenuError, match="not pressing again") as err:
+        cap.finish()
+    _no_orphan(fake)
+    # Nothing records any more, but the recorder's popup is on the session:
+    # the harness does not close the session under it.
+    assert fake.recording is None and not fake.sessions[owner].ended
+    assert cap.state == "stuck" and cap.session_open()
+    assert err.value.enter_sent is True and err.value.capture_error == rmf.TAPE_ERROR
+    for _ in range(2):                              # however often it is asked
+        with pytest.raises(ut.TapeCaptureFailedError) as failed:
+            cap.finish()
+        assert failed.value.popup == rmf.TAPE_ERROR and failed.value.session_open is True
+        res = failed.value.result
+        assert res.capture_error == rmf.TAPE_ERROR and not res.ok and res.was_recording
+    gc.collect()
+    time.sleep(0.2)
+    assert not fake.sessions[owner].ended and cap.state == "stuck"
+    assert _keys(fake, owner).count("o") == oks and _finish_enters(fake) == 1
+    held_open = cap._sess
+    cap.abandon()                                   # the caller's call, and only the caller's
+    assert held_open.closed
+
+
+def test_an_error_answered_before_a_later_failure_still_fails_the_capture(make, held,
+                                                                         monkeypatch):
+    """The error popup was read and answered, then something else failed
+    after the Finish ENTER. The session may be closed (nothing records, no
+    recorder popup is up); the capture is still a failed one."""
+    fake, menu, storage = make(finish_popup=rmf.TAPE_ERROR)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    real = menu._answer_recorder_popup
+
+    def answer_then_fail(sess, popup, what):
+        real(sess, popup, what)
+        raise RemoteMenuUnexpectedScreenError("something else went wrong")
+
+    monkeypatch.setattr(menu, "_answer_recorder_popup", answer_then_fail)
+    with pytest.raises(RemoteMenuUnexpectedScreenError, match="something else"):
+        cap.finish()
+    _wait(lambda: fake.sessions[owner].ended)       # closed: nothing records, no popup
+    assert cap.state == "finished"
+    with pytest.raises(ut.TapeCaptureFailedError) as failed:
+        cap.finish()
+    assert failed.value.popup == rmf.TAPE_ERROR and not failed.value.result.ok
+
+
+def test_a_lock_lost_at_the_check_after_a_post_enter_failure_is_not_nothing_sent(
+        make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+
+    def lose_the_lock(sess, popup, what):
+        held.release()
+        raise RemoteMenuUnexpectedScreenError("the popup is still showing")
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(menu, "_answer_recorder_popup", lose_the_lock)
+            with pytest.raises(Ultimate64RemoteMenuError) as err:
+                cap.finish()
+        assert isinstance(err.value, ut.TapeCaptureSessionStuckError)
+        assert err.value.enter_sent is True and cap.state == "stuck"
+        assert not fake.sessions[owner].ended
+    finally:
+        assert held.acquire(timeout=5)
+    assert cap.finish().was_recording               # settled by a fresh connection
+    assert _finish_enters(fake) == 1
+
+
+def test_an_interrupt_after_the_finish_enter_can_still_be_settled_and_never_resends(
+        make, held, monkeypatch):
+    fake, menu, storage = make(capture_data=bytes([0x30]) * 8)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+
+    def interrupted(sess, timeout, *, expected):
+        _wait(lambda: fake.recording is None)       # the Finish has taken
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(menu, "_await_popup", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            cap.finish()
+    _no_orphan(fake)
+    assert cap.state == "stuck" and not fake.sessions[owner].ended
+    res = cap.finish()                              # a fresh connection: nothing records
+    assert res.was_recording and res.status == "ok" and cap.state == "finished"
+    assert _finish_enters(fake) == 1
+
+
+def test_an_interrupt_before_the_finish_enter_is_never_settled_by_a_status_read(
+        make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+
+    def interrupted(sess, label, what):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(menu, "_highlight", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            cap.finish()
+    fake.recording = None                           # even if nothing records by now
+    sessions = len(fake.sessions)
+    with pytest.raises(ut.TapeCaptureSessionStuckError):
+        cap.finish()
+    assert len(fake.sessions) == sessions and _finish_enters(fake) == 0
+
+
+def test_an_orphan_finish_does_not_close_its_session_under_the_recorders_popup(make, held):
+    fake, menu, storage = make(finish_error_follows=True, error_popup_ignores_ok=True)
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    fake.drop_session(owner)
+    _wait(lambda: fake.sessions[owner].ended)
+    with pytest.raises(ut.TapeCaptureSessionLostError):
+        cap.finish()
+    with pytest.raises(Ultimate64RemoteMenuError, match="not pressing again"):
+        menu.finish_orphaned_capture()
+    gc.collect()
+    time.sleep(0.2)
+    finisher = fake.capture_finished_by
+    assert finisher != owner and not fake.sessions[finisher].ended
+    for s in list(ut._LEFT_OPEN):                   # the test's own cleanup
+        s.close()
+    ut._LEFT_OPEN.clear()
+
+
+def test_the_recorders_error_popup_at_a_start_is_not_closed_over(make, held):
+    """Nothing records, but that popup is not the starting command's own."""
+    fake, menu, storage = make(capture_error=rmf.TAPE_ERROR)
+    cap = ut.tape_capture(HOST, "/USB1/Backups", "cap", menu=menu)
+    with pytest.raises(ut.TapeMenuRejectedError):
+        cap.start()
+    gc.collect()
+    time.sleep(0.2)
+    assert fake.recording is None and cap.state == "stuck" and cap.session_open()
+    assert not any(s.ended for s in fake.sessions if s.commits)
+
+
+def test_an_answered_error_survives_a_lock_lost_before_the_check(make, held, monkeypatch):
+    """Stuck first (the lock went after the Finish ENTER), settled later by a
+    fresh connection: the error the session had read is still the outcome."""
+    fake, menu, storage = make(finish_popup=rmf.TAPE_ERROR)
+    cap = _started(fake, menu)
+    try:
+        with monkeypatch.context() as m:
+            _lose_the_lock_after_the_finish_enter(menu, held, m)
+            with pytest.raises(ut.TapeCaptureSessionStuckError) as err:
+                cap.finish()
+        assert err.value.capture_error == rmf.TAPE_ERROR
+    finally:
+        assert held.acquire(timeout=5)
+    with pytest.raises(ut.TapeCaptureFailedError) as failed:
+        cap.finish()
+    assert failed.value.popup == rmf.TAPE_ERROR and failed.value.session_open is False
+    assert cap.state == "finished" and not failed.value.result.ok
+    assert _finish_enters(fake) == 1
+
+
+def test_an_error_popup_that_arrives_after_the_finish_went_well_is_not_closed_over(
+        make, held, monkeypatch):
+    fake, menu, storage = make()
+    cap = _started(fake, menu)
+    owner = fake.capture_started_by
+    real = menu._finish_on
+
+    def finish_then_popup(*a, **kw):
+        out = real(*a, **kw)
+        fake.popup_on_session(owner, rmf.TAPE_ERROR)    # the recorder's task, a moment later
+        time.sleep(0.3)
+        return out
+
+    with monkeypatch.context() as m:
+        m.setattr(menu, "_finish_on", finish_then_popup)
+        with pytest.raises(ut.TapeCaptureSessionStuckError) as err:
+            cap.finish()
+    assert err.value.capture_error == rmf.TAPE_ERROR and err.value.enter_sent is True
+    gc.collect()
+    time.sleep(0.2)
+    assert not fake.sessions[owner].ended and cap.state == "stuck"
+    with pytest.raises(ut.TapeCaptureFailedError) as failed:
+        cap.finish()
+    assert failed.value.session_open is True and not fake.sessions[owner].ended
+
+
+def _left_open(fake):
+    gc.collect()
+    time.sleep(0.2)
+    open_now = [s for s in fake.sessions if "ENTER" in s.keys and not s.ended]
+    for s in list(ut._LEFT_OPEN):                   # the test's own cleanup
+        s.close()
+    ut._LEFT_OPEN.clear()
+    return open_now
+
+
+def test_a_start_that_stops_at_the_recorders_error_popup_does_not_close_under_it(make, held):
+    """An error an earlier capture left unshown appears on the session that
+    sends the recorder its next command, here over the name prompt."""
+    fake, menu, storage = make(popup_after_chars=(1, rmf.TAPE_ERROR))
+    with pytest.raises(RemoteMenuUnexpectedScreenError):
+        _start(menu, "/USB1/Backups", "cap")
+    assert fake.recording is None and len(_left_open(fake)) == 1
+
+
+def test_a_cancel_that_meets_the_recorders_error_popup_does_not_close_under_it(make, held):
+    fake, menu, storage = make(capture_prompt=f"popup:{rmf.TAPE_ERROR}")
+    with pytest.raises(ut.TapeMenuRejectedError):
+        ut.tape_capture_cancel(HOST, "/USB1/Backups", menu=menu)
+    assert fake.recording is None and len(_left_open(fake)) == 1
+
+
+def test_any_other_popup_before_the_names_enter_still_closes_the_session(make, held):
+    fake, menu, storage = make(popup_after_chars=(1, "Something else"))
+    with pytest.raises(RemoteMenuUnexpectedScreenError):
+        _start(menu, "/USB1/Backups", "cap")
+    _wait(lambda: all(s.ended for s in fake.sessions))
+    assert ut._LEFT_OPEN == []

@@ -1372,7 +1372,8 @@ Rules:
   finishes, and the capture may still be recording (`docs/tape.md`
   § "One session per capture" has the ways out). If entering the `with` raised
   after the capture began, `tape_capture_in_progress(host)` returns the handle. `Error during tape capture.`
-  on the session is answered with Ok and raised as `TapeCaptureFailedError`.
+  on the session is answered with one Ok and raised as `TapeCaptureFailedError`;
+  while it stays on the session the session is never closed by the harness.
   Never send a UCI Finish (`uci_control_command`) after a Remote Menu capture
   or cancel on firmware without #1167.
 - **No memory write inside a capture either (#573).** Like a read, a REST write stops

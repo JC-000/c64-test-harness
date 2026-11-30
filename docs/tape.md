@@ -291,8 +291,15 @@ device has closed it.
 records behind it: after its own Tape menu offered no Finish, or after a
 fresh connection showed that recording ended (and, at a start the firmware
 answered with a popup, after a fresh connection showed no capture). A session
-that is already gone is closed too. `cap.abandon()` is the one call that
-closes a connected session over a capture that may still be recording. While
+that is already gone is closed too. **While the recorder's
+`Error during tape capture.` popup is on the session, the handle does not
+close it at all**, whatever a fresh connection shows: that popup is not the
+session's own command's (see below). `cap.abandon()` is the one call that
+closes a connected session over a capture that may still be recording, or
+under that popup. The same holds for a session no handle owns (a start or a
+`tape_capture_cancel` that stopped before the name's ENTER, an orphan
+finish): if that popup is on it, it is left open until the process ends, and
+the log says so. While
 a capture is recording or stuck the process itself holds the handle
 (`tape_capture_in_progress(host)` returns it, under any spelling or listed
 alias of the device, as the `DeviceLock` keys it), so a handle the caller
@@ -326,13 +333,29 @@ a second time, and a fresh connection decides what happens to the session:
 
 - it shows nothing recording: the capture is over, the session is closed, and
   the failure is raised (`enter_sent` true). `cap.finish()` then reports the
-  file.
+  file. What the session had read before the failure is kept: if it had read
+  the recorder's error popup, `cap.finish()` raises `TapeCaptureFailedError`,
+  never a result that reads `ok`.
 - it still shows a capture, or it cannot be asked (no lock, no connection):
   `TapeCaptureSessionStuckError` with `enter_sent` true (a Finish that simply
   did not take raises `RemoteMenuVerifyError`), session left open, state
   `stuck`. A later `cap.finish()` asks a fresh connection again and, once it
   shows nothing recording, closes the session and reports the file. It does
   not send Finish again.
+
+The exception is the recorder's error popup. If `Error during tape capture.`
+is still on the session (the one `o` did not make it go away, or it arrived
+after everything else had gone well), the session is left open and `stuck`
+even though nothing records: `TapeCaptureSessionStuckError` with
+`capture_error` set, and from then on `cap.finish()` raises
+`TapeCaptureFailedError` with `session_open` true and the file in `.result`.
+Why: by the source (upstream master `9709c50b2`) that popup is shown by the
+recorder's own task on the session's user interface
+(`tape_recorder.cc:322-329`), and closing the session deletes that user
+interface (`socket_gui.cc:205`); #1167 lists popups from the recorder's task
+on a telnet session, which can outlive that session, among what it does not
+cover. What closing under it does on a device is not known, so the harness
+does not do it; `cap.abandon()` does, on the caller's word.
 
 A lock that is missing when `finish()` is called is the only case reported as
 "nothing sent" (`RemoteMenuLockError`).
@@ -346,8 +369,12 @@ file-error popups of a capture start, `tape_recorder.cc:393` and `:398`;
 `Tape capture stopped.`, `:75`) are shown with that lock held. So while a
 session is left open on one of those popups, a Finish from the device's own
 menu, a Finish from another session and a new capture can all be silently
-not executed. That is why the handle closes such a session as soon as a fresh
-connection shows nothing recording, and it bears on the choices below.
+not executed. That is why the handle closes a session that sits on one of
+those popups, which are its own command's, as soon as a fresh connection
+shows nothing recording. `Error during tape capture.` is not one of them: the
+recorder's task shows it outside any command (`tape_recorder.cc:322-329`), so
+by the source it does not hold that lock, and the session under it is left
+open. Both bear on the choices below.
 
 In both cases the capture was not shown finished and may still be recording;
 `tape_status(host)` says. The handle does **not** finish it from a new
@@ -378,13 +405,16 @@ who is the one who can stop the C64 writing pulses first. Choose one:
 - A process that ends while a capture is still recording or stuck ends the
   session with it. That includes a capture the handle could not finish (no
   lock, a stuck session) and nobody finished at the device before the exit.
-- A session left open on one of the recorder's own popups can keep every
-  other recorder command out until it is closed (source-read, not measured;
-  see "A stuck session can keep the recorder's other commands out"). The
-  handle leaves a session open only while a capture still shows, or cannot
-  be asked about; then the choice between an open session that may block the
-  recorder and a closed one that leaves the recorder a deleted user
-  interface is the caller's (`cap.abandon()`).
+- A session left open on a popup that a recorder command shows can keep
+  every other recorder command out until it is closed (source-read, not
+  measured; see "A stuck session can keep the recorder's other commands
+  out"). The handle leaves a session open only while a capture still shows,
+  cannot be asked about, or the recorder's error popup is on it; then the
+  choice between an open session and a closed one is the caller's
+  (`cap.abandon()`).
+- A session that sits under the recorder's `Error during tape capture.` popup
+  when it ends (the process exits, the device drops it, `cap.abandon()`) is
+  the case #1167 says it does not cover. The harness never ends it by itself.
 - After every capture and every cancelled capture the stored pointer remains,
   because every session ends eventually. By the issue, the uses are a UCI
   Finish and the capture-error popup; nothing in the tape helpers sends the
@@ -398,7 +428,8 @@ who is the one who can stop the C64 writing pulses first. Choose one:
   session, which can outlive that session, among what it does not cover. The
   driver answers the popup with one `o` before any other key and raises
   `TapeCaptureFailedError`; if the popup is still there after that one key it
-  stops (which task read the key is not known).
+  stops (which task read the key is not known) and leaves the session open
+  under it.
 
 ### The stimulus
 
