@@ -2367,7 +2367,8 @@ class Ultimate64Client:
         without the block), and ``Ultimate64ProtocolError`` on an answer of
         another shape.
 
-        Source-read at upstream master; see ``backends/ultimate64_input.py``.
+        Read from upstream source and run on one device; the evidence is in
+        ``backends/ultimate64_input.py``.
         """
         return self._input_request("GET")
 
@@ -2446,7 +2447,9 @@ class Ultimate64Client:
         """Press and let go of up to eight keys together: a real matrix
         press (``keyboard_tap("left_shift", "a")``), which :meth:`send_text`
         cannot do.  The firmware queues taps and plays them out after the
-        call returns, about 60 ms per key by source.  ``restore`` taps the
+        call returns, about 60 ms per key by source (seven tapped keys were
+        typed at the BASIC prompt on an Ultimate 64 Elite, 2026-11-30, n=2
+        runs; the timing itself was not measured).  ``restore`` taps the
         NMI line; together with matrix keys (``keyboard_tap("run_stop",
         "restore")``) it needs upstream #869, which the public ``v3.15``
         tag has -- an older build of the route answers 400."""
@@ -3377,11 +3380,15 @@ class Ultimate64Client:
         A bodyless GET: it takes no ``DeviceLock`` check, creates no
         ``/Temp`` attachment and is not counted as one.
 
-        **Source-read, not measured** (upstream GideonZ/1541ultimate,
+        **Source-read, and run on one device** (upstream GideonZ/1541ultimate,
         ``route_machine.cc`` and
         ``UserInterface::copy_active_screen_matrix``; the route came with
         upstream #703 and is in v3.15, identical there and at master
-        9709c50b2).  ``None`` is the
+        9709c50b2.  On an Ultimate 64 Elite running that master commit,
+        2026-11-30, n=2 runs, with ``Interface Type`` ``Freeze``, this
+        returned ``None`` with the menu closed, a screen with text after
+        the menu button, and ``None`` again once closed; the other cases
+        below are source-read).  ``None`` is the
         route's own HTTP 404, ``"Menu screen unavailable."``.  By source
         the firmware answers that when no user interface is both on screen
         and readable: the menu is closed; or it is open on the C64's own
@@ -3419,7 +3426,10 @@ class Ultimate64Client:
         Returns a :class:`~c64_test_harness.backends.ultimate64_diagnostics.HeapStats`
         in bytes.  By source (upstream GideonZ/1541ultimate,
         ``route_machine.cc``; the route came with upstream #766 and is in
-        v3.15, identical there and at master 9709c50b2; not measured) these
+        v3.15, identical there and at master 9709c50b2; on an Ultimate 64
+        Elite running that master commit, 2026-11-30, n=2 runs, the three
+        figures came back ordered ``0 < min_ever_free <= free <= total``,
+        and nothing more was measured) these
         are FreeRTOS's free heap, its low-water mark since boot and the
         configured heap size, and every dynamic firmware allocation comes
         from that heap — so ``free`` sampled before and after a body of

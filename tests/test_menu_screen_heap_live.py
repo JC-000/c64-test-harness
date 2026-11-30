@@ -1,12 +1,21 @@
 """Live rows for ``get_menu_screen`` and ``get_heap_stats`` (#606).
 
-**Not yet run on any device.**  Everything asserted here is what upstream
-GideonZ/1541ultimate does by source (``software/api/route_machine.cc``;
-``menu_screen`` since upstream #703, ``heap`` since upstream #766, both in
-v3.15); a first run is what turns it into a measurement, and what it finds
-belongs in this docstring.  Both routes are in v3.15, so on such a device
-the menu test does not skip: **it presses the menu button.**  Make the
-first run with someone able to reach the device.
+**Run on a device:** an Ultimate 64 Elite running upstream
+GideonZ/1541ultimate master at commit 9709c50b2, unmodified (it reports
+3.15a), 2026-11-30, n=2 runs under the ``DeviceLock``, together with
+``tests/test_input_route_live.py``: 32 passed, 0 skipped, both runs.  The
+heap figures were ordered, and with ``Interface Type`` ``Freeze`` the menu
+screen followed the menu button: ``None``, a screen with text, ``None``
+again.  Not run on: a C64 Ultimate, any released firmware build (``v3.15``
+/ ``v3.15a`` as shipped), the ``Overlay`` interface type, or a build
+without the routes (the skip paths have not been taken).
+
+What is asserted is what upstream GideonZ/1541ultimate does by source
+(``software/api/route_machine.cc``; ``menu_screen`` since upstream #703,
+``heap`` since upstream #766, both in v3.15).  Both routes are in v3.15, so
+on such a device the menu test does not skip: **it presses the menu
+button.**  On a device it has not run on before, make the first run with
+someone able to reach it.
 
 Env gates (all unset -> everything skips cleanly):
 
@@ -43,7 +52,8 @@ press takes effect some time after the request returns.  ``None`` from
   send nothing more.  The same holds when a closed menu comes back by
   itself (something else is driving it).  A person then has to look at
   the device.  The guard's waits (15 s for a press to show, 1 s before the
-  confirming read) are unmeasured choices.
+  confirming read) are unmeasured choices: they sufficed in the two runs
+  above, and how long a press really takes was not measured.
 
 The close runs in the test's own ``finally`` and again as a fixture
 teardown step, before the lock is released.

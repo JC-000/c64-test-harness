@@ -1,12 +1,19 @@
 """Live rows for the firmware input route, ``/v1/machine:input`` (#605).
 
-**This module has not yet run on any device.**  The expectations below come
-from upstream source (GideonZ/1541ultimate#698 and its successors on
-upstream master) and from rows taken by hand on a U64E, 2026-11-30, n=1 run
-(3 repeats per input), on a work-in-progress firmware build whose input code
-matches upstream master, ports unswapped, the C64 at BASIC.  Edit this
-paragraph when the module has run, with the device, the firmware commit and
-n.
+**Run on a device:** an Ultimate 64 Elite running upstream
+GideonZ/1541ultimate master at commit 9709c50b2, unmodified (it reports
+3.15a), 2026-11-30, n=2 runs under the ``DeviceLock``, together with
+``tests/test_menu_screen_heap_live.py``: 32 passed, 0 skipped, both runs,
+about 18 s each.  No skips, so ``Joystick Swapper`` read ``Normal`` and both
+ports' POT lines were idle.  Not run on: a C64 Ultimate, any released
+firmware build (``v3.15`` / ``v3.15a`` as shipped), swapped ports, or a
+build without the route (the skip path below has not been taken).
+
+The expectations come from upstream source (GideonZ/1541ultimate#698 and
+its successors on upstream master) and from rows taken by hand before the
+module ran, on a U64E, 2026-11-30, n=1 run (3 repeats per input), on a
+work-in-progress firmware build whose input code matches upstream master,
+ports unswapped, the C64 at BASIC.
 
 What it does:
 

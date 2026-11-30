@@ -18,15 +18,29 @@ and is on upstream master.  Nothing here depends on ``mouse`` being there.
 
 **Evidence grade.**  The route's shape and rules were read from upstream
 master (``software/api/route_input.cc``, ``software/api/input_api.h`` and
-upstream's own client in ``tests/e2e/api/input_test.py``).  The joystick and
-POT rows quoted below as *measured* were taken by hand, not by this module's
-code: on a U64E, 2026-11-30, n=1 run (3 repeats per input), on a
-work-in-progress firmware build whose input code matches upstream master,
-ports unswapped, the C64 at BASIC.  No call in this module had run against a
-device when it was written; ``tests/test_input_route_live.py`` is the module
-that will.  Not measured at all: keyboard and mouse events, swapped ports,
-the C64 Ultimate, a running program reading the ports, and ``/Temp`` across
-a POST.
+upstream's own client in ``tests/e2e/api/input_test.py``).  Two sets of
+device rows stand behind what is called *measured* below:
+
+* by hand, before this module ran: on a U64E, 2026-11-30, n=1 run (3
+  repeats per input), on a work-in-progress firmware build whose input code
+  matches upstream master, ports unswapped, the C64 at BASIC;
+* by this module's own calls, through ``tests/test_input_route_live.py``:
+  an Ultimate 64 Elite running upstream GideonZ/1541ultimate master at
+  commit 9709c50b2, unmodified (it reports 3.15a), 2026-11-30, n=2 runs
+  under the ``DeviceLock``, every test passed and none skipped in both.
+  Those runs covered: ``release_all`` leaves the state empty; press and
+  release of up/down/left/right/fire on both ports, in the state and on the
+  CIA (:func:`read_joystick_cia`); ``release_all`` dropping holds on both
+  ports; taps accepted and not left in the state; ``fire2`` / ``fire3``
+  pulling their POT lines on both ports (:func:`read_joystick_pots`); a
+  held key shown in the state until released; tapped keys typed at the
+  BASIC prompt.  ``Joystick Swapper`` read ``Normal``.
+
+Still not measured: the C64 Ultimate; any released firmware build
+(``v3.15`` / ``v3.15a`` as shipped); swapped ports; mouse events; the width
+or latency of a tap as the C64 sees it; a running program reading the
+ports; a build without the route (what it answers stays source-read); a
+reset releasing the holds; and ``/Temp`` across a POST.
 
 Measured:
 
@@ -571,11 +585,12 @@ def read_joystick_cia(client: Any, *, pause: bool = True) -> JoystickCiaRead:
 
     * **These are REST memory reads, so the #573 rule applies:** never
       during IEC or tape I/O.  The pause itself stops the 6510 too.
-    * **This procedure has not run on a device.**  The measured rows in
-      the module docstring were REST reads of ``$DC00`` / ``$DC01`` taken
-      by hand; whether they paused or touched the direction registers as
-      this does is not recorded.  The pause-and-direction-register steps
-      are upstream's test client's.
+    * **Run on one device** (module docstring: an Ultimate 64 Elite on
+      upstream master 9709c50b2, 2026-11-30, n=2 runs): this procedure
+      returned the pressed line and nothing else for every input on both
+      ports, and idle after release.  The pause-and-direction-register
+      steps are upstream's test client's.  Not run on a C64 Ultimate or
+      under a program that reads the ports itself.
     * **A tap cannot be caught here** (measured: never seen by REST
       polling).  Use this for ``press`` / ``release`` / ``release_all``.
     * This goes straight to the client, not through a transport's
@@ -608,8 +623,11 @@ def read_joystick_pots(
     pair unchanged.  :func:`decode_pot_buttons` turns one pair into button
     names.  This is a *read*: the route cannot put a paddle position on the
     lines, and what a real paddle or a mouse on the port reads has not been
-    measured.  As with :func:`read_joystick_cia`, this exact procedure has
-    not run on a device.
+    measured.  As with :func:`read_joystick_cia`, this procedure has run on
+    one device (an Ultimate 64 Elite on upstream master 9709c50b2,
+    2026-11-30, n=2 runs): the held button's line read ``$00``, the other
+    port's pair did not move, and release put the pair back.  The 0.1 s
+    settle sufficed there; whether less would is not measured.
 
     The SID has one pair of POT inputs; ``$DC00`` bits 6-7 choose which
     control port feeds it.  So, following upstream's ``read_joystick_pots_both``:

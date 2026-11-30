@@ -13,8 +13,14 @@ without the route" therefore means firmware older than that; whether the
 C64 Ultimate's 1.1.0 has them is not established.
 
 Everything below is **read from source**, upstream GideonZ/1541ultimate
-(identical at v3.15 and at master 9709c50b2 for the code cited), and has
-not been compared with a device:
+(identical at v3.15 and at master 9709c50b2 for the code cited).  The live
+module ``tests/test_menu_screen_heap_live.py`` has run on one device, an
+Ultimate 64 Elite running upstream master 9709c50b2 unmodified (it reports
+3.15a), 2026-11-30, n=2 runs under the ``DeviceLock``, every test passed
+and none skipped: the heap figures were ordered, and the menu screen
+followed the menu button with ``Interface Type`` ``Freeze``.  The cell
+encoding, the other reasons for ``None`` and what a build without a route
+answers were not compared with a device:
 
 * ``software/api/route_machine.cc`` -- the two routes;
 * ``software/userinterface/userinterface.cc``

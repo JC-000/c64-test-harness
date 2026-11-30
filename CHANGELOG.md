@@ -173,9 +173,12 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `read_joystick_cia`, `read_joystick_pots`, `JoystickCiaRead`. The POST is
   counted as a `/Temp` attachment, so on leak-prone firmware it needs the
   `DeviceLock` like every body-carrying call. Mouse events are refused
-  locally for now. The harness's own calls have not run on a device yet;
-  `tests/test_input_route_live.py` (`INPUT_ROUTE_LIVE=1`) is the module
-  that will. `inject_joystick` is unchanged.
+  locally for now. Live module `tests/test_input_route_live.py`
+  (`INPUT_ROUTE_LIVE=1`): run on an Ultimate 64 Elite running upstream
+  GideonZ/1541ultimate master 9709c50b2 unmodified (it reports 3.15a),
+  2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64
+  Ultimate, on a released firmware build, with swapped ports, or against
+  a build without the route. `inject_joystick` is unchanged.
 - `Ultimate64Client.get_menu_screen()` and `get_heap_stats()` (issue
   #606): `GET /v1/machine:menu_screen` as a `MenuScreen` (the Ultimate
   menu's 40 by 25 character and colour cells, with decoded text rows), or
@@ -189,8 +192,12 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   error means older firmware. `HeapStats.free` does not reflect `/Temp`
   occupancy. Response shapes are read from upstream firmware source; the
   live module
-  `tests/test_menu_screen_heap_live.py` (`MENU_HEAP_LIVE=1`) has not run
-  on a device.
+  `tests/test_menu_screen_heap_live.py` (`MENU_HEAP_LIVE=1`) ran on an
+  Ultimate 64 Elite running upstream master 9709c50b2 unmodified,
+  2026-11-30, n=2 runs, all passed and none skipped (heap figures ordered;
+  the menu screen followed the menu button with Interface Type Freeze).
+  Not run on a C64 Ultimate, a released firmware build, the Overlay
+  interface type, or a build without the routes.
 - `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
   U64-line application over JTAG through a USB-Blaster-compatible adapter
   (PR #586).
