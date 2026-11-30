@@ -2,11 +2,19 @@
 
 ``GET /v1/machine:menu_screen`` and ``GET /v1/machine:heap`` are called
 through :meth:`Ultimate64Client.get_menu_screen` and
-:meth:`Ultimate64Client.get_heap_stats`; this module holds what they return,
-the error for a build that has neither, and the parsing.
+:meth:`Ultimate64Client.get_heap_stats`; this module holds what they return
+and the parsing.  The error for a build without a route,
+:class:`Ultimate64RouteUnavailableError`, is defined with the client's
+other errors and re-exported here.
+
+Both routes are in public firmware v3.15: ``menu_screen`` came with
+upstream GideonZ/1541ultimate #703 and ``heap`` with #766.  "A build
+without the route" therefore means firmware older than that; whether the
+C64 Ultimate's 1.1.0 has them is not established.
 
 Everything below is **read from source**, upstream GideonZ/1541ultimate
-master (9709c50b2), and has not been compared with a device:
+(identical at v3.15 and at master 9709c50b2 for the code cited), and has
+not been compared with a device:
 
 * ``software/api/route_machine.cc`` -- the two routes;
 * ``software/userinterface/userinterface.cc``
@@ -22,7 +30,11 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from .ultimate64_client import Ultimate64Error, Ultimate64ProtocolError
+from .ultimate64_client import (
+    Ultimate64Error,
+    Ultimate64ProtocolError,
+    Ultimate64RouteUnavailableError,
+)
 
 __all__ = [
     "HeapStats",
@@ -43,24 +55,6 @@ _MENU_SCREEN_UNAVAILABLE = "Menu screen unavailable."
 
 #: What a character cell that is not printable ASCII decodes to.
 _NOT_TEXT = "�"
-
-
-class Ultimate64RouteUnavailableError(Ultimate64Error):
-    """The firmware build on the device does not have this REST route.
-
-    Raised for an HTTP 404 whose body is not the REST API's JSON envelope.
-    By source, a path no route claims never reaches a route handler: the
-    HTTP server answers ``404 Not Found`` with no body at all, whereas a
-    route that exists and answers 404 does so through the API's response
-    wrapper, with a JSON object carrying an ``errors`` list.  The two are
-    told apart by that body, never by a firmware version string.
-
-    ``route`` is the path that was asked for; ``status`` is 404.
-    """
-
-    def __init__(self, message: str, *, route: str, body: str | None = None) -> None:
-        super().__init__(message, status=404, body=body)
-        self.route = route
 
 
 @dataclass(frozen=True)
@@ -168,9 +162,8 @@ def route_unavailable(exc: Ultimate64Error, route: str) -> Ultimate64RouteUnavai
     if exc.status != 404 or _api_errors(exc.body) is not None:
         return None
     return Ultimate64RouteUnavailableError(
-        f"this firmware build has no GET {route}: the device answered HTTP 404 "
-        "without the REST API's JSON envelope, which is what a path no route "
-        "claims gets",
+        f"GET {route} answered HTTP 404 without the REST API's JSON envelope, "
+        "which by source is what a firmware build without this route answers",
         route=route,
         body=exc.body,
     )

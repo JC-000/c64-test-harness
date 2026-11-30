@@ -1,7 +1,7 @@
 """``get_menu_screen`` / ``get_heap_stats`` against a faked device (#606).
 
-The fakes answer the way upstream GideonZ/1541ultimate master (9709c50b2)
-does by source: ``software/api/route_machine.cc`` for the two routes, and
+The fakes answer the way upstream GideonZ/1541ultimate does by source
+(v3.15 and master 9709c50b2 alike): ``software/api/route_machine.cc`` for the two routes, and
 the HTTP server's dispatcher for a route the build does not have (a 404
 status line with no body at all, where a route that exists answers through
 the API's JSON envelope).  Nothing here has been compared with a device.
@@ -20,6 +20,7 @@ from c64_test_harness import (
     MenuScreen,
     Ultimate64RouteUnavailableError,
 )
+from c64_test_harness.backends import ultimate64_client as client_module
 from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
     Ultimate64Error,
@@ -95,6 +96,10 @@ def test_menu_screen_rows_decode_in_reading_order():
         2: bytes(b | 0x80 for b in b"Reset"),
         # 0x01 is one of the firmware font's own glyphs below 0x20.
         24: b"\x01last row",
+        # A full row: column 39 is the last cell of its own row.
+        5: b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcd",
+        # 0x7E is the last ASCII cell; 0x7F is not text, with or without bit 7.
+        7: b"\x7e\x7f\xff\xfe",
     })
     fake, _ = _answer(body)
     c = Ultimate64Client("h")
@@ -106,8 +111,20 @@ def test_menu_screen_rows_decode_in_reading_order():
     assert screen.rows[1] == " " * 40
     assert screen.rows[2] == "Reset" + " " * 35
     assert screen.rows[24] == "�last row" + " " * 31
+    assert screen.rows[5] == "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"
+    assert screen.rows[6] == " " * 40
+    assert screen.rows[7] == "~" + chr(0xFFFD) * 2 + "~" + " " * 36
     assert screen.text == "\n".join(screen.rows)
     assert screen.text.splitlines()[2].rstrip() == "Reset"
+
+
+@pytest.mark.parametrize(
+    "chars, colors",
+    [(b"", b""), (bytes(1000), bytes(999)), (bytes(1001), bytes(1000))],
+)
+def test_a_menu_screen_of_the_wrong_size_cannot_be_constructed(chars, colors):
+    with pytest.raises(ValueError):
+        MenuScreen(chars=chars, colors=colors)
 
 
 def test_menu_screen_returns_none_when_the_firmware_says_no_menu_screen():
@@ -137,6 +154,8 @@ def test_menu_screen_on_a_build_without_the_route_raises_the_named_error(body):
     assert "machine:menu_screen" in str(info.value)
     # Catchable as the client's root error, like every other failure.
     assert isinstance(info.value, Ultimate64Error)
+    # The one class the client module defines for any missing route.
+    assert isinstance(info.value, client_module.Ultimate64RouteUnavailableError)
 
 
 def test_menu_screen_404_with_another_api_error_is_neither_closed_nor_missing():

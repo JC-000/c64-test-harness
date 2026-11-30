@@ -59,6 +59,7 @@ __all__ = [
     "Ultimate64TimeoutError",
     "Ultimate64ProtocolError",
     "Ultimate64WireFormatError",
+    "Ultimate64RouteUnavailableError",
     "Ultimate64UnsafeOperationError",
     "Ultimate64TempHygieneError",
     "Ultimate64DeviceAliasError",
@@ -99,6 +100,27 @@ class Ultimate64ProtocolError(Ultimate64Error):
     """Raised when a response cannot be parsed (invalid JSON) or has an
     unexpected shape — e.g. a ``readmem`` payload whose length differs
     from the requested length."""
+
+
+class Ultimate64RouteUnavailableError(Ultimate64Error):
+    """The firmware build on the device does not have this REST route.
+
+    Raised for an HTTP 404 whose body is not the REST API's JSON envelope.
+    By source, a path no route claims never reaches a route handler: the
+    HTTP server answers ``404 Not Found`` with no body at all, whereas a
+    route that exists and answers 404 does so through the API's response
+    wrapper, with a JSON object carrying an ``errors`` list.  The two are
+    told apart by that body, never by a firmware version string.  It is an
+    inference from the body: anything else that produces a 404 without the
+    envelope (a proxy's error page, an unreadable error body) reads the
+    same.
+
+    ``route`` is the path that was asked for; ``status`` is 404.
+    """
+
+    def __init__(self, message: str, *, route: str, body: str | None = None) -> None:
+        super().__init__(message, status=404, body=body)
+        self.route = route
 
 
 class Ultimate64WireFormatError(Ultimate64Error):
@@ -3146,9 +3168,11 @@ class Ultimate64Client:
         A bodyless GET: it takes no ``DeviceLock`` check, creates no
         ``/Temp`` attachment and is not counted as one.
 
-        **Source-read, not measured** (upstream GideonZ/1541ultimate master
-        9709c50b2, ``route_machine.cc`` and
-        ``UserInterface::copy_active_screen_matrix``).  ``None`` is the
+        **Source-read, not measured** (upstream GideonZ/1541ultimate,
+        ``route_machine.cc`` and
+        ``UserInterface::copy_active_screen_matrix``; the route came with
+        upstream #703 and is in v3.15, identical there and at master
+        9709c50b2).  ``None`` is the
         route's own HTTP 404, ``"Menu screen unavailable."``.  By source
         the firmware answers that when no user interface is both on screen
         and readable: the menu is closed; or it is open on the C64's own
@@ -3159,8 +3183,9 @@ class Ultimate64Client:
         call.
 
         :raises Ultimate64RouteUnavailableError: the build has no such
-            route — an HTTP 404 without the API's JSON envelope, which is
-            distinguishable from the route's own 404 by its body.
+            route (firmware older than upstream #703) — an HTTP 404
+            without the API's JSON envelope, which is distinguishable from
+            the route's own 404 by its body.
         :raises Ultimate64ProtocolError: a 200 that is not exactly 2000 bytes.
         :raises Ultimate64Error: any other HTTP failure, including a 404
             that is neither of the two above.
@@ -3183,18 +3208,28 @@ class Ultimate64Client:
         """GET /v1/machine:heap — the firmware heap's ``free``, ``min_ever_free``, ``total``.
 
         Returns a :class:`~c64_test_harness.backends.ultimate64_diagnostics.HeapStats`
-        in bytes.  By source (upstream GideonZ/1541ultimate master
-        9709c50b2, ``route_machine.cc``; not measured) these are FreeRTOS's
-        free heap, its low-water mark since boot and the configured heap
-        size, and every firmware allocation comes from that heap — so
-        ``free`` sampled before and after a body of work is the leak
-        instrument, and ``min_ever_free`` is not (it never recovers).
+        in bytes.  By source (upstream GideonZ/1541ultimate,
+        ``route_machine.cc``; the route came with upstream #766 and is in
+        v3.15, identical there and at master 9709c50b2; not measured) these
+        are FreeRTOS's free heap, its low-water mark since boot and the
+        configured heap size, and every dynamic firmware allocation comes
+        from that heap — so ``free`` sampled before and after a body of
+        work shows a heap leak, and ``min_ever_free`` does not (it never
+        recovers).
+
+        **It says nothing about ``/Temp``.**  The RAM disk behind ``/Temp``
+        is not allocated as it fills: by source
+        (``software/filesystem/ramdisk.cc``) it is a fixed linker region
+        outside the heap, or on U2 builds one fixed 1 MB block taken at
+        init.  ``free`` stays flat however many attachments accumulate, so
+        it is no measure of ``/Temp`` hygiene; only the FTP listing is.
 
         A bodyless GET: it takes no ``DeviceLock`` check, creates no
         ``/Temp`` attachment and is not counted as one.
 
         :raises Ultimate64RouteUnavailableError: the build has no such
-            route (HTTP 404 without the API's JSON envelope).
+            route (firmware older than upstream #766; HTTP 404 without the
+            API's JSON envelope).
         :raises Ultimate64ProtocolError: a figure is missing or not an
             integer, or the device reported ``errors``.
         """

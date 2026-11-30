@@ -155,8 +155,11 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   are bodyless GETs and cost no `/Temp` attachment. A build without the
   route raises the new `Ultimate64RouteUnavailableError` (an
   `Ultimate64Error`), told apart from the menu route's own 404 by the
-  response body. All three names are package-root exports. Response shapes
-  are read from upstream firmware source; the live module
+  response body. All three names are package-root exports. Both routes are
+  in firmware v3.15 (upstream GideonZ/1541ultimate #703 and #766), so the
+  error means older firmware. `HeapStats.free` does not reflect `/Temp`
+  occupancy. Response shapes are read from upstream firmware source; the
+  live module
   `tests/test_menu_screen_heap_live.py` (`MENU_HEAP_LIVE=1`) has not run
   on a device.
 - `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
