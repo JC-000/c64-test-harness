@@ -31,6 +31,14 @@ import urllib.request
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from .ultimate64_input import (
+    INPUT_ROUTE,
+    encode_input_events,
+    joystick_event,
+    keyboard_event,
+    parse_input_state,
+    release_all_event,
+)
 from .u64_capabilities import (
     THRESHOLD_POST_RISKY,
     THRESHOLD_POST_SAFE,
@@ -59,11 +67,13 @@ __all__ = [
     "Ultimate64TimeoutError",
     "Ultimate64ProtocolError",
     "Ultimate64WireFormatError",
+    "Ultimate64RouteUnavailableError",
     "Ultimate64UnsafeOperationError",
     "Ultimate64TempHygieneError",
     "Ultimate64DeviceAliasError",
     "Ultimate64UnreachableError",
     "Ultimate64RunnerStuckError",
+    "Ultimate64InputUnavailableError",
     "U64UnreachableError",
     "U64WritememDegradedError",
 ]
@@ -99,6 +109,38 @@ class Ultimate64ProtocolError(Ultimate64Error):
     """Raised when a response cannot be parsed (invalid JSON) or has an
     unexpected shape — e.g. a ``readmem`` payload whose length differs
     from the requested length."""
+
+
+class Ultimate64RouteUnavailableError(Ultimate64Error):
+    """The firmware build on the device does not have this REST route.
+
+    Raised for an HTTP 404 whose body is not the REST API's JSON envelope.
+    By source, a path no route claims never reaches a route handler: the
+    HTTP server answers ``404 Not Found`` with no body at all, whereas a
+    route that exists and answers 404 does so through the API's response
+    wrapper, with a JSON object carrying an ``errors`` list.  The two are
+    told apart by that body, never by a firmware version string.  It is an
+    inference from the body: anything else that produces a 404 without the
+    envelope (a proxy's error page, an unreadable error body) reads the
+    same.
+
+    ``route`` is the path that was asked for; ``status`` is 404.
+    """
+
+    def __init__(self, message: str, *, route: str, body: str | None = None) -> None:
+        super().__init__(message, status=404, body=body)
+        self.route = route
+
+    def __reduce__(self):
+        # ``route`` is keyword-only, so the default exception pickling
+        # (which replays ``args``) cannot rebuild this.
+        return (_rebuild_route_unavailable, (str(self), self.route, self.body))
+
+
+def _rebuild_route_unavailable(
+    message: str, route: str, body: str | None
+) -> "Ultimate64RouteUnavailableError":
+    return Ultimate64RouteUnavailableError(message, route=route, body=body)
 
 
 class Ultimate64WireFormatError(Ultimate64Error):
@@ -205,6 +247,22 @@ class Ultimate64RunnerStuckError(Ultimate64Error):
     ``recover()`` (which issues a soft reset and optionally a reboot)
     typically clears this. Do NOT call ``poweroff()`` -- that's
     irrecoverable over the network.
+    """
+
+
+class Ultimate64InputUnavailableError(Ultimate64Error):
+    """The hardware cannot do what the input route, ``/v1/machine:input``, asks.
+
+    Raised for HTTP 501: the firmware has the route, but the hardware lacks
+    the block that drives the keyboard and joystick lines (a cartridge
+    product, or an FPGA build without it).  No firmware setting changes
+    that.  ``status`` is 501 and ``body`` the device's answer.
+
+    This is **not** the error for firmware that is too old to have the
+    route at all: that is :class:`Ultimate64RouteUnavailableError`, as for
+    any other route, and this class is deliberately not a subclass of it --
+    here the route exists and answered.  Code that only needs "inputs
+    cannot be driven on this device" catches both.
     """
 
 
@@ -2226,6 +2284,193 @@ class Ultimate64Client:
         """PUT /v1/machine:menu_button — press the Ultimate menu button (DESTRUCTIVE)."""
         self._put_no_body("/v1/machine:menu_button")
 
+    # ---------------------------------------------------------------- input route
+    def _input_request(self, method: str, body: bytes | None = None) -> dict:
+        """One request to ``/v1/machine:input``; returns the state it answers.
+
+        Goes through :meth:`_request`, so the POST is lock-checked and
+        counted against the ``/Temp`` ledger like any body-carrying call.
+        """
+        try:
+            _, data = self._request(
+                method,
+                INPUT_ROUTE,
+                body=body,
+                content_type="application/json" if body is not None else None,
+            )
+        except Ultimate64Error as exc:
+            if exc.status == 501:
+                raise Ultimate64InputUnavailableError(
+                    f"{method} {INPUT_ROUTE} answered HTTP 501: the firmware has the "
+                    f"input route but this hardware lacks the block that drives the "
+                    f"keyboard and joystick lines",
+                    status=exc.status, body=exc.body,
+                ) from exc
+            if self._input_route_missing(method, exc):
+                raise Ultimate64RouteUnavailableError(
+                    f"{method} {INPUT_ROUTE} answered HTTP 404 without the REST "
+                    f"API's JSON envelope, which by source is what a firmware "
+                    f"build without this route answers (it came with upstream "
+                    f"GideonZ/1541ultimate#698); a newer build is needed",
+                    route=INPUT_ROUTE, body=exc.body,
+                ) from exc
+            raise
+        try:
+            return parse_input_state(self._parse_json(data))
+        except ValueError as exc:
+            raise Ultimate64ProtocolError(
+                f"{method} {INPUT_ROUTE}: {exc}"
+            ) from exc
+
+    def _input_route_missing(self, method: str, exc: Ultimate64Error) -> bool:
+        """Whether *exc* means this build has no input route.
+
+        The classification is the one ``get_menu_screen`` / ``get_heap_stats``
+        use: an HTTP 404 **without** the REST API's JSON ``errors`` envelope
+        never reached a route handler.  A 404 with the envelope came from
+        the route and is not a missing route.
+
+        On the GET that is the whole test.  On the POST a bodiless 404 has
+        a second reading: a build that has the route and a degraded POST
+        path (#107, see :class:`U64WritememDegradedError`).  So the POST's
+        404 is checked with one bodyless GET of the same route, which costs
+        no ``/Temp`` attachment: only if that is a bodiless 404 as well is
+        the route missing.  If the GET answers, or fails in any other way,
+        the POST's own error stands.
+        """
+        from . import ultimate64_diagnostics as _diag
+
+        if _diag.route_unavailable(exc, INPUT_ROUTE) is None:
+            return False
+        if method == "GET":
+            return True
+        try:
+            self._request("GET", INPUT_ROUTE)
+        except Ultimate64Error as probe:
+            return _diag.route_unavailable(probe, INPUT_ROUTE) is not None
+        return False
+
+    def get_input_state(self) -> dict:
+        """GET /v1/machine:input -- what the firmware is holding right now.
+
+        Returns the device's answer: ``keyboard.inputs`` (key names),
+        ``joysticks`` (one ``{"port": n, "inputs": [...]}`` per control
+        port; ``ultimate64_input.joystick_inputs_held`` picks one) and, on
+        builds that have it, ``mouse``.  It lists what this route and the
+        Ultimate menu hold, not a physical joystick or keyboard.
+
+        Bodyless: no ``/Temp`` attachment, and it is the cheap way to ask
+        whether the route exists at all.  Raises
+        :class:`Ultimate64RouteUnavailableError` when the firmware build has
+        no such route (an HTTP 404 without the API's JSON envelope),
+        :class:`Ultimate64InputUnavailableError` on HTTP 501 (hardware
+        without the block), and ``Ultimate64ProtocolError`` on an answer of
+        another shape.
+
+        Read from upstream source and run on one device; the evidence is in
+        ``backends/ultimate64_input.py``.
+        """
+        return self._input_request("GET")
+
+    def send_input_events(self, events: Any) -> dict:
+        """POST /v1/machine:input -- apply a batch of input events.
+
+        *events* is a list of 1..64 event dicts (build them with
+        ``joystick_event`` / ``keyboard_event`` / ``release_all_event`` in
+        ``backends/ultimate64_input.py``, or use the ``joystick_*`` /
+        ``keyboard_*`` methods here for a single event).  They are applied
+        in order and the resulting state is returned, as from
+        :meth:`get_input_state`.
+
+        The batch is validated here first, the way the firmware validates
+        it -- kinds, ports, input names, transitions, the event count and a
+        body under 4096 bytes -- and a ``ValueError`` means nothing was
+        sent.  ``mouse`` events are refused locally for now (#605).  A
+        batch the firmware still rejects comes back as ``Ultimate64Error``
+        with ``status`` 400 and the device's message in ``body``, and has
+        changed nothing.  A build without the route raises
+        :class:`Ultimate64RouteUnavailableError` and hardware without the
+        block :class:`Ultimate64InputUnavailableError`, as for
+        :meth:`get_input_state`; a 404 on the POST that the route's own GET
+        does not confirm (a degraded POST path, #107) stays a plain
+        ``Ultimate64Error``.
+
+        A held input stays held until it is released, ``release_all`` is
+        sent, or the machine is reset -- measured: a press left by an
+        earlier request was still there.  Press inside
+        ``with input_session(client):`` (``backends/ultimate64_input.py``),
+        which sends ``release_all`` on entry and on exit.
+
+        ``/Temp``: counted as one attachment per call, out of caution (by
+        source the body is kept on the heap).  So on leak-prone firmware it
+        needs the ``DeviceLock`` and may trigger a hygiene pass, like every
+        body-carrying POST -- and a failed pass refuses it, the release
+        included.  ``reset()`` releases every hold too (by source) and is
+        not gated; ``ultimate64_input.input_release_all_or_reset`` falls
+        back to it.
+        """
+        return self._input_request("POST", encode_input_events(events))
+
+    def joystick_press(self, port: int, *inputs: str) -> dict:
+        """Hold *inputs* (``up`` ``down`` ``left`` ``right`` ``fire``
+        ``fire2`` ``fire3``) on control port *port* until released.
+        One :meth:`send_input_events` call; returns the state."""
+        return self.send_input_events([joystick_event(port, inputs, "press")])
+
+    def joystick_release(self, port: int, *inputs: str) -> dict:
+        """Let go of *inputs* on control port *port*.  Releasing an input
+        that is not held is accepted.  Returns the state."""
+        return self.send_input_events([joystick_event(port, inputs, "release")])
+
+    def joystick_tap(self, port: int, *inputs: str) -> dict:
+        """Press and let go of *inputs* on control port *port*.
+
+        **A tap cannot be verified from the host.**  It is one firmware
+        timer tick long; measured on a U64E (2026-11-30, n=1 run), a fire
+        tap was never seen low by REST polling of the CIA port at about
+        62 ms per sample.  The returned state may or may not still list it.
+        All this call tells you is that the firmware accepted the tap; only
+        a program on the C64 that reads the port can observe it."""
+        return self.send_input_events([joystick_event(port, inputs, "tap")])
+
+    def keyboard_press(self, *keys: str) -> dict:
+        """Hold up to eight matrix keys (names in
+        ``ultimate64_input.KEYBOARD_INPUTS``) until released.  ``restore``
+        cannot be held; tap it.  Returns the state.
+
+        While the Ultimate menu is open, keyboard events go to the menu and
+        not to the C64 (by source; not measured): check
+        ``get_menu_screen() is None`` before sending keys."""
+        return self.send_input_events([keyboard_event(keys, "press")])
+
+    def keyboard_release(self, *keys: str) -> dict:
+        """Let go of matrix keys held with :meth:`keyboard_press`.  Like every
+        keyboard event, by source it goes to the Ultimate menu while that is
+        open."""
+        return self.send_input_events([keyboard_event(keys, "release")])
+
+    def keyboard_tap(self, *keys: str) -> dict:
+        """Press and let go of up to eight keys together: a real matrix
+        press (``keyboard_tap("left_shift", "a")``), which :meth:`send_text`
+        cannot do.  The firmware queues taps and plays them out after the
+        call returns, about 60 ms per key by source (seven tapped keys were
+        typed at the BASIC prompt on an Ultimate 64 Elite, 2026-11-30, n=2
+        runs; the timing itself was not measured).  ``restore`` taps the
+        NMI line; together with matrix keys (``keyboard_tap("run_stop",
+        "restore")``) it needs upstream #869, which the public ``v3.15``
+        tag has -- an older build of the route answers 400.
+
+        **While the Ultimate menu is open, the keys go to the menu, not to
+        the C64** (by source, ``route_input.cc`` at v3.15 and upstream
+        master; not measured), so a tapped RETURN can pick a menu item.
+        Check ``get_menu_screen() is None`` before sending keys."""
+        return self.send_input_events([keyboard_event(keys, "tap")])
+
+    def input_release_all(self) -> dict:
+        """Drop everything the input route is holding: keys, joystick
+        inputs and the route's mouse.  Returns the (empty) state."""
+        return self.send_input_events([release_all_event()])
+
     # ------------------------------------------------------------ streams
     def stream_audio_start(self, destination: str) -> None:
         """PUT /v1/streams/audio:start — start streaming audio to *destination*.
@@ -3131,6 +3376,104 @@ class Ultimate64Client:
         """GET /v1/machine:measure — return raw VCD bytes from a bus-timing capture."""
         _, data = self._request("GET", "/v1/machine:measure")
         return data
+
+    def get_menu_screen(self) -> "MenuScreen | None":
+        """GET /v1/machine:menu_screen — the Ultimate menu's screen, or ``None``.
+
+        Returns a :class:`~c64_test_harness.backends.ultimate64_diagnostics.MenuScreen`
+        (1000 character cells and 1000 colour cells of a 40 by 25 screen,
+        with decoded text rows) while the firmware has a menu screen to
+        copy, and ``None`` while it has not.  This is the screen the menu
+        owns, not the running C64 program's.  The firmware offers no other
+        way to ask whether the menu is open, so ``is None`` is that
+        question — with the caveat below.
+
+        A bodyless GET: it takes no ``DeviceLock`` check, creates no
+        ``/Temp`` attachment and is not counted as one.
+
+        **Source-read, and run on one device** (upstream GideonZ/1541ultimate,
+        ``route_machine.cc`` and
+        ``UserInterface::copy_active_screen_matrix``; the route came with
+        upstream #703 and is in v3.15, identical there and at master
+        9709c50b2.  On an Ultimate 64 Elite running that master commit,
+        2026-11-30, n=2 runs, with ``Interface Type`` ``Freeze``, this
+        returned ``None`` with the menu closed, a screen with text after
+        the menu button, and ``None`` again once closed; the other cases
+        below are source-read).  ``None`` is the
+        route's own HTTP 404, ``"Menu screen unavailable."``.  By source
+        the firmware answers that when no user interface is both on screen
+        and readable: the menu is closed; or it is open on the C64's own
+        screen while the firmware cannot reach the machine; or its screen
+        is not 40 by 25 or not a memory-mapped character matrix (a Telnet
+        Remote Menu session is not one, so a menu open only there reads as
+        ``None``).  The response does not say which, so neither does this
+        call.
+
+        :raises Ultimate64RouteUnavailableError: the build has no such
+            route (firmware older than upstream #703) — an HTTP 404
+            without the API's JSON envelope, which is distinguishable from
+            the route's own 404 by its body.
+        :raises Ultimate64ProtocolError: a 200 that is not exactly 2000 bytes.
+        :raises Ultimate64Error: any other HTTP failure, including a 404
+            that is neither of the two above.
+        """
+        from . import ultimate64_diagnostics as _diag
+
+        route = "/v1/machine:menu_screen"
+        try:
+            _, data = self._request("GET", route)
+        except Ultimate64Error as exc:
+            if _diag.menu_screen_absent(exc):
+                return None
+            missing = _diag.route_unavailable(exc, route)
+            if missing is not None:
+                raise missing from exc
+            raise
+        return _diag.parse_menu_screen(data)
+
+    def get_heap_stats(self) -> "HeapStats":
+        """GET /v1/machine:heap — the firmware heap's ``free``, ``min_ever_free``, ``total``.
+
+        Returns a :class:`~c64_test_harness.backends.ultimate64_diagnostics.HeapStats`
+        in bytes.  By source (upstream GideonZ/1541ultimate,
+        ``route_machine.cc``; the route came with upstream #766 and is in
+        v3.15, identical there and at master 9709c50b2; on an Ultimate 64
+        Elite running that master commit, 2026-11-30, n=2 runs, the three
+        figures came back ordered ``0 < min_ever_free <= free <= total``,
+        and nothing more was measured) these
+        are FreeRTOS's free heap, its low-water mark since boot and the
+        configured heap size, and every dynamic firmware allocation comes
+        from that heap — so ``free`` sampled before and after a body of
+        work shows a heap leak, and ``min_ever_free`` does not (it never
+        recovers).
+
+        **It says nothing about ``/Temp``.**  The RAM disk behind ``/Temp``
+        is not allocated as it fills: by source
+        (``software/filesystem/ramdisk.cc``) it is a fixed linker region
+        outside the heap, or on U2 builds one fixed 1 MB block taken at
+        init.  ``free`` stays flat however many attachments accumulate, so
+        it is no measure of ``/Temp`` hygiene; only the FTP listing is.
+
+        A bodyless GET: it takes no ``DeviceLock`` check, creates no
+        ``/Temp`` attachment and is not counted as one.
+
+        :raises Ultimate64RouteUnavailableError: the build has no such
+            route (firmware older than upstream #766; HTTP 404 without the
+            API's JSON envelope).
+        :raises Ultimate64ProtocolError: a figure is missing or not an
+            integer, or the device reported ``errors``.
+        """
+        from . import ultimate64_diagnostics as _diag
+
+        route = "/v1/machine:heap"
+        try:
+            _, data = self._request("GET", route)
+        except Ultimate64Error as exc:
+            missing = _diag.route_unavailable(exc, route)
+            if missing is not None:
+                raise missing from exc
+            raise
+        return _diag.parse_heap_stats(self._parse_json(data))
 
     # -------------------------------------------------------------- config write
     def set_config_item(

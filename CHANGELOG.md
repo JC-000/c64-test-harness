@@ -147,6 +147,59 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- The firmware input route, `GET` / `POST /v1/machine:input` (PR #608, issue #605;
+  upstream GideonZ/1541ultimate#698), on `Ultimate64Client`:
+  `get_input_state`, `send_input_events`, `joystick_press` /
+  `joystick_release` / `joystick_tap` (ports 1 and 2; up, down, left, right,
+  fire, fire2, fire3), `keyboard_press` / `keyboard_release` /
+  `keyboard_tap` (named matrix keys and `restore`) and `input_release_all`.
+  By source, keyboard events go to the Ultimate menu while it is open, not
+  to the C64.
+  Batches are validated locally (`ValueError`, nothing sent). A firmware
+  build without the route raises `Ultimate64RouteUnavailableError` (the
+  #606 error, by the same test: a 404 without the API's JSON envelope; on
+  the POST it is confirmed with one bodyless GET, so a degraded POST path
+  is not called a missing route). Hardware without the block that drives
+  the lines (HTTP 501) raises the new `Ultimate64InputUnavailableError`,
+  which is not a subclass of it. `Ultimate64RouteUnavailableError` now
+  survives pickling. New module
+  `c64_test_harness.backends.ultimate64_input` with the vocabulary, event
+  builders, `input_session` (a context manager that sends `release_all` on
+  entry and exit, because a press persists on the device until released),
+  `input_release_all_or_reset` (release, or reset the machine when the
+  release is refused: for teardown, and only while this process holds the
+  device's `DeviceLock`),
+  and the read-backs `read_joystick_cia` (`$DC00`/`$DC01`) and
+  `read_joystick_pots` (SID POT X/Y per port) with `decode_pot_buttons`.
+  Package-root exports: `Ultimate64InputUnavailableError`, `input_session`,
+  `read_joystick_cia`, `read_joystick_pots`, `JoystickCiaRead`. The POST is
+  counted as a `/Temp` attachment, so on leak-prone firmware it needs the
+  `DeviceLock` like every body-carrying call. Mouse events are refused
+  locally for now. Live module `tests/test_input_route_live.py`
+  (`INPUT_ROUTE_LIVE=1`): run on an Ultimate 64 Elite running upstream
+  GideonZ/1541ultimate master 9709c50b2 unmodified (it reports 3.15a),
+  2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64
+  Ultimate, on a released firmware build, with swapped ports, or against
+  a build without the route. `inject_joystick` is unchanged.
+- `Ultimate64Client.get_menu_screen()` and `get_heap_stats()` (PR #609,
+  landed through #608; issue #606): `GET /v1/machine:menu_screen` as a `MenuScreen` (the Ultimate
+  menu's 40 by 25 character and colour cells, with decoded text rows), or
+  `None` while the firmware has no menu screen to return, and
+  `GET /v1/machine:heap` as `HeapStats(free, min_ever_free, total)`. Both
+  are bodyless GETs and cost no `/Temp` attachment. A build without the
+  route raises the new `Ultimate64RouteUnavailableError` (an
+  `Ultimate64Error`), told apart from the menu route's own 404 by the
+  response body. All three names are package-root exports. Both routes are
+  in firmware v3.15 (upstream GideonZ/1541ultimate #703 and #766), so the
+  error means older firmware. `HeapStats.free` does not reflect `/Temp`
+  occupancy. Response shapes are read from upstream firmware source; the
+  live module
+  `tests/test_menu_screen_heap_live.py` (`MENU_HEAP_LIVE=1`) ran on an
+  Ultimate 64 Elite running upstream master 9709c50b2 unmodified,
+  2026-11-30, n=2 runs, all passed and none skipped (heap figures ordered;
+  the menu screen followed the menu button with Interface Type Freeze).
+  Not run on a C64 Ultimate, a released firmware build, the Overlay
+  interface type, or a build without the routes.
 - `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
   U64-line application over JTAG through a USB-Blaster-compatible adapter
   (PR #586).
