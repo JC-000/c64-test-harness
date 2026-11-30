@@ -602,10 +602,14 @@ class Ultimate64Transport(HardwareTransportBase):
     def inject_joystick(self, port: int, value: int) -> None:
         """Inject joystick state on U64 by writing CIA1 ports via REST.
 
-        SocketDMA (TCP/64) has no dedicated joystick opcode, and the REST API
-        has no joystick endpoint.  The standard out-of-band technique is to
-        DMA-write CIA1's data ports directly: ``$DC01`` is read as joystick
-        port 1, ``$DC00`` as joystick port 2.
+        This method DMA-writes CIA1's data ports directly: ``$DC01`` is read
+        as joystick port 1, ``$DC00`` as joystick port 2.  It does not go
+        through the firmware's input path.  Firmware that has the input
+        route (``/v1/machine:input``, upstream GideonZ/1541ultimate#698)
+        can drive the joystick lines itself, and holds them until released:
+        see ``Ultimate64Client.joystick_press`` / ``joystick_release`` /
+        ``joystick_tap`` and ``backends/ultimate64_input.py``.  SocketDMA
+        (TCP/64) has no joystick opcode.
 
         ``value`` follows the protocol convention (:meth:`C64Transport.
         inject_joystick`): **active-high**, bit set = direction/button
