@@ -252,6 +252,7 @@ __all__ = [
     "TapeStatus",
     "TapeUnsupportedError",
     "Ultimate64TapeMenu",
+    "tape_abandon_left_open",
     "tape_capture",
     "tape_capture_cancel",
     "tape_capture_in_progress",
@@ -594,10 +595,11 @@ def _facts(sess: Any) -> Any:
 
     ``finish_sent``: the Finish ENTER went out on it. ``capture_error``:
     the recorder's error popup text, once read. ``finish_popup``: the
-    "Tape capture stopped." text, once read.
+    "Tape capture stopped." text, once read. ``error_answered``: the one
+    ``o`` the error popup gets has been sent on this session.
     """
     for name, default in (("finish_sent", False), ("capture_error", None),
-                          ("finish_popup", None)):
+                          ("finish_popup", None), ("error_answered", False)):
         if not hasattr(sess, name):
             setattr(sess, name, default)
     return sess
@@ -1003,6 +1005,8 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
 
     def _answer_recorder_popup(self, sess: Any, popup: Popup, what: str) -> Popup | None:
         """One ``o`` on a recorder popup; return the popup the screen shows next."""
+        if popup.message == CAPTURE_ERROR:
+            _facts(sess).error_answered = True      # its one key, whoever sends it
         sess.press("OK")
         nxt = self._view(sess).popup
         if nxt is not None and nxt.message == popup.message:
@@ -1015,18 +1019,39 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
 
     def _close_unless_recorder_popup(self, sess: Any, what: str) -> None:
         """Close a session no handle owns, unless the recorder's error
-        popup is on it: then it is left open for as long as the process
-        runs (:meth:`error_popup_showing` says why). That popup can meet any
-        session that has sent the recorder a command: an error an earlier
-        capture left unshown is shown on whichever user interface the
-        recorder holds next."""
-        if self.error_popup_showing(sess):
-            _LEFT_OPEN.append(sess)
-            _log.error("Remote Menu on %s: %s: the recorder's %r popup is on the "
-                       "session; the session is LEFT OPEN until this process ends",
-                       self.host, what, CAPTURE_ERROR)
-        else:
+        popup is on it (:meth:`error_popup_showing` says why). That popup
+        can meet any session that has sent the recorder a command: an error
+        an earlier capture left unshown is shown on whichever user interface
+        the recorder holds next.
+
+        The popup is answered with one ``o``, as :meth:`_finish_on` answers
+        it, unless this session has already sent it that key; the screen is
+        read again, and the session is closed only if the popup is gone. If
+        it is still there the session is left open and recorded for its
+        device (:func:`tape_abandon_left_open`), and no capture, cancel or
+        orphan finish is started on that device meanwhile. Never a second
+        ``o``.
+        """
+        if not self.error_popup_showing(sess):
             sess.close()
+            return
+        if not _facts(sess).error_answered:
+            sess.error_answered = True
+            _log.error("Remote Menu on %s: %s: the recorder's %r popup is on the session; "
+                       "answering with Ok", self.host, what, CAPTURE_ERROR)
+            try:
+                sess.press("OK")
+            except Ultimate64RemoteMenuError:
+                pass                            # the session is gone, or it drew nothing
+            if sess.eof or not self.error_popup_showing(sess):
+                sess.close()
+                return
+        with _HELD_LOCK:
+            _LEFT_OPEN.setdefault(_held_key(self.host), []).append(sess)
+        _log.error("Remote Menu on %s: %s: the recorder's %r popup is still on the session "
+                   "after one 'o'; the session is LEFT OPEN, and no capture is started on "
+                   "this device until tape_abandon_left_open() or the end of this process",
+                   self.host, what, CAPTURE_ERROR)
 
     def error_popup_showing(self, sess: Any) -> bool:
         """Whether the recorder's "Error during tape capture." popup is on
@@ -1248,6 +1273,9 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
                                  "session was closed.")
                 raise
             raise stuck(f"after the Finish ENTER: {exc}", exc.screen) from exc
+        # This read waits one idle gap for what the device has sent. An error
+        # popup the recorder's task draws later than that is not seen and the
+        # session is closed: the window is narrowed here, not closed.
         if self.error_popup_showing(sess):
             raise stuck(f"the recorder's {CAPTURE_ERROR!r} popup is on the session, which "
                         "is therefore not closed")
@@ -1296,6 +1324,7 @@ class Ultimate64TapeMenu(Ultimate64RemoteMenu):
         :meth:`TapeCaptureSession.abandon` it first.
         """
         what = "finish orphaned tape capture"
+        _refuse_under_recorder_popup(self.host, what)
         live = tape_capture_in_progress(self.host)
         if live is not None:
             raise Ultimate64RemoteMenuError(
@@ -1527,9 +1556,13 @@ class TapeCaptureSession:
     not closed at all**, whatever a fresh connection shows: that popup is
     the recorder task's, not the session's command's. The one call that
     closes a connected session over a capture that may be recording, or
-    under that popup, is :meth:`abandon`. While it is ``"recording"`` or ``"stuck"`` this process
+    under that popup, is :meth:`abandon`. While it is ``"recording"`` or
+    ``"stuck"`` this process
     holds the object (:func:`tape_capture_in_progress`), so dropping the
-    handle does not close the connection; ending the process does.
+    handle does not close the connection; ending the process does. A handle
+    stuck under the recorder's error popup therefore keeps every new
+    capture on that device refused for the life of the process, unless
+    :meth:`abandon` is called.
 
     **While it records**
 
@@ -1654,6 +1687,8 @@ class TapeCaptureSession:
                 f"this capture to {self.path} was already started (state {self.state!r}); "
                 "make a new one with tape_capture()")
         _require_lock(self.host, "tape capture start")
+        for spelling in (self.host, self._driver.host):
+            _refuse_under_recorder_popup(spelling, "tape capture start")
         held = tape_capture_in_progress(self.host) or tape_capture_in_progress(self._driver.host)
         if held is not None:
             raise Ultimate64RemoteMenuError(
@@ -1975,9 +2010,10 @@ _HELD: dict[str, TapeCaptureSession] = {}
 _HELD_LOCK = threading.Lock()
 #: Sessions no capture handle owns (an orphan finish, a start or a cancel
 #: that stopped before the name's ENTER) that were left open because the
-#: recorder's error popup was on them. Held so that they are not closed by
-#: being collected.
-_LEFT_OPEN: list[Any] = []
+#: recorder's error popup stayed on them after its one ``o``; by device,
+#: keyed as :data:`_HELD` is. Held so that they are not closed by being
+#: collected.
+_LEFT_OPEN: dict[str, list[Any]] = {}
 #: What a forked child inherited: kept referenced so that nothing of the
 #: parent's is collected (and its socket closed) in the child, never used.
 _INHERITED: list[TapeCaptureSession] = []
@@ -1994,10 +2030,52 @@ def _forget_held_in_child() -> None:
     _HELD_LOCK = threading.Lock()
     _INHERITED.extend(_HELD.values())
     _HELD.clear()
+    _INHERITED.extend(s for group in _LEFT_OPEN.values() for s in group)
+    _LEFT_OPEN.clear()
 
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_forget_held_in_child)
+
+
+def _refuse_under_recorder_popup(host: str, what: str) -> None:
+    """Refuse *what* while this process has left a session open under the
+    recorder's error popup on *host*'s device (any spelling or alias)."""
+    key = _held_key(host)
+    with _HELD_LOCK:
+        count = len(_LEFT_OPEN.get(key, ()))
+    if count:
+        raise Ultimate64RemoteMenuError(
+            f"refusing {what} on {host}: this process has left {count} Remote Menu "
+            f"session(s) open on that device under the recorder's {CAPTURE_ERROR!r} popup, "
+            "which did not go away after one 'o'. By the firmware source that popup "
+            "keeps the recorder's own task waiting, and that task is what writes a "
+            "capture out, so a capture started now would not be written correctly. "
+            "Answer the popup at the device, or call tape_abandon_left_open(host) "
+            "(read its docstring), or end this process.")
+
+
+def tape_abandon_left_open(host: str) -> int:
+    """Close the sessions this process left open under the recorder's error
+    popup on *host*'s device; return how many.
+
+    The caller's decision, like :meth:`TapeCaptureSession.abandon`, and with
+    the same caveat: by the source (upstream master 9709c50b2) that popup
+    is shown by the recorder's own task on the session's user interface,
+    and closing the session deletes that user interface;
+    GideonZ/1541ultimate#1167 lists popups from the recorder's task on a
+    telnet session, which can outlive that session, among what it does not
+    cover. What closing under it does on a device is not known. Afterwards
+    captures on that device are no longer refused by this process.
+    """
+    key = _held_key(host)
+    with _HELD_LOCK:
+        sessions = _LEFT_OPEN.pop(key, [])
+    for sess in sessions:
+        _log.warning("Remote Menu on %s: closing a session that was left open under the "
+                     "recorder's %r popup", host, CAPTURE_ERROR)
+        sess.close()
+    return len(sessions)
 
 
 def tape_capture_in_progress(host: str) -> TapeCaptureSession | None:
@@ -2093,8 +2171,10 @@ def tape_capture_cancel(host: str, directory: str, *,
     """
     _require_lock(host, "tape_capture_cancel")
     parts, _ = _capture_target(directory, "probe")
-    before = {_ascii_fold(e.name) for e in storage_list_dir(host, directory)}
     driver = _menu(host, menu)
+    for spelling in (host, driver.host):
+        _refuse_under_recorder_popup(spelling, "tape_capture_cancel")
+    before = {_ascii_fold(e.name) for e in storage_list_dir(host, directory)}
     if driver.tape_status().recording:
         raise Ultimate64RemoteMenuError(
             f"a tape capture is already running on {host}; the Tape menu offers no "

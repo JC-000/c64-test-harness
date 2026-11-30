@@ -296,10 +296,11 @@ that is already gone is closed too. **While the recorder's
 close it at all**, whatever a fresh connection shows: that popup is not the
 session's own command's (see below). `cap.abandon()` is the one call that
 closes a connected session over a capture that may still be recording, or
-under that popup. The same holds for a session no handle owns (a start or a
-`tape_capture_cancel` that stopped before the name's ENTER, an orphan
-finish): if that popup is on it, it is left open until the process ends, and
-the log says so. While
+under that popup. A session no handle owns (a start or a
+`tape_capture_cancel` that stopped before the name's ENTER, an orphan finish)
+that has that popup on it gets one `o`, as a finish gives it, and is closed
+only if the popup is then gone; if it stays, the session is left open, the
+log says so, and `tape_abandon_left_open(host)` is its explicit close. While
 a capture is recording or stuck the process itself holds the handle
 (`tape_capture_in_progress(host)` returns it, under any spelling or listed
 alias of the device, as the `DeviceLock` keys it), so a handle the caller
@@ -375,6 +376,22 @@ shows nothing recording. `Error during tape capture.` is not one of them: the
 recorder's task shows it outside any command (`tape_recorder.cc:322-329`), so
 by the source it does not hold that lock, and the session under it is left
 open. Both bear on the choices below.
+
+**A session left under the error popup parks the recorder's own task** (read
+from source at upstream master `9709c50b2`, not measured). The popup is shown
+from inside the recorder task's loop and blocks until it is answered or the
+session goes (`userinterface.cc:766-770`), and that same loop is the only
+place that writes captured blocks to the file and notices an overflow
+(`tape_recorder.cc:344-363`). A capture started while it waits would
+therefore not be written correctly. So while this process has a session open
+under that popup, whether a stuck handle holds it or nobody does, it refuses
+`tape_capture(...)`, `tape_capture_cancel` and `finish_orphaned_capture()`
+on that device, under any spelling or alias, before any connection. A handle
+stuck under the error popup keeps new captures on that device refused for
+the life of the process, unless `cap.abandon()` is called; for a session
+nobody owns the call is `tape_abandon_left_open(host)`. Answering the popup
+at the device lets the recorder go on, but the process keeps refusing until
+one of those calls or its end. Another process is not told any of this.
 
 In both cases the capture was not shown finished and may still be recording;
 `tape_status(host)` says. The handle does **not** finish it from a new

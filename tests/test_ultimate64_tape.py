@@ -123,9 +123,7 @@ def make(monkeypatch):
     _OPENED.clear()
     for cap in list(ut._HELD.values()):
         cap.abandon()
-    for sess in list(ut._LEFT_OPEN):
-        sess.close()
-    ut._LEFT_OPEN.clear()
+    _close_left_open()
     for f in fakes:
         for s in f.sessions:
             assert set(s.keys) <= _NAV_KEYS | _TEXT, f"disallowed key sent: {s.keys}"
@@ -135,6 +133,15 @@ def make(monkeypatch):
 
 #: Captures the tests started, so the fixture can close what one left open.
 _OPENED: list = []
+
+
+def _close_left_open():
+    """Close the sessions the driver left open under the recorder's popup."""
+    left = ut._LEFT_OPEN
+    for sess in ([x for group in left.values() for x in group] if isinstance(left, dict)
+                 else list(left)):
+        sess.close()
+    left.clear()
 
 
 def _start(menu, directory="/USB1/Backups", name="cap", **kw):
@@ -1849,9 +1856,10 @@ def test_an_orphan_finish_does_not_close_its_session_under_the_recorders_popup(m
     time.sleep(0.2)
     finisher = fake.capture_finished_by
     assert finisher != owner and not fake.sessions[finisher].ended
-    for s in list(ut._LEFT_OPEN):                   # the test's own cleanup
-        s.close()
-    ut._LEFT_OPEN.clear()
+    # One "o" for the stopped popup, one for the error popup, and no more:
+    # the popup that stayed is not answered a second time on the way out.
+    assert _keys(fake, finisher).count("o") == 2
+    _close_left_open()
 
 
 def test_the_recorders_error_popup_at_a_start_is_not_closed_over(make, held):
@@ -1916,26 +1924,69 @@ def _left_open(fake):
     gc.collect()
     time.sleep(0.2)
     open_now = [s for s in fake.sessions if "ENTER" in s.keys and not s.ended]
-    for s in list(ut._LEFT_OPEN):                   # the test's own cleanup
-        s.close()
-    ut._LEFT_OPEN.clear()
+    _close_left_open()
     return open_now
 
 
-def test_a_start_that_stops_at_the_recorders_error_popup_does_not_close_under_it(make, held):
+@pytest.mark.parametrize("ignored,left", [(False, 0), (True, 1)], ids=["answered", "stays"])
+def test_a_start_that_stops_at_the_recorders_error_popup_answers_it_once(make, held,
+                                                                        ignored, left):
     """An error an earlier capture left unshown appears on the session that
-    sends the recorder its next command, here over the name prompt."""
-    fake, menu, storage = make(popup_after_chars=(1, rmf.TAPE_ERROR))
+    sends the recorder its next command, here over the name prompt. It is
+    answered with one ``o``; the session is closed only if the popup went."""
+    fake, menu, storage = make(popup_after_chars=(1, rmf.TAPE_ERROR),
+                               error_popup_ignores_ok=ignored)
     with pytest.raises(RemoteMenuUnexpectedScreenError):
         _start(menu, "/USB1/Backups", "cap")
-    assert fake.recording is None and len(_left_open(fake)) == 1
+    assert fake.recording is None and len(_left_open(fake)) == left
+    assert [k for s in fake.sessions for k in s.keys].count("o") == 1
 
 
-def test_a_cancel_that_meets_the_recorders_error_popup_does_not_close_under_it(make, held):
-    fake, menu, storage = make(capture_prompt=f"popup:{rmf.TAPE_ERROR}")
+@pytest.mark.parametrize("ignored,left", [(False, 0), (True, 1)], ids=["answered", "stays"])
+def test_a_cancel_that_meets_the_recorders_error_popup_answers_it_once(make, held,
+                                                                      ignored, left):
+    fake, menu, storage = make(capture_prompt=f"popup:{rmf.TAPE_ERROR}",
+                               error_popup_ignores_ok=ignored)
     with pytest.raises(ut.TapeMenuRejectedError):
         ut.tape_capture_cancel(HOST, "/USB1/Backups", menu=menu)
-    assert fake.recording is None and len(_left_open(fake)) == 1
+    assert fake.recording is None and len(_left_open(fake)) == left
+    assert [k for s in fake.sessions for k in s.keys].count("o") == 1
+
+
+def test_no_capture_is_started_while_a_session_sits_under_the_recorders_popup(make, held):
+    """By the source that popup parks the recorder's own task, so a capture
+    started meanwhile would not be written out."""
+    fake, menu, storage = make(capture_prompt=f"popup:{rmf.TAPE_ERROR}",
+                               error_popup_ignores_ok=True)
+    # Another spelling of the same device; its connections go to the same fake.
+    other = ut.Ultimate64TapeMenu(
+        "http://127.0.0.1/", port=menu.port, timing=FAST,
+        connector=lambda address, timeout=None: fake.connector((HOST, address[1]), timeout))
+    with pytest.raises(ut.TapeMenuRejectedError):       # parked under one spelling ...
+        ut.tape_capture_cancel("http://127.0.0.1/", "/USB1/Backups", menu=other)
+    parked = [s for s in fake.sessions if "ENTER" in s.keys]
+    assert len(parked) == 1 and not parked[0].ended
+    held_open = [x for group in ut._LEFT_OPEN.values() for x in group]
+    assert len(held_open) == 1
+    fake.capture_prompt = "normal"                  # the device would take a capture now
+    sessions = len(fake.sessions)
+    storage.calls.clear()
+    for spelling, driver in ((HOST, menu), ("http://127.0.0.1/", other)):
+        with pytest.raises(Ultimate64RemoteMenuError, match="Error during tape capture"):
+            ut.tape_capture(spelling, "/USB1/Backups", "cap", menu=driver).start()
+        with pytest.raises(Ultimate64RemoteMenuError, match="Error during tape capture"):
+            ut.tape_capture_cancel(spelling, "/USB1/Backups", menu=driver)
+        with pytest.raises(Ultimate64RemoteMenuError, match="Error during tape capture"):
+            driver.finish_orphaned_capture()
+    # Refused before anything was contacted, and nothing started.
+    assert len(fake.sessions) == sessions and storage.calls == []
+    assert fake.recording is None and not parked[0].ended
+    # The way out the error names: the caller's own close.
+    assert ut.tape_abandon_left_open(HOST) == 1         # ... and found under another
+    assert held_open[0].closed
+    _wait(lambda: parked[0].ended)
+    cap = _start(menu, "/USB1/Backups", "cap")
+    assert cap.finish().was_recording
 
 
 def test_any_other_popup_before_the_names_enter_still_closes_the_session(make, held):
@@ -1943,4 +1994,5 @@ def test_any_other_popup_before_the_names_enter_still_closes_the_session(make, h
     with pytest.raises(RemoteMenuUnexpectedScreenError):
         _start(menu, "/USB1/Backups", "cap")
     _wait(lambda: all(s.ended for s in fake.sessions))
-    assert ut._LEFT_OPEN == []
+    assert not ut._LEFT_OPEN
+    assert "o" not in [k for s in fake.sessions for k in s.keys]
