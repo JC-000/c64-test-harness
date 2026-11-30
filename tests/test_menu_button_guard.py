@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from c64_test_harness.backends.ultimate64_client import Ultimate64TimeoutError
 from menu_button_guard import MenuButtonGuard, MenuStateUnknown, MenuStillOpen
 
 
@@ -145,4 +146,49 @@ def test_a_menu_that_comes_back_after_closing_is_reported_open():
     with pytest.raises(MenuStillOpen):
         guard.close()
     assert menu.presses == 1
+    # Something else reopened it: the guard does not press against that,
+    # in the test's finally or in teardown, whatever a reading shows.
+    with pytest.raises(MenuStillOpen):
+        guard.close()
+    with pytest.raises(MenuStillOpen):
+        guard.open()
+    assert menu.presses == 1
     assert menu.open_after_everything_lands() is True
+
+
+def test_open_presses_nothing_when_a_menu_is_already_on_show():
+    clock = _Clock()
+    menu = _LatchedMenu(clock, is_open=True, delay=0.0)
+    guard = _guard(menu, clock)
+    assert guard.open() is not None
+    assert menu.presses == 0
+    assert guard.presses == 0
+
+
+class _PressLandsThenRaises(_LatchedMenu):
+    """The PUT reaches the device; the reply does not reach the client."""
+
+    def menu_button(self) -> None:
+        super().menu_button()
+        raise Ultimate64TimeoutError("timeout after the request was sent")
+
+
+def test_a_press_that_raises_is_still_counted_and_still_awaited():
+    clock = _Clock()
+    menu = _PressLandsThenRaises(clock, is_open=False, delay=3.0)
+    guard = _guard(menu, clock)
+    with pytest.raises(Ultimate64TimeoutError):
+        guard.open()
+    # Counted: the fixture closes the menu only "if this module pressed".
+    assert guard.presses == 1
+    # Awaited: None is not read as closed while that press can still land.
+    assert guard.state_unknown
+    with pytest.raises(MenuStateUnknown):
+        guard.close()
+    assert menu.presses == 1
+    clock.sleep(5.0)                    # the press lands; a reading shows it
+    menu._delay = 0.5
+    with pytest.raises(Ultimate64TimeoutError):
+        guard.close()                   # settled, so one close press goes out
+    assert menu.presses == 2
+    assert menu.open_after_everything_lands() is False

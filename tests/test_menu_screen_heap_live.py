@@ -40,7 +40,10 @@ press takes effect some time after the request returns.  ``None`` from
   confirmed by a second ``None`` after a pause;
 * when a press's effect is never seen, the test and the fixture teardown
   both fail with "State unknown: the menu may be OPEN at the device" and
-  send nothing more.  A person then has to look at the device.
+  send nothing more.  The same holds when a closed menu comes back by
+  itself (something else is driving it).  A person then has to look at
+  the device.  The guard's waits (15 s for a press to show, 1 s before the
+  confirming read) are unmeasured choices.
 
 The close runs in the test's own ``finally`` and again as a fixture
 teardown step, before the lock is released.

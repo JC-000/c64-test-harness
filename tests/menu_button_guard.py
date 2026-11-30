@@ -14,7 +14,9 @@ earlier press's effect is still unobserved.**  When a press's effect is not
 seen in time, the guard remembers that the state is unknown and every later
 call raises :class:`MenuStateUnknown` -- unless a later reading does show
 the awaited state, which settles it.  A close is confirmed by a second
-``None`` after a pause.  Nothing here can guarantee the menu is closed; it
+``None`` after a pause; a menu that is back by then was reopened by
+something else, so the guard raises :class:`MenuStillOpen` and from then
+on refuses every call without pressing.  Nothing here can guarantee the menu is closed; it
 guarantees that it is never reported closed on a guess.
 """
 from __future__ import annotations
@@ -32,6 +34,13 @@ class MenuStillOpen(RuntimeError):
 
 
 class MenuButtonGuard:
+    """See the module docstring.
+
+    The default ``transition_wait`` (15 s) and ``confirm_settle`` (1 s)
+    are **unmeasured choices**: no device has had the time between a
+    ``menu_button`` press and the menu appearing or disappearing measured.
+    """
+
     def __init__(
         self,
         client: Any,
@@ -51,6 +60,8 @@ class MenuButtonGuard:
         #: ``True``/``False``: a press was sent to open/close the menu and
         #: that state has not been read back yet.  ``None``: nothing pending.
         self._awaiting: bool | None = None
+        #: Set when a closed menu came back: something else is driving it.
+        self._reopened = False
         self.presses = 0
 
     @property
@@ -80,6 +91,14 @@ class MenuButtonGuard:
         self._awaiting = None
         return screen
 
+    def _refuse_if_reopened(self) -> None:
+        if self._reopened:
+            raise MenuStillOpen(
+                "the Ultimate menu came back after it was seen to close, so "
+                "something else is driving it. It was OPEN at the device when "
+                "last read; this guard sends no further press."
+            )
+
     def _settle_pending(self, screen: Any) -> None:
         if self._awaiting is None:
             return
@@ -94,6 +113,7 @@ class MenuButtonGuard:
 
     def open(self) -> Any:
         """Open the menu from a closed reading; return its screen."""
+        self._refuse_if_reopened()
         screen = self._client.get_menu_screen()
         self._settle_pending(screen)
         if screen is not None:
@@ -102,6 +122,7 @@ class MenuButtonGuard:
 
     def close(self) -> None:
         """Close the menu if a reading shows it, and confirm it stays closed."""
+        self._refuse_if_reopened()
         screen = self._client.get_menu_screen()
         self._settle_pending(screen)
         if screen is None:
@@ -109,6 +130,7 @@ class MenuButtonGuard:
         self._press(False)
         self._sleep(self._confirm_settle)
         if self._client.get_menu_screen() is not None:
+            self._reopened = True
             raise MenuStillOpen(
                 "the Ultimate menu was seen to close and is on show again "
                 f"{self._confirm_settle} s later. It is OPEN at the device; "
