@@ -17,8 +17,9 @@ of ``tests/test_uci_reu_file_live.py``, 3 passed and none skipped each time.
 With a 128 KB REU, a save came back equal to the staging-window extract and
 to the patterns stashed in the REU, a 128 KB load read back equal through
 the extract, and a disabled REU answered status ``84``. The firmware opened
-the path with the volume spelled as the caller gave it. **Not run or not
-measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the ``u64ii`` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero ``REU Preload Offset``; a hidden file and ``MLST`` on a device; the 8.3-alias reading; the ``.bu`` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+the path as the caller gave it (case-insensitive resolution of the volume
+name was not tested). **Not run or not
+measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the ``u64ii`` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero ``REU Preload Offset``; a hidden file found by ``MLST`` on a device; the 8.3-alias reading; the ``.bu`` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
 
 ``extract_reu_contents`` and ``Snapshot`` do not use it; it is the planned
 alternative to the staging-window extract once it has run on both device

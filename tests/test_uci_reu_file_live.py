@@ -4,7 +4,7 @@
 under the ``DeviceLock``, 3 passed and none skipped each time (about 15 s
 for the whole module). The directory listed the same before and after both
 runs, and the teardown wrote the four config items it owns back to the
-defaults the device reported. Not run on: a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the ``u64ii`` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero ``REU Preload Offset``; a hidden file and ``MLST`` on a device; the 8.3-alias reading; the ``.bu`` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+defaults the device reported. Not run on: a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the ``u64ii`` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero ``REU Preload Offset``; a hidden file found by ``MLST`` on a device; the 8.3-alias reading; the ``.bu`` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
 Written from the firmware source (GideonZ/1541ultimate upstream master
 9709c50b2) and from the offline model in ``tests/test_uci_reu_file.py``: on
 another device or build, read its failures as findings about that reading,

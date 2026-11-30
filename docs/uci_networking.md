@@ -209,9 +209,9 @@ device and build, with a 128 KB REU:
   registers (C64 to REU, command `$90`, by host register writes);
 - a 128 KB file put on the device and loaded read back equal through the
   extract;
-- the firmware opened the path in `REU Preload Image` with the volume spelled
-  as the caller gave it (a `/USB1/...` path, in a directory one level below
-  the volume);
+- the firmware opened the path in `REU Preload Image` as the caller gave it
+  (a `/USB1/...` path, in a directory one level below the volume;
+  case-insensitive resolution of the volume name was not tested);
 - with the REU disabled the answer was status `84`, and the control target
   answered `IDENTIFY` afterwards;
 - the save and the load each finished inside the module's 60 s bound (no time
@@ -220,7 +220,7 @@ device and build, with a 128 KB REU:
   left, and the teardown wrote the four config items the module owns back to
   the defaults the device reported.
 
-**Not run or not measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the `u64ii` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero `REU Preload Offset`; a hidden file and `MLST` on a device; the 8.3-alias reading; the `.bu` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+**Not run or not measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the `u64ii` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero `REU Preload Offset`; a hidden file found by `MLST` on a device; the 8.3-alias reading; the `.bu` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
 
 `extract_reu_contents` and `Snapshot` still use the staging window; this is
 the planned alternative once it has device rows on both generations (#607).
