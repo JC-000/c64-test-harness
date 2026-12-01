@@ -259,15 +259,19 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   in) ran on an Ultimate 64 Elite on 2026-11-30, n=2: 5 passed each time,
   on a work-in-progress firmware build carrying the fix proposed in
   GideonZ/1541ultimate#1167, loaded into RAM; a capture was started and
-  finished on one session and a played `.tap` loaded. Not run on the
-  Ultimate 64-II (its read-only support check ran once), on any released
-  firmware, or on any firmware without #1167. See `docs/tape.md`.
+  finished on one session and a played `.tap` loaded. It also ran,
+  unchanged, on a C64 Ultimate on 2026-11-30, n=2: 5 passed each time, on
+  the head of GideonZ/1541ultimate#1167 (commit `2e9ef87fb`), unmodified
+  and loaded into RAM, which is a development build and not released C64
+  Ultimate firmware. Not run on any released firmware (the C64 Ultimate's
+  1.1.0 included) or on any firmware without #1167. See `docs/tape.md`.
 - `tape_capture_cancel(host, directory)`: opens Tape > "Capture save to
   TAP", cancels at the name prompt, and then requires from a fresh
   connection that no capture is running and that the directory holds no
   new name (`TapeCancelResult`, `TapeCancelVerifyError`). Nothing is typed
   and nothing is recorded (PR #596, issue #594). Run once on a device
-  (2026-11-29, n=1, Ultimate 64 Elite). See `docs/tape.md`.
+  (2026-11-29, n=1, Ultimate 64 Elite), and since by the live module's
+  cancel test in the runs above. See `docs/tape.md`.
 - `uci_control_command(transport, cmd, params=b"")`: sends one command to
   the UCI control target and returns its status string and reply data
   (`UCIControlReply`). It needs the `DeviceLock` and an Ultimate transport

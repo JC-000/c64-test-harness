@@ -1,11 +1,17 @@
 """Live test for the tape helpers (issue #584) on an Ultimate with tape hardware.
 
-**Run on one device**: an Ultimate 64 Elite, 2026-11-30, n=2 (two separate
-runs), 5 passed each time (about 162 s each), no skips, on a
+**Run on two devices**, both 2026-11-30, n=2 each (two separate runs), 5
+passed each time, no skips. An Ultimate 64 Elite (about 162 s each), on a
 work-in-progress firmware build carrying the fix proposed in
-GideonZ/1541ultimate#1167, loaded into RAM for the run. Not run on the
-Ultimate 64-II, on any released firmware, or on any firmware without #1167
-(see "One session per capture" below before running it there). Which
+GideonZ/1541ultimate#1167, loaded into RAM for the run. A C64 Ultimate
+(about 145 s each, under the DeviceLock, against its SD volume), on the
+head of that pull request (commit 2e9ef87fb), unmodified, loaded into RAM
+with nothing flashed: a development build, not released C64 Ultimate
+firmware. (``docs/tape.md`` calls that board "Ultimate 64-II" where it
+records the product name a non-official build reports.) Not run on any
+released firmware (the C64 Ultimate's 1.1.0 included), on any firmware
+without #1167 (see "One session per capture" below before running it
+there), or on the C64 Ultimate's USB volume. Which
 products have a tape recorder and a TAP player is in ``docs/tape.md``
 § "Supported products". On a device that offers neither a capture nor
 the player's items, the ``rig`` fixture skips the whole module with the

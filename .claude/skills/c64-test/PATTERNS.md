@@ -1315,9 +1315,10 @@ source: Ultimate-II+ / II+L have both; a 1541 Ultimate-II plays tapes but
 captures only on a dual-drive build. Measured (2026-11-28, n=1 each,
 read-only): an Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a
 offer a capture item (on the Ultimate 64-II the driver first answered a
-"SID changed. Please review settings" popup with Ok); on the Elite a capture
-and a playback have run (below), the Ultimate 64-II's player is unmeasured,
-and other Ultimate 64 family products are unknown. A device that
+"SID changed. Please review settings" popup with Ok); that Ultimate 64-II is
+a C64 Ultimate board on a non-official build, which reports that product
+name. On the Elite and on the C64 Ultimate a capture and a playback have run
+(below), and other Ultimate 64 family products are unknown. A device that
 offers neither raises
 `TapeUnsupportedError`.
 Run `tape_require_supported(host, directory)` first; `tape_status` alone
@@ -1325,10 +1326,12 @@ cannot tell "unsupported" from "idle". A directory the firmware will not
 write to also reads as unsupported unless you pass `tap_path=`; then a device
 with a player and no capture item raises `TapeCaptureNotOfferedError` (the
 directory is not writable, or the build has no recorder). **Source-read (menu names from
-1541ultimate upstream `cc4af99e5`), and run on one device:** `tests/test_tape_live.py` on an
+1541ultimate upstream `cc4af99e5`), and run on two devices:** `tests/test_tape_live.py` on an
 Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress firmware build
 carrying the fix proposed in GideonZ/1541ultimate#1167 (a capture started and finished on one
-session; a played `.tap` loaded). Not run on the Ultimate 64-II, on released firmware, or on
+session; a played `.tap` loaded), and on a C64 Ultimate, 2026-11-30, n=2, 5 passed each time,
+on the head of that pull request (commit `2e9ef87fb`) loaded into RAM, on its SD volume. Not
+run on released firmware (the C64 Ultimate's 1.1.0 included) or on
 firmware without #1167, and the harness has never been run against an Ultimate-II+. Full
 page: `docs/tape.md`.
 The firmware has no tape REST route, so these go through the Remote Menu

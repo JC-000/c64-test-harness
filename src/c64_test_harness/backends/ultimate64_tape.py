@@ -25,10 +25,12 @@ not recorded): the recorder is offered on those two products at that
 firmware. Nothing was chosen. On the Ultimate 64-II the Remote Menu opened
 on a "SID changed. Please review settings" popup, which the driver answered
 with Ok before browsing, as it does for that message. On the Ultimate 64
-Elite a capture and a playback have since run ("Evidence" below). On the
-Ultimate 64-II nothing beyond that support check is measured: not a
-capture, the name prompt, Finish, or the TAP player. Other Ultimate 64
-family products and firmware are unknown.
+Elite a capture and a playback have since run ("Evidence" below). The
+device reported as Ultimate 64-II is a C64 Ultimate board on a
+non-official firmware build, which reports that product name (official
+firmware reports "C64 Ultimate"); on that board a capture and a playback
+have since run too ("Evidence" below). Other Ultimate 64 family products
+and firmware are unknown.
 
 Do not assume a product either way: :func:`tape_require_supported` is the
 check to run first, and a device that offers neither part raises
@@ -203,8 +205,18 @@ work-in-progress firmware build carrying the fix proposed in
 GideonZ/1541ultimate#1167, loaded into RAM. In both a capture was started
 and finished on one Remote Menu session (so on that build the session
 that sent the name's ENTER kept drawing), no handle went stuck, no
-session was lost, and a played ``.tap`` loaded. Not run: the Ultimate
-64-II, any released firmware, any firmware without #1167; and the stuck,
+session was lost, and a played ``.tap`` loaded. The same module,
+unchanged, ran on a C64 Ultimate on 2026-11-30, n=2 (two separate runs,
+under the DeviceLock, against the device's SD volume): 5 passed each
+time, no skips, on the head of GideonZ/1541ultimate#1167 (commit
+2e9ef87fb), unmodified, loaded into RAM with nothing flashed, so a
+development build and not released C64 Ultimate firmware. No handle went
+stuck there either, and the framed Remote Menu layout needed no change.
+That board is the one the support check above calls "Ultimate 64-II",
+the product name a non-official build reports; the product name it
+reported in the 2026-11-30 runs was not recorded.
+Not run: any released firmware (the C64 Ultimate's 1.1.0 included), any
+firmware without #1167, the C64 Ultimate's USB volume; and the stuck,
 lost-session and error-popup paths have not been exercised on a device
 (fakes and source only). ``docs/tape.md`` § "Evidence grade" has it in
 full.
@@ -1602,7 +1614,7 @@ class TapeCaptureSession:
       driver while it waits, because every key means something to the menu.
       :meth:`session_open` reads the socket without sending.
 
-    Run on one device: the module docstring's "Evidence" says where, and
+    Run on two devices: the module docstring's "Evidence" says where, and
     which of this class's paths that covered.
     """
 
@@ -2167,7 +2179,7 @@ def tape_capture_cancel(host: str, directory: str, *,
 
     Nothing is typed into the prompt and nothing is stopped or deleted.
     The cancel key and what the firmware does with it are read from source
-    (see the module docstring); the one device run is described there.
+    (see the module docstring); the device runs are described there.
 
     **The recorder keeps this call's session** (GideonZ/1541ultimate#1166):
     choosing the capture item is a tape command, so the recorder stores the
