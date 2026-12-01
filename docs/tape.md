@@ -18,7 +18,7 @@ product lists. The cartridge rows mean the cartridge in a real C64.
 | 1541 Ultimate-II, dual-drive image | yes | yes | `ultimate_mb_700a.vhd`, `ultimate_riscv_700a.vhd`: `g_c2n_recorder => g_dual_drive`; built with `g_dual_drive=true` (`target/fpga/mb700dd`, `mb700gm`, `rv700dd`) |
 | 1541 Ultimate-II, single-drive image | yes | **no** | same files; built with `g_dual_drive=false` (`target/fpga/mb700`, `rv700au`) |
 | Ultimate 64 Elite | yes: a played `.tap` loaded | yes: a capture recorded the stimulus | measured 2026-11-30, n=2, on a work-in-progress firmware build; see below and "Evidence grade" |
-| C64 Ultimate (reports `Ultimate 64-II` on a non-official build; see below) | yes: a played `.tap` loaded | yes: a capture recorded the stimulus | support check measured 2026-11-28, n=1, firmware 3.15a (core 1.50); capture and playback measured 2026-11-30, n=2, on a development firmware build, not on released firmware; see below and "Evidence grade" |
+| C64 Ultimate (reports `Ultimate 64-II` on a build without the `COMMODORE` define; see below) | yes: a played `.tap` loaded | yes: a capture recorded the stimulus | support check measured 2026-11-28, n=1, firmware 3.15a (core 1.50); capture and playback measured 2026-11-30, n=2, on a development firmware build, not on released firmware; see below and "Evidence grade" |
 | other Ultimate 64 family products and firmware | unknown | unknown | gateware not in the firmware repository |
 
 The single-drive and dual-drive 1541 Ultimate-II builds ship as separate
@@ -39,12 +39,15 @@ it does for that message. On the Ultimate 64 Elite a capture and a playback
 have since run (2026-11-30, n=2; "Evidence grade" below says on what
 firmware).
 
-The device reported as Ultimate 64-II is a C64 Ultimate board running a
-non-official firmware build: `/v1/info` reports the product `Ultimate 64-II`
-there, and `C64 Ultimate` on official firmware. On that board a capture and
-a playback have since run too (2026-11-30, n=2, on a development build;
-"Evidence grade"). The product name the device reported in those runs was
-not recorded; they are attributed to the board.
+The device reported as Ultimate 64-II is a C64 Ultimate board. `/v1/info`
+reports `Ultimate 64-II` on a build without the `COMMODORE` define (upstream
+builds, including the one in the support check) and `C64 Ultimate` on the
+`COMMODORE` build that official firmware is; an Ultimate 64 Elite II on a
+build without that define reports `Ultimate 64-II` too. On that board a
+capture and a playback have since run too (2026-11-30, n=2, on a development
+build; "Evidence grade"). Those runs are attributed to the C64 Ultimate
+board by the operator's account; by source that build reports
+`Ultimate 64-II`; the product name the device reported was not recorded.
 
 A device that offers neither part raises `TapeUnsupportedError`, which names
 the product. Do not assume a product either way; run the check.
@@ -112,8 +115,7 @@ Device contact so far:
   - the module ran against the device's SD volume, and the listing of the
     operator's `TAPE_LIVE_DIR` was the same before and after both runs;
   - no hygiene refusal occurred and no capture handle went `stuck`;
-  - the framed Remote Menu layout of the C64 Ultimate worked with the
-    module unchanged.
+  - the Remote Menu driver needed no change for that build.
 
 Not run on either device: any released firmware (the C64 Ultimate's 1.1.0
 included) and any firmware without #1167. Not run on the C64 Ultimate's USB
@@ -526,7 +528,8 @@ the pulses without a memory write inside it:
   first pulse. Read it once the capture is running: zero or less means the
   capture was not shown to be in time, so lengthen the lead-in. How long a
   capture start takes is not timed; 120 units (about 40 s) were enough in
-  both live runs on an Ultimate 64 Elite (2026-11-30, n=2).
+  both live runs on an Ultimate 64 Elite and in both on a C64 Ultimate
+  (2026-11-30, n=2 each).
 - `run.wait()` sleeps until the routine has returned and reads nothing.
 - `run.finished()` reads the done marker. It refuses (`RuntimeError`) before
   the routine can have returned; call it after the capture is finished.

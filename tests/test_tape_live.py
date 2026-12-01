@@ -8,7 +8,8 @@ GideonZ/1541ultimate#1167, loaded into RAM for the run. A C64 Ultimate
 head of that pull request (commit 2e9ef87fb), unmodified, loaded into RAM
 with nothing flashed: a development build, not released C64 Ultimate
 firmware. (``docs/tape.md`` calls that board "Ultimate 64-II" where it
-records the product name a non-official build reports.) Not run on any
+records the product name a build without the ``COMMODORE`` define
+reports.) Not run on any
 released firmware (the C64 Ultimate's 1.1.0 included), on any firmware
 without #1167 (see "One session per capture" below before running it
 there), or on the C64 Ultimate's USB volume. Which
@@ -141,7 +142,8 @@ _PULSES = 3000
 _TAP_VALUE = 0x30
 #: The stimulus waits this long before its first pulse, so the capture can
 #: be started after the last RAM write: 120 units, about 40 s at 1 MHz. That
-#: was long enough in both runs on an Ultimate 64 Elite (2026-11-30, n=2);
+#: was long enough in both runs on an Ultimate 64 Elite and in both on a
+#: C64 Ultimate (2026-11-30, n=2 each);
 #: how long a capture start takes is not timed. The test fails, rather than
 #: passing on a late capture, when the lead-in was too short.
 _LEAD_IN_UNITS = 120

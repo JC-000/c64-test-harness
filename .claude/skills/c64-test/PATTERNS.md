@@ -1316,8 +1316,8 @@ captures only on a dual-drive build. Measured (2026-11-28, n=1 each,
 read-only): an Ultimate 64 Elite and an Ultimate 64-II on firmware 3.15a
 offer a capture item (on the Ultimate 64-II the driver first answered a
 "SID changed. Please review settings" popup with Ok); that Ultimate 64-II is
-a C64 Ultimate board on a non-official build, which reports that product
-name. On the Elite and on the C64 Ultimate a capture and a playback have run
+a C64 Ultimate board on a build without the `COMMODORE` define, which
+reports that product name. On the Elite and on the C64 Ultimate a capture and a playback have run
 (below), and other Ultimate 64 family products are unknown. A device that
 offers neither raises
 `TapeUnsupportedError`.

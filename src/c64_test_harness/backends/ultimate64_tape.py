@@ -26,10 +26,12 @@ firmware. Nothing was chosen. On the Ultimate 64-II the Remote Menu opened
 on a "SID changed. Please review settings" popup, which the driver answered
 with Ok before browsing, as it does for that message. On the Ultimate 64
 Elite a capture and a playback have since run ("Evidence" below). The
-device reported as Ultimate 64-II is a C64 Ultimate board on a
-non-official firmware build, which reports that product name (official
-firmware reports "C64 Ultimate"); on that board a capture and a playback
-have since run too ("Evidence" below). Other Ultimate 64 family products
+device reported as Ultimate 64-II is a C64 Ultimate board on a build
+without the ``COMMODORE`` define, which reports that product name (the
+``COMMODORE`` build, official firmware, reports "C64 Ultimate"; an Elite
+II without that define reports "Ultimate 64-II" too); on that board a
+capture and a playback have since run too ("Evidence" below). Other
+Ultimate 64 family products
 and firmware are unknown.
 
 Do not assume a product either way: :func:`tape_require_supported` is the
@@ -211,10 +213,12 @@ under the DeviceLock, against the device's SD volume): 5 passed each
 time, no skips, on the head of GideonZ/1541ultimate#1167 (commit
 2e9ef87fb), unmodified, loaded into RAM with nothing flashed, so a
 development build and not released C64 Ultimate firmware. No handle went
-stuck there either, and the framed Remote Menu layout needed no change.
-That board is the one the support check above calls "Ultimate 64-II",
-the product name a non-official build reports; the product name it
-reported in the 2026-11-30 runs was not recorded.
+stuck there either, and the Remote Menu driver needed no change.
+The runs are attributed to the C64 Ultimate board by the operator's
+account. By source that build defines no ``COMMODORE`` and so reports
+the product "Ultimate 64-II", the name the support check above
+recorded; the product name it reported in the 2026-11-30 runs was not
+recorded.
 Not run: any released firmware (the C64 Ultimate's 1.1.0 included), any
 firmware without #1167, the C64 Ultimate's USB volume; and the stuck,
 lost-session and error-popup paths have not been exercised on a device

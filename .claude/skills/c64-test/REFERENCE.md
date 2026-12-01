@@ -847,7 +847,7 @@ player, which are FPGA options: by source, Ultimate-II+ / II+L have both and a
 measured (2026-11-28, n=1 each, read-only), an Ultimate 64 Elite and an
 Ultimate 64-II on firmware 3.15a offer a capture item (on the Ultimate
 64-II the driver first answered a "SID changed. Please review settings" popup
-with Ok; that Ultimate 64-II is a C64 Ultimate board on a non-official build, which reports that product name), and other Ultimate 64 family products are unknown. A device that
+with Ok; that Ultimate 64-II is a C64 Ultimate board on a build without the `COMMODORE` define, which reports that product name), and other Ultimate 64 family products are unknown. A device that
 offers neither gets `TapeUnsupportedError` (`.product` names it). Source-read
 at 1541ultimate upstream `cc4af99e5`. Run on two devices: `tests/test_tape_live.py` on an
 Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress
