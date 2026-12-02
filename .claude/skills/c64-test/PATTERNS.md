@@ -1548,6 +1548,7 @@ This emits a nested delay-loop fence (~52 µs at 48 MHz, ~2.5 ms at 1 MHz, 16 by
 
 - Docs: `docs/uci_networking.md`
 - Live tests: `tests/test_uci_turbo_live.py` (gated by `U64_HOST` + `U64_ALLOW_MUTATE`)
+- The control target, not sockets: `uci_control_command` (identify only by default) and the whole REU to or from a file on the device's storage, `reu_save_to_file` / `reu_load_from_file` (#607). Both need the `DeviceLock` and enable nothing; the REU pair refuses unless `RAM Expansion Unit` is `Enabled` and `REU Preload Offset` is `0 KB`. Contract and evidence in REFERENCE (`uci_network`) and `docs/uci_networking.md` § "The REU to and from a file".
 - The same fence approach is mirrored in c64-https (`src/net/uci/uci_regs.inc` — `uci_fence` macro with identical tuning).
 
 ---
