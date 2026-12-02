@@ -106,8 +106,9 @@ Device contact so far:
   n=2, under the `DeviceLock`, 5 passed each time (about 145 s each), no
   skips. Firmware: the head of GideonZ/1541ultimate#1167 (commit
   `2e9ef87fb`, the fix for #1166; merged to upstream master afterwards, on
-  2026-12-01, as `54140fc3d`), unmodified, loaded into RAM for the run,
-  nothing flashed. It is a development build that carries
+  2026-12-01, as `54140fc3d`, a squash merge with the same source tree, so
+  `2e9ef87fb` itself is not on upstream master), unmodified, loaded into
+  RAM for the run, nothing flashed. It is a development build that carries
   the tape-capture fix, not released C64 Ultimate firmware. In both runs:
   - all five tests passed: the Tape menu is idle and readable; the capture
     and start-tape items exist under their source names; a capture
