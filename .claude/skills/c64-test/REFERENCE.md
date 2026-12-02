@@ -851,7 +851,7 @@ with Ok; that Ultimate 64-II is a C64 Ultimate board on a build without the `COM
 offers neither gets `TapeUnsupportedError` (`.product` names it). Source-read
 at 1541ultimate upstream `cc4af99e5`. Run on two devices: `tests/test_tape_live.py` on an
 Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress
-firmware build carrying the fix proposed in GideonZ/1541ultimate#1167 (a
+firmware build carrying the fix from GideonZ/1541ultimate#1167 (a
 capture started and finished on one session; a played `.tap` loaded), and on a
 C64 Ultimate, 2026-11-30, n=2, 5 passed each time, on the head of that pull
 request (commit `2e9ef87fb`) loaded into RAM, on its SD volume; not on

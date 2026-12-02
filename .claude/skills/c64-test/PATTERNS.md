@@ -1328,7 +1328,7 @@ with a player and no capture item raises `TapeCaptureNotOfferedError` (the
 directory is not writable, or the build has no recorder). **Source-read (menu names from
 1541ultimate upstream `cc4af99e5`), and run on two devices:** `tests/test_tape_live.py` on an
 Ultimate 64 Elite, 2026-11-30, n=2, 5 passed each time, on a work-in-progress firmware build
-carrying the fix proposed in GideonZ/1541ultimate#1167 (a capture started and finished on one
+carrying the fix from GideonZ/1541ultimate#1167 (a capture started and finished on one
 session; a played `.tap` loaded), and on a C64 Ultimate, 2026-11-30, n=2, 5 passed each time,
 on the head of that pull request (commit `2e9ef87fb`) loaded into RAM, on its SD volume. Not
 run on released firmware (the C64 Ultimate's 1.1.0 included) or on

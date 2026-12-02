@@ -257,7 +257,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   firmware source. The live module (`TAPE_LIVE=1`, `U64_HOST`, and
   `TAPE_LIVE_DIR`, the device directory it may create its own subdirectory
   in) ran on an Ultimate 64 Elite on 2026-11-30, n=2: 5 passed each time,
-  on a work-in-progress firmware build carrying the fix proposed in
+  on a work-in-progress firmware build carrying the fix from
   GideonZ/1541ultimate#1167, loaded into RAM; a capture was started and
   finished on one session and a played `.tap` loaded. It also ran,
   unchanged, on a C64 Ultimate on 2026-11-30, n=2: 5 passed each time, on

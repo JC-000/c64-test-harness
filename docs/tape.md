@@ -89,7 +89,7 @@ Device contact so far:
 - The live module `tests/test_tape_live.py` (gates `TAPE_LIVE=1`,
   `TAPE_LIVE_DIR`): two separate runs on an Ultimate 64 Elite, 2026-11-30,
   n=2, 5 passed each time (about 162 s each), no skips. Firmware: a
-  work-in-progress build carrying the fix proposed in
+  work-in-progress build carrying the fix from
   GideonZ/1541ultimate#1167, loaded into RAM for the run; the device's
   installed firmware was restored afterwards. In both runs:
   - the capture was started and finished on one Remote Menu session, so on
@@ -105,8 +105,9 @@ Device contact so far:
   the Ultimate 64-II support check above): two separate runs, 2026-11-30,
   n=2, under the `DeviceLock`, 5 passed each time (about 145 s each), no
   skips. Firmware: the head of GideonZ/1541ultimate#1167 (commit
-  `2e9ef87fb`, the fix for #1166; both still open), unmodified, loaded into
-  RAM for the run, nothing flashed. It is a development build that carries
+  `2e9ef87fb`, the fix for #1166; merged to upstream master afterwards, on
+  2026-12-01, as `54140fc3d`), unmodified, loaded into RAM for the run,
+  nothing flashed. It is a development build that carries
   the tape-capture fix, not released C64 Ultimate firmware. In both runs:
   - all five tests passed: the Tape menu is idle and readable; the capture
     and start-tape items exist under their source names; a capture
@@ -284,8 +285,9 @@ appears over the prompt stops the call before the next key. The directory must e
 ### One session per capture
 
 Upstream issue [GideonZ/1541ultimate#1166](https://github.com/GideonZ/1541ultimate/issues/1166)
-(fix: PR [#1167](https://github.com/GideonZ/1541ultimate/pull/1167); both open
-when this was written) reports, for upstream master `9709c50b2`:
+(closed; fix: PR [#1167](https://github.com/GideonZ/1541ultimate/pull/1167),
+merged to upstream master on 2026-12-01 as `54140fc3d`) reports, for upstream
+master `9709c50b2`:
 
 - the recorder stores the user interface of the last tape command that had
   one and never clears it (`tape_recorder.cc:60-62`);

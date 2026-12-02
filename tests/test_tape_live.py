@@ -2,7 +2,7 @@
 
 **Run on two devices**, both 2026-11-30, n=2 each (two separate runs), 5
 passed each time, no skips. An Ultimate 64 Elite (about 162 s each), on a
-work-in-progress firmware build carrying the fix proposed in
+work-in-progress firmware build carrying the fix from
 GideonZ/1541ultimate#1167, loaded into RAM for the run. A C64 Ultimate
 (about 145 s each, under the DeviceLock, against its SD volume), on the
 head of that pull request (commit 2e9ef87fb), unmodified, loaded into RAM

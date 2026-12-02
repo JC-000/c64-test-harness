@@ -64,11 +64,11 @@ For a capture to hold data the C64 has to write pulses:
 :func:`c64_test_harness.tape.build_tape_pulse_stimulus`, or a ``SAVE`` to
 device 1 from your own program.
 
-**One session per capture** (GideonZ/1541ultimate#1166, fix in #1167, both
-open when this was written). As the issue reports for upstream master
-9709c50b2: the recorder stores the user interface of the last tape command
-that had one and never clears it (``tape_recorder.cc:60-62``); a Remote
-Menu session deletes its user interface when the session ends
+**One session per capture** (GideonZ/1541ultimate#1166, closed; fix in #1167,
+merged to upstream master on 2026-12-01 as 54140fc3d). As the issue reports
+for upstream master 9709c50b2: the recorder stores the user interface of
+the last tape command that had one and never clears it
+(``tape_recorder.cc:60-62``); a Remote Menu session deletes its user interface when the session ends
 (``socket_gui.cc:205``); the recorder then uses the stored pointer for a
 Finish that has no user interface of its own (the UCI
 ``CTRL_CMD_FINISH_CAPTURE``, which is the firmware's name for control-target
@@ -203,7 +203,7 @@ writable directory it returned with the Tape items "Sample tape to TAP"
 and "Capture save to TAP" read, nothing recording and no file created.
 The live module ``tests/test_tape_live.py`` ran on an Ultimate 64 Elite
 on 2026-11-30, n=2 (two separate runs): 5 passed each time, on a
-work-in-progress firmware build carrying the fix proposed in
+work-in-progress firmware build carrying the fix from
 GideonZ/1541ultimate#1167, loaded into RAM. In both a capture was started
 and finished on one Remote Menu session (so on that build the session
 that sent the name's ENTER kept drawing), no handle went stuck, no
