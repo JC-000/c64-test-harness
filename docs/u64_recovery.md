@@ -624,9 +624,11 @@ raise before #450. It **can sweep**, at handover and on a budget crossing, like 
 client path. A sweep deletes `temp%04x` files, but not one that a drive
 reports mounted (#418). And it
 **says once per process and host when nothing in this process holds the
-device's `DeviceLock`** (#194, #460) — a notice, not a refusal, because the
-probe writes `$0334-$03B3` and writes it back under whoever else is using
-the machine. An unknown firmware version arms rather than disarms: by then
+device's `DeviceLock`** (#194, #460) — on a post-safe device a notice, and
+the probe runs, writing `$0334-$03B3` and writing it back under whoever
+else is using the machine; on a leak-prone grade with hygiene armed the
+unlocked probe is refused before any RAM is read or written (#513;
+`U64_TEMP_GC_REQUIRED=0` does not lift that, only `U64_AUTO_TEMP_GC=0`). An unknown firmware version arms rather than disarms: by then
 step 1 has already reported the device reachable, so a `/v1/info` that
 times out or cannot be parsed is the half-wedged device, not an empty
 address.

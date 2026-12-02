@@ -765,7 +765,10 @@ class Ultimate64Client:
         only work here is the ``/Temp`` hygiene drain, best-effort, on an
         armed client (a disarmed one does nothing):
 
-        * if this client leaked, its hygiene pass runs as before;
+        * if this client leaked, its hygiene pass runs -- except on a
+          leak-prone grade when this process no longer holds the device's
+          ``DeviceLock``: then nothing is swept and no config is written
+          (#513), and the next holder's handover sweep collects it;
         * if it leaked nothing, the device's ``/Temp`` is still swept for
           attachments an earlier lane left behind (issue #264) -- but only
           when this process holds the device's ``DeviceLock``, since that
