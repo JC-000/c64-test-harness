@@ -25,10 +25,14 @@ not recorded): the recorder is offered on those two products at that
 firmware. Nothing was chosen. On the Ultimate 64-II the Remote Menu opened
 on a "SID changed. Please review settings" popup, which the driver answered
 with Ok before browsing, as it does for that message. On the Ultimate 64
-Elite a capture and a playback have since run ("Evidence" below). On the
-Ultimate 64-II nothing beyond that support check is measured: not a
-capture, the name prompt, Finish, or the TAP player. Other Ultimate 64
-family products and firmware are unknown.
+Elite a capture and a playback have since run ("Evidence" below). The
+device reported as Ultimate 64-II is a C64 Ultimate board on a build
+without the ``COMMODORE`` define, which reports that product name (the
+``COMMODORE`` build, official firmware, reports "C64 Ultimate"; an Elite
+II without that define reports "Ultimate 64-II" too); on that board a
+capture and a playback have since run too ("Evidence" below). Other
+Ultimate 64 family products
+and firmware are unknown.
 
 Do not assume a product either way: :func:`tape_require_supported` is the
 check to run first, and a device that offers neither part raises
@@ -60,11 +64,12 @@ For a capture to hold data the C64 has to write pulses:
 :func:`c64_test_harness.tape.build_tape_pulse_stimulus`, or a ``SAVE`` to
 device 1 from your own program.
 
-**One session per capture** (GideonZ/1541ultimate#1166, fix in #1167, both
-open when this was written). As the issue reports for upstream master
-9709c50b2: the recorder stores the user interface of the last tape command
-that had one and never clears it (``tape_recorder.cc:60-62``); a Remote
-Menu session deletes its user interface when the session ends
+**One session per capture** (GideonZ/1541ultimate#1166, closed; fix in #1167,
+merged to upstream master on 2026-12-01 as 54140fc3d). As the issue reports
+for upstream master 9709c50b2: the recorder stores the user interface of
+the last tape command that had one and never clears it
+(``tape_recorder.cc:60-62``); a Remote Menu session deletes its user
+interface when the session ends
 (``socket_gui.cc:205``); the recorder then uses the stored pointer for a
 Finish that has no user interface of its own (the UCI
 ``CTRL_CMD_FINISH_CAPTURE``, which is the firmware's name for control-target
@@ -199,12 +204,24 @@ writable directory it returned with the Tape items "Sample tape to TAP"
 and "Capture save to TAP" read, nothing recording and no file created.
 The live module ``tests/test_tape_live.py`` ran on an Ultimate 64 Elite
 on 2026-11-30, n=2 (two separate runs): 5 passed each time, on a
-work-in-progress firmware build carrying the fix proposed in
+work-in-progress firmware build carrying the fix from
 GideonZ/1541ultimate#1167, loaded into RAM. In both a capture was started
 and finished on one Remote Menu session (so on that build the session
 that sent the name's ENTER kept drawing), no handle went stuck, no
-session was lost, and a played ``.tap`` loaded. Not run: the Ultimate
-64-II, any released firmware, any firmware without #1167; and the stuck,
+session was lost, and a played ``.tap`` loaded. The same module,
+unchanged, ran on a C64 Ultimate on 2026-11-30, n=2 (two separate runs,
+under the DeviceLock, against the device's SD volume): 5 passed each
+time, no skips, on the head of GideonZ/1541ultimate#1167 (commit
+2e9ef87fb), unmodified, loaded into RAM with nothing flashed, so a
+development build and not released C64 Ultimate firmware. No handle went
+stuck there either, and the Remote Menu driver needed no change.
+The runs are attributed to the C64 Ultimate board by the operator's
+account. By source that build defines no ``COMMODORE`` and so reports
+the product "Ultimate 64-II", the name the support check above
+recorded; the product name it reported in the 2026-11-30 runs was not
+recorded.
+Not run: any released firmware (the C64 Ultimate's 1.1.0 included), any
+firmware without #1167, the C64 Ultimate's USB volume; and the stuck,
 lost-session and error-popup paths have not been exercised on a device
 (fakes and source only). ``docs/tape.md`` § "Evidence grade" has it in
 full.
@@ -1602,7 +1619,7 @@ class TapeCaptureSession:
       driver while it waits, because every key means something to the menu.
       :meth:`session_open` reads the socket without sending.
 
-    Run on one device: the module docstring's "Evidence" says where, and
+    Run on two devices: the module docstring's "Evidence" says where, and
     which of this class's paths that covered.
     """
 
@@ -2167,7 +2184,7 @@ def tape_capture_cancel(host: str, directory: str, *,
 
     Nothing is typed into the prompt and nothing is stopped or deleted.
     The cancel key and what the firmware does with it are read from source
-    (see the module docstring); the one device run is described there.
+    (see the module docstring); the device runs are described there.
 
     **The recorder keeps this call's session** (GideonZ/1541ultimate#1166):
     choosing the capture item is a tape command, so the recorder stores the

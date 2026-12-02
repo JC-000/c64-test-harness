@@ -18,7 +18,7 @@ product lists. The cartridge rows mean the cartridge in a real C64.
 | 1541 Ultimate-II, dual-drive image | yes | yes | `ultimate_mb_700a.vhd`, `ultimate_riscv_700a.vhd`: `g_c2n_recorder => g_dual_drive`; built with `g_dual_drive=true` (`target/fpga/mb700dd`, `mb700gm`, `rv700dd`) |
 | 1541 Ultimate-II, single-drive image | yes | **no** | same files; built with `g_dual_drive=false` (`target/fpga/mb700`, `rv700au`) |
 | Ultimate 64 Elite | yes: a played `.tap` loaded | yes: a capture recorded the stimulus | measured 2026-11-30, n=2, on a work-in-progress firmware build; see below and "Evidence grade" |
-| Ultimate 64-II, firmware 3.15a (core 1.50) | not measured | capture item offered | measured, n=1; see below |
+| C64 Ultimate (reports `Ultimate 64-II` on a build without the `COMMODORE` define; see below) | yes: a played `.tap` loaded | yes: a capture recorded the stimulus | support check measured 2026-11-28, n=1, firmware 3.15a (core 1.50); capture and playback measured 2026-11-30, n=2, on a development firmware build, not on released firmware; see below and "Evidence grade" |
 | other Ultimate 64 family products and firmware | unknown | unknown | gateware not in the firmware repository |
 
 The single-drive and dual-drive 1541 Ultimate-II builds ship as separate
@@ -37,8 +37,17 @@ chosen. On the Ultimate 64-II the Remote Menu opened on a "SID changed. Please
 review settings" popup, which the driver answered with Ok before browsing, as
 it does for that message. On the Ultimate 64 Elite a capture and a playback
 have since run (2026-11-30, n=2; "Evidence grade" below says on what
-firmware). On the Ultimate 64-II nothing beyond that support check is
-measured: not a capture, the name prompt, Finish, or the TAP player.
+firmware).
+
+The device reported as Ultimate 64-II is a C64 Ultimate board. `/v1/info`
+reports `Ultimate 64-II` on a build without the `COMMODORE` define (upstream
+builds, including the one in the support check) and `C64 Ultimate` on the
+`COMMODORE` build that official firmware is; an Ultimate 64 Elite II on a
+build without that define reports `Ultimate 64-II` too. On that board a
+capture and a playback have since run too (2026-11-30, n=2, on a development
+build; "Evidence grade"). Those runs are attributed to the C64 Ultimate
+board by the operator's account; by source that build reports
+`Ultimate 64-II`; the product name the device reported was not recorded.
 
 A device that offers neither part raises `TapeUnsupportedError`, which names
 the product. Do not assume a product either way; run the check.
@@ -80,7 +89,7 @@ Device contact so far:
 - The live module `tests/test_tape_live.py` (gates `TAPE_LIVE=1`,
   `TAPE_LIVE_DIR`): two separate runs on an Ultimate 64 Elite, 2026-11-30,
   n=2, 5 passed each time (about 162 s each), no skips. Firmware: a
-  work-in-progress build carrying the fix proposed in
+  work-in-progress build carrying the fix from
   GideonZ/1541ultimate#1167, loaded into RAM for the run; the device's
   installed firmware was restored afterwards. In both runs:
   - the capture was started and finished on one Remote Menu session, so on
@@ -92,8 +101,27 @@ Device contact so far:
   - the listing of the operator's `TAPE_LIVE_DIR` was identical before and
     after.
 
-Not run on a device: the Ultimate 64-II beyond its support check, any
-released firmware, and any firmware without #1167. The `stuck`, lost-session
+- The same module, from master unchanged, on a C64 Ultimate (the board of
+  the Ultimate 64-II support check above): two separate runs, 2026-11-30,
+  n=2, under the `DeviceLock`, 5 passed each time (about 145 s each), no
+  skips. Firmware: the head of GideonZ/1541ultimate#1167 (commit
+  `2e9ef87fb`, the fix for #1166; merged to upstream master afterwards, on
+  2026-12-01, as `54140fc3d`, a squash merge with the same source tree, so
+  `2e9ef87fb` itself is not on upstream master), unmodified, loaded into
+  RAM for the run, nothing flashed. It is a development build that carries
+  the tape-capture fix, not released C64 Ultimate firmware. In both runs:
+  - all five tests passed: the Tape menu is idle and readable; the capture
+    and start-tape items exist under their source names; a capture
+    cancelled at the name prompt records nothing; a capture records the
+    stimulus's pulses; a known program loads from tape;
+  - the module ran against the device's SD volume, and the listing of the
+    operator's `TAPE_LIVE_DIR` was the same before and after both runs;
+  - no hygiene refusal occurred and no capture handle went `stuck`;
+  - the Remote Menu driver needed no change for that build.
+
+Not run on either device: any released firmware (the C64 Ultimate's 1.1.0
+included) and any firmware without #1167. Not run on the C64 Ultimate's USB
+volume. The `stuck`, lost-session
 and error-popup paths have not been exercised on a device; they rest on the
 fake and on the source. The harness has also never been run against an
 Ultimate-II+ or a 1541 Ultimate-II, so its REST transport,
@@ -258,8 +286,9 @@ appears over the prompt stops the call before the next key. The directory must e
 ### One session per capture
 
 Upstream issue [GideonZ/1541ultimate#1166](https://github.com/GideonZ/1541ultimate/issues/1166)
-(fix: PR [#1167](https://github.com/GideonZ/1541ultimate/pull/1167); both open
-when this was written) reports, for upstream master `9709c50b2`:
+(closed; fix: PR [#1167](https://github.com/GideonZ/1541ultimate/pull/1167),
+merged to upstream master on 2026-12-01 as `54140fc3d`) reports, for upstream
+master `9709c50b2`:
 
 - the recorder stores the user interface of the last tape command that had
   one and never clears it (`tape_recorder.cc:60-62`);
@@ -502,7 +531,8 @@ the pulses without a memory write inside it:
   first pulse. Read it once the capture is running: zero or less means the
   capture was not shown to be in time, so lengthen the lead-in. How long a
   capture start takes is not timed; 120 units (about 40 s) were enough in
-  both live runs on an Ultimate 64 Elite (2026-11-30, n=2).
+  both live runs on an Ultimate 64 Elite and in both on a C64 Ultimate
+  (2026-11-30, n=2 each).
 - `run.wait()` sleeps until the routine has returned and reads nothing.
 - `run.finished()` reads the done marker. It refuses (`RuntimeError`) before
   the routine can have returned; call it after the capture is finished.
@@ -547,7 +577,7 @@ By source, RUN/STOP ends the prompt without a result
 (`UIStringEdit::poll`, `ui_elements.cc:438-440`), and the recorder opens a
 file only for a positive result with a name (`TapeRecorder::request_file`,
 `tape_recorder.cc:382-383`; upstream master `9709c50b2`), so it creates
-nothing and starts nothing. The one device run is under "Evidence grade".
+nothing and starts nothing. The device runs are under "Evidence grade".
 
 Choosing the capture item is a tape command, so the recorder stores this
 call's session before the prompt opens, and the session is closed when the
