@@ -942,11 +942,11 @@ So on a leak-prone device **`run_prg_via_sys(target, prg)` is the low-risk way t
    the free one: it now **raises** where it used to return, it now **sweeps**
    at handover and on a budget crossing (never a `/Temp` image a drive reports
    mounted, #418), and when nothing here holds the device's `DeviceLock` it
-   is **refused** on a leak-prone grade with hygiene armed, after its bodyless
+   logs a notice once per process and host on every grade (#194/#460). It
+   is then **refused** on a leak-prone grade with hygiene armed, after its bodyless
    `/v1/info` and before it reads or writes any RAM (#513; `U64_TEMP_GC_REQUIRED=0` does not lift that, only
-   `U64_AUTO_TEMP_GC=0` disarms); on a post-safe device it logs a notice once
-   per process and host (#194/#460) and runs, writing `$0334-$03B3` and
-   writing it back. An
+   `U64_AUTO_TEMP_GC=0` disarms); on a post-safe device it runs, writing
+   `$0334-$03B3` and writing it back. An
    unreadable `/v1/info` **arms** rather than disarms: step 1 has already
    reported the device reachable, so a version that will not parse is the
    half-wedged device, not an empty address.

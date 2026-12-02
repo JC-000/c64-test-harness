@@ -1179,9 +1179,10 @@ def test_a_free_probe_with_no_client_is_still_drained_on_lock_release(
 def test_the_free_probe_says_so_when_this_process_holds_no_lock(host):
     """#460: it writes \\$0334-\\$03B3 with nobody holding the device.
 
-    A notice, not a refusal (#194) -- the same call
+    The notice (#194) is logged on every grade -- the same call
     ``apply_factory_baseline`` makes, the other free function that mutates a
-    device.
+    device.  On a leak-prone grade the unlocked probe is then refused (#513);
+    this module fakes the lock as held, so only the notice is pinned here.
     """
     import c64_test_harness.backends.ultimate64_probe as probe_mod
 

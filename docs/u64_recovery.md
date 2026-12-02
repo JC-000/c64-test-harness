@@ -275,8 +275,9 @@ anything is sent. Neither applies to a post-safe grade, even when
   does not hold the device's `DeviceLock` (in any lock directory) gets no
   sweep and no FTP-enable. Its attachment-creating requests are refused
   with `Ultimate64TempHygieneError`, and the message says to hold the lock.
-  **`U64_TEMP_GC_REQUIRED=0` does not lift this refusal**; only
-  `temp_hygiene=False` disarms it (#513 re-verify: under REQUIRED=0 an
+  **`U64_TEMP_GC_REQUIRED=0` does not lift this refusal**; only a
+  deliberate disarm does, `temp_hygiene=False` or `U64_AUTO_TEMP_GC=0`, the
+  latter being the only one for the free `liveness_probe` (#513 re-verify: under REQUIRED=0 an
   unlocked process had uploaded 20 times with no sweep). A `close()`
   after the lock is gone does not sweep or write config either. The free
   `liveness_probe` is refused the same way. This was a supervisor
