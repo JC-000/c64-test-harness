@@ -68,7 +68,8 @@ device 1 from your own program.
 merged to upstream master on 2026-12-01 as 54140fc3d). As the issue reports
 for upstream master 9709c50b2: the recorder stores the user interface of
 the last tape command that had one and never clears it
-(``tape_recorder.cc:60-62``); a Remote Menu session deletes its user interface when the session ends
+(``tape_recorder.cc:60-62``); a Remote Menu session deletes its user
+interface when the session ends
 (``socket_gui.cc:205``); the recorder then uses the stored pointer for a
 Finish that has no user interface of its own (the UCI
 ``CTRL_CMD_FINISH_CAPTURE``, which is the firmware's name for control-target
