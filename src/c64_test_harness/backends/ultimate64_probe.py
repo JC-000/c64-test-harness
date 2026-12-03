@@ -1042,9 +1042,13 @@ def liveness_probe(
     Like :func:`~c64_test_harness.backends.ultimate64_baseline.apply_factory_baseline`
     -- the other free function that mutates a device -- this says once per
     process and host when nothing in this process holds the device's
-    ``DeviceLock`` (#194, #460).  It is a notice, not a refusal: the probe
-    writes ``$0334-$03B3`` and writes it back, so a neighbouring lane's
-    cassette-buffer scratch changes under it either way.
+    ``DeviceLock`` (#194, #460).  On a post-safe device that is a notice
+    and the probe runs: it writes ``$0334-$03B3`` and writes it back, so a
+    neighbouring lane's cassette-buffer scratch changes under it either
+    way.  On a leak-prone grade with hygiene armed the unlocked probe is
+    refused with :class:`Ultimate64TempHygieneError` before it reads or
+    writes any RAM (#513); ``U64_TEMP_GC_REQUIRED=0`` does not lift that,
+    only ``U64_AUTO_TEMP_GC=0`` disarms it.
     """
     # The lock, the ledger and the release callback key on host *and* port,
     # as the client's do (#434); FTP and HTTP still go to the bare host.

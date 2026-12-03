@@ -13,8 +13,9 @@ is used verbatim and left alone; if neither, the run is refused.
 **Locking is per test, not per run.** This script takes no ``DeviceLock``;
 ``tests/conftest.py``'s autouse ``device_lock_guard`` locks each live test and
 releases it between tests, so another lane can take the device between two
-tests of this run.  That is deliberate (#324).  ``close()`` still drains a
-leaking client whatever the lock state, but the lock-release ``/Temp`` drain --
+tests of this run.  That is deliberate (#324).  ``close()`` drains a leaking
+client (on a leak-prone grade only while this process holds the lock, #513),
+but the lock-release ``/Temp`` drain --
 the only one that catches a client a test never closes -- fires only on the
 outermost release, and its callbacks are held weakly.  A hold here would defer
 that drain on a leak-prone device to the end of the run, and a client collected

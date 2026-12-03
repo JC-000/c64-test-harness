@@ -765,7 +765,10 @@ class Ultimate64Client:
         only work here is the ``/Temp`` hygiene drain, best-effort, on an
         armed client (a disarmed one does nothing):
 
-        * if this client leaked, its hygiene pass runs as before;
+        * if this client leaked, its hygiene pass runs -- except on a
+          leak-prone grade when this process no longer holds the device's
+          ``DeviceLock``: then nothing is swept and no config is written
+          (#513), and the next holder's handover sweep collects it;
         * if it leaked nothing, the device's ``/Temp`` is still swept for
           attachments an earlier lane left behind (issue #264) -- but only
           when this process holds the device's ``DeviceLock``, since that
@@ -1412,8 +1415,8 @@ class Ultimate64Client:
 
         That variable downgrades the "hygiene impossible" refusal only
         (#513 re-verify, finding 1): letting it lift this one let an unlocked
-        process upload without any sweep at all. ``temp_hygiene=False`` is
-        the one explicit disarm.
+        process upload without any sweep at all. Only a deliberate disarm
+        lifts it: ``temp_hygiene=False`` or ``U64_AUTO_TEMP_GC=0``.
         """
         message = (
             f"refusing {operation} on {self.host}: this device's firmware leaks "
@@ -2923,7 +2926,8 @@ class Ultimate64Client:
                 # /Temp accounting: this sideload is a *second* attachment
                 # on a leak-prone device. The runner POST above already
                 # carried the whole body before answering 404, and this
-                # write_mem is unchunked, so it POSTs the body again.
+                # write_mem is unchunked, so it POSTs the body again when
+                # it is over the threshold.
                 # Nothing here has to say so — the request choke point
                 # counts what was actually issued rather than one per
                 # verb — but it is worth knowing that a 404 from

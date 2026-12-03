@@ -213,7 +213,8 @@ U64E, set `U64_REQUIRE_DEVICE_LOCK=1` in upgraded lanes until then.
    the device between two tests of your run, and device state one test
    leaves can be seen by another lane's next test. The reason is `/Temp`
    hygiene (issue #324). `Ultimate64Client` drains `/Temp` in two places.
-   `close()` drains a client that leaked with no lock or nesting check,
+   `close()` drains a client that leaked with no nesting check (on a
+   leak-prone grade only while this process holds the lock, #513),
    so `close()` still drains a leaking client under any hold. A lock
    release callback drains it as well, and that is the only drain that
    catches a client the test never closes. Those callbacks fire only on

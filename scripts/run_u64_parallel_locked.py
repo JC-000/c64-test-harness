@@ -31,7 +31,8 @@ file's tests plus the lock waits you are willing to serve, since the cap
 includes those waits.
 
 **Locking is per test, not per run**, and that is deliberate beyond #323 (#324).
-``close()`` still drains a leaking client whatever the lock state, but the
+``close()`` drains a leaking client (on a leak-prone grade only while this
+process holds the lock, #513), but the
 lock-release ``/Temp`` drain -- the only one that catches a client a test never
 closes -- fires only on the outermost release, and its callbacks are held
 weakly.  A hold here would defer that drain on a leak-prone device to the end of
