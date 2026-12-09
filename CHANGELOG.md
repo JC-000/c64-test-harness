@@ -34,6 +34,19 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   (`jsr_mid_irq_occupancy_probe.py`, `vice_raster_hold_probe.py`,
   `vice_stall_probe.py`) now derive the repository path from their own
   location.
+- **`warn_unlocked_client` and `advisory_lock_check` accept a lock shell's
+  hold** (PR #620; issue #590).
+  - *What changed:* the construct-time "unlocked client" WARNING (#194) and
+    the destructive-call check (#136) no longer treat a verified
+    `C64U_LOCK_PID` lock shell (`lock_shell_holds(host)`) as a colliding
+    holder (the check excuses only a holder whose PID is the shell's). Under `U64_REQUIRE_DEVICE_LOCK=1` the check no longer raises
+    `DeviceLockContentionError` for the shell's own child. A claim that does
+    not verify, or any error while checking it, still gets the warning (and
+    the raise). The `/Temp` hygiene refusal is unchanged.
+  - *Who is affected:* scripts run as a child of a lock shell, which used to
+    be told they were about to collide with their own shell, or refused
+    under `U64_REQUIRE_DEVICE_LOCK=1`. Nothing to do.
+
 - **`jsr()` restores `A`/`X`/`Y` by default** (PR #598, 52f299e; issue
   #556).
   - *What changed:* `jsr(preserve_state=True)`, the default since 0.13.0,

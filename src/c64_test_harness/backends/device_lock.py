@@ -1980,6 +1980,44 @@ def require_device_lock() -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _lock_shell_covers(device_host: str) -> bool:
+    """Whether a verified lock shell holds *device_host* for this process (#590).
+
+    Fails toward the notice: a claim that does not verify
+    (:class:`LockShellClaimError`) and any other error while checking it
+    both answer ``False``, so only a claim that checks out silences the
+    unlocked-client warning or the destructive-call check. Reads the
+    default lock dir: :func:`lock_shell_holds` takes no ``lock_dir``, so a
+    caller's ``lock_dir`` does not reach it.
+    """
+    try:
+        return lock_shell_holds(device_host)
+    except Exception:
+        return False
+
+
+def _holder_is_claimed_shell(holder: dict) -> bool:
+    """Whether *holder* (a lockfile's live holder) is the PID in ``C64U_LOCK_PID``.
+
+    Ties the holder being excused to the shell whose claim
+    :func:`_lock_shell_covers` verifies, which reads the *default* lock dir:
+    a different process holding the lock in a caller's own ``lock_dir`` is
+    not excused by it.
+
+    This is a pre-filter, not a verdict, and must never be used alone: it
+    compares integers, so ``int()`` accepts spellings such as ``'+42'``,
+    ``'042'`` and ``' 42 '`` as PID 42. It is safe only because every caller
+    ANDs it with :func:`_lock_shell_covers`, whose :func:`lock_shell_holds`
+    compares the exact strings and checks ancestry. A missing PID, or one
+    that ``int()`` cannot parse, on either side is not the shell.
+    """
+    try:
+        shell = int((os.environ.get("C64U_LOCK_PID") or "").strip())
+        return int(holder.get("pid")) == shell
+    except (TypeError, ValueError):
+        return False
+
+
 def advisory_lock_check(
     device_host: str,
     operation: str,
@@ -1992,7 +2030,13 @@ def advisory_lock_check(
     Called by the client layers at destructive-call time.  Three
     outcomes, in order of how much noise they make:
 
-    * this process holds the device lock → silent, the contract is met;
+    * this process holds the device lock, or a verified lock shell holds
+      it for this process (:func:`lock_shell_holds`) → silent, the
+      contract is met.  Only the holder that *is* the shell is excused,
+      and the claim is read from the default lock dir, so a different
+      process holding the lock in *lock_dir* still counts as a collision.
+      A claim that does not verify, or any error checking it, does not
+      count and falls through to the outcomes below;
     * nobody else holds it → a DEBUG line, nothing more.  This is the
       single-user case and it must stay quiet;
     * another live process holds it → a WARNING naming the holder PID,
@@ -2020,6 +2064,8 @@ def advisory_lock_check(
             device_host,
         )
         return
+    if _holder_is_claimed_shell(holder) and _lock_shell_covers(device_host):
+        return  # the holder is this process's own verified lock shell (#590)
 
     holder_pid = holder.get("pid")
     message = (
@@ -2156,7 +2202,11 @@ def warn_unlocked_client(
     somebody else was.
 
     Returns ``True`` if a warning was emitted.  Silent (returning
-    ``False``) when this process holds the lock, when the host has
+    ``False``) when this process holds the lock, when a verified lock
+    shell holds it for this process (:func:`lock_shell_holds`; a claim
+    that does not verify, or any error checking it, still gets the
+    warning, #590; the check reads the default lock dir, not *lock_dir*),
+    when the host has
     already been warned about, inside :func:`suppress_unlocked_warning`,
     or when ``U64_UNLOCKED_CLIENT_WARNING=0``.
 
@@ -2172,6 +2222,13 @@ def warn_unlocked_client(
         if DeviceLock.held_by_this_process(device_host, lock_dir=lock_dir):
             return False
         warn_key = _device_lock_key(device_host)
+        with _PROCESS_HELD_GUARD:
+            if warn_key in _UNLOCKED_WARNED:
+                return False  # already told: skip the claim check's ``ps`` walk
+        # Checked before the slot is taken: a verified shell must not spend
+        # the host's one notice, or a genuine collision later stays silent.
+        if _lock_shell_covers(device_host):
+            return False  # a verified lock shell holds it for this process (#590)
         with _PROCESS_HELD_GUARD:
             if warn_key in _UNLOCKED_WARNED:
                 return False

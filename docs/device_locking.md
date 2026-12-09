@@ -494,6 +494,17 @@ lockfile. It does not require anyone else to be visible; the point is to
 tell *you* that *you* are unlocked, before the collision rather than
 after.
 
+A process running under a verified lock shell (see "Lock shells" below)
+gets no notice: the shell's hold is its hold. A claim that does not verify,
+or any error while checking it, does not silence it. The check reads the
+default lock directory.
+
+The destructive-call check (`advisory_lock_check`, above) treats a verified
+shell the same way, but only for the holder that is the shell: a holder
+with the shell's PID (`C64U_LOCK_PID`) gives no warning and no
+`DeviceLockContentionError` under `U64_REQUIRE_DEVICE_LOCK=1`; any other
+holder, including one in a caller-supplied `lock_dir`, still does.
+
 Silence it with `U64_UNLOCKED_CLIENT_WARNING=0`, or per client with
 `Ultimate64Client(host, warn_unlocked=False)`. Code that must build a
 client just before acquiring the lock can wrap that construction in
