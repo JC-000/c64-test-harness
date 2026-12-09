@@ -258,6 +258,22 @@ def lock_shell_holds(host: str, *, normalize=None) -> bool:
     return _holds(host, normalize=normalize)
 
 
+def bound_device_id(host: str, *, normalize=None) -> str | None:
+    """The harness's ``bound_device_id`` (#592): the upper-case ``unique_id`` the alias map binds *host* to, else None.
+
+    Against a harness tree from before #592 (``C64_HARNESS_SRC`` naming an older branch or tag) the function is not
+    there; the same answer is computed here from ``normalize_device_host``, which every tree has, never an
+    ImportError. ``tests/test_bound_device_id.py`` pins that the two agree.
+    """
+    try:
+        from c64_test_harness.backends.device_lock import bound_device_id as _bound
+    except ImportError:
+        from c64_test_harness.backends.device_lock import normalize_device_host
+        key = (normalize or normalize_device_host)(host)
+        return key[len("uid-"):].upper() if key.startswith("uid-") and len(key) > len("uid-") else None
+    return _bound(host, normalize=normalize)
+
+
 def require_device_lock(host: str, *, normalize=None) -> None:
     """Refuse unless *host*'s ``DeviceLock`` is held: by this process (any lock dir), or by its lock shell.
 

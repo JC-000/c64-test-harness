@@ -56,11 +56,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, os.environ.get("C64_HARNESS_SRC") or str(HERE.parent / "src"))
 
 from c64_test_harness.backends.device_lock import (  # noqa: E402
-    DeviceLock, bound_device_id, held_by_this_process_in_any_dir, normalize_device_host, resolve_lock_timeout)
+    DeviceLock, held_by_this_process_in_any_dir, normalize_device_host, resolve_lock_timeout)
 
 sys.path.insert(0, str(HERE))
 from _u64_host import (  # noqa: E402
-    DeviceLockNotHeldError, LockShellClaimError, lock_shell_holds, require_device_lock)
+    DeviceLockNotHeldError, LockShellClaimError, bound_device_id, lock_shell_holds, require_device_lock)
 from _bench_bindings import BenchBindingError, bench_table  # noqa: E402
 
 

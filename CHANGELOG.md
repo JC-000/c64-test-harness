@@ -152,9 +152,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   offline alias map binds a host to, or `None` for an unlisted host. No
   device traffic. The bench scripts (`jtag_load`, `ram_run_u64`,
   `blaster_load_u64`, `volatile_load`, `power_outlet`) now share it instead
-  of five copies; their errors are unchanged. A script run with
-  `C64_HARNESS_SRC` pointing at a harness tree older than this needs that
-  tree to carry the helper.
+  of six copies; their errors are unchanged, except that the empty spelling
+  `uid-` is now unbound (`None`; it returned `''`), so `volatile_restore`
+  on it reports stage `binding` where it reported `baseline`. A spelling
+  already of the form `uid-<id>` passes through whether or not the map
+  lists it. A script run with `C64_HARNESS_SRC` naming a harness tree from
+  before this helper (v0.15.0 included) still imports and computes the same
+  answer itself (`scripts/_u64_host.py`).
 - The REU to and from a file on an Ultimate's storage, through the UCI
   control target's `LOAD_REU` / `SAVE_REU` (issue #607): `build_reu_load`,
   `build_reu_save`, `uci_reu_load`, `uci_reu_save` (`UCIReuReply`,

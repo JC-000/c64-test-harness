@@ -793,19 +793,21 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   device that already reports the baseline hash loads nothing and returns
   `ok` True, `loaded` False with `restart_proof` `none` (and a note): the
   hashes agree, and that the running image is the baseline file is not
-  proven. `force=True` does not change that: the load is attempted and
-  `ram_run` refuses it as unprovable. For the same
+  proven. With `force=True` the load is attempted and fails (`ram_run`
+  refuses a same-hash RAM-run as unprovable: `VolatileLoadError`, its
+  result `ok` False), so nothing is loaded either way. For the same
   reason `baseline_first` fails on a U64-line device that already reports
   the baseline hash, and the image is then never loaded.
 - **The two products differ when the baseline is already running.** On a
   C64 Ultimate `volatile_restore` always performs the cold JTAG load, even
   when the device already reports the baseline: the load proves itself (the
   user ID read back, `restart_proof` `jtag-reconfigured`), so there is
-  nothing to skip, and it takes about 90 s (measured once, 2026-11-27). On
+  nothing to skip. A downstream lane reported about 90 s for it (one run,
+  2026-11-27; not measured here). On
   a U64 it is a no-op (above). A caller that uses a restore as a route
   check therefore gets a real reload on the one and nothing on the other;
-  `loaded` False with `restart_proof` `none` is how the no-op is told
-  apart. For a U64 route check run `blaster_load_u64.py --preflight-only`
+  `ok` True with `loaded` False (and the note) is how the no-op is told
+  apart; a failed load carries `loaded` False too, with `ok` False. For a U64 route check run `blaster_load_u64.py --preflight-only`
   (the checks above, no download).
 - **The device a host is bound to.** `bound_device_id(host)` (package
   root; `backends.device_lock`) returns the upper-case `unique_id` the
@@ -813,7 +815,10 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   unlisted host. It reads local configuration only: no device traffic, no
   lock. `jtag_load`, `ram_run_u64`, `blaster_load_u64`, `volatile_load`
   and `power_outlet` all resolve a host through it, then look the id up in
-  the `bench.toml` tables; a library caller that needs the id for its own
+  the `bench.toml` tables (the scripts reach it through
+  `scripts/_u64_host.py`, which computes the same answer against a harness
+  tree from before #592; see `docs/device_locking.md`). A spelling that is
+  already `uid-<id>` passes through unlisted; `uid-` alone is `None`; a library caller that needs the id for its own
   table or record names uses the same function.
 - **Baseline and restore.** `volatile_restore(host)` loads the baseline
   from the device's `bench.toml` table: `volatile_baseline_image`,
