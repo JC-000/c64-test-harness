@@ -687,3 +687,74 @@ def test_an_unlocked_free_liveness_probe_writes_no_identity_record(lock_root, cl
         liveness_probe(ETH, request=_probe_sender(FIXED_INFO, posts))
     assert posts
     assert not list(lock_root.parent.rglob("identity-*"))
+
+
+# --------------------------------------------------------------------------- #
+# #602: a caller gets a map built with the normaliser it passed               #
+# --------------------------------------------------------------------------- #
+
+def _point_at(tmp_path, monkeypatch, body):
+    f = tmp_path / "devices.toml"
+    f.write_text(body)
+    monkeypatch.setenv("C64_DEVICE_ALIASES_FILE", str(f))
+    monkeypatch.delenv("C64_DEVICE_ALIASES", raising=False)
+    da._reset_alias_cache()
+    return f
+
+
+def _upper(h: str) -> str:
+    return h.strip().upper()
+
+
+def test_each_caller_gets_a_map_built_with_its_own_normaliser(tmp_path, monkeypatch):
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["Host-A.lan", "192.0.2.81"]\n')
+    try:
+        first = da._alias_map(dl._normalize_spelling)
+        assert first == {"host-a.lan": "abc123", "192.0.2.81": "abc123"}
+        # A caller with other spelling rules must not be handed the first map.
+        assert da._alias_map(_upper) == {"HOST-A.LAN": "abc123", "192.0.2.81": "abc123"}
+        assert da.fold_alias("HOST-A.LAN", _upper) == "uid-abc123"
+        assert da.fold_alias("host-a.lan", _upper) == "host-a.lan"
+        assert da.configured_spellings("abc123", _upper) == ["192.0.2.81", "HOST-A.LAN"]
+        assert da.configured_unique_id("HOST-A.LAN", _upper) == "abc123"
+        # and the first caller's map is undisturbed
+        assert da._alias_map(dl._normalize_spelling) is first
+        assert da.fold_alias("host-a.lan", dl._normalize_spelling) == "uid-abc123"
+    finally:
+        da._reset_alias_cache()
+
+
+def test_the_sources_stay_frozen_across_normalisers(tmp_path, monkeypatch):
+    f = _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["192.0.2.81"]\n')
+    try:
+        da._alias_map(dl._normalize_spelling)
+        f.write_text('[devices.zzz999]\nhosts = ["192.0.2.99"]\n')
+        monkeypatch.setenv("C64_DEVICE_ALIASES", "eee555=192.0.2.5")
+        assert da._alias_map(_upper) == {"192.0.2.81": "abc123"}
+    finally:
+        da._reset_alias_cache()
+
+
+def test_the_environment_still_overrides_the_file_per_normaliser(tmp_path, monkeypatch):
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["Host.lan"]\n')
+    monkeypatch.setenv("C64_DEVICE_ALIASES", "def456=Host.lan")
+    da._reset_alias_cache()
+    try:
+        assert da._alias_map(_upper) == {"HOST.LAN": "def456"}
+    finally:
+        da._reset_alias_cache()
+
+
+def test_a_conflict_only_one_normaliser_creates_raises_only_for_it(tmp_path, monkeypatch):
+    _point_at(
+        tmp_path, monkeypatch,
+        '[devices.abc123]\nhosts = ["Host.lan"]\n[devices.def456]\nhosts = ["host.lan"]\n',
+    )
+    try:
+        assert da._alias_map(str.strip) == {"Host.lan": "abc123", "host.lan": "def456"}
+        with pytest.raises(DeviceAliasConfigError):
+            da._alias_map(dl._normalize_spelling)
+        # the failure was not cached: the case-sensitive map is still served
+        assert da._alias_map(str.strip) == {"Host.lan": "abc123", "host.lan": "def456"}
+    finally:
+        da._reset_alias_cache()

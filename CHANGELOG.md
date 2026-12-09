@@ -25,6 +25,21 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **The device alias map is built with the normaliser each caller passes**
+  (issue #602).
+  - *What changed:* `configured_spellings`, `configured_unique_id` and
+    `fold_alias` in `backends/device_aliases.py` used to build the map once
+    per process with the first caller's `normalize` and ignore every later
+    caller's. The file and environment are still read once per process,
+    but each distinct normaliser now gets the map built from them with
+    that normaliser, so keys are never in another caller's convention. A
+    listing that conflicts only under one normaliser raises
+    `DeviceAliasConfigError` for that normaliser only.
+  - *Who is affected:* callers that pass a normaliser other than
+    `normalize_device_host` or the spelling-only one (the in-repo callers
+    all pass those two, which give identical maps). `bound_device_id` and
+    `lock_shell_holds` take a `normalize=` and see no change.
+  - *What to do:* nothing.
 - **`scripts/run_parallel_sha256.py` takes its external project path from
   `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
   home-directory path. Set `C64_CRYPTO_ROOT` to your c64-aes256-ecdsa
@@ -74,10 +89,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     process. The map is now read outside its cache lock and published
     under it. It is still fixed once per process; threads that race the
     very first read may each read the file, and the first complete map is
-    the one every thread gets. The docs now state that these readers take
-    `normalize_device_host` or the spelling-only normaliser and nothing
-    else: the map is built with the first caller's normaliser and later
-    callers' are ignored (#602).
+    the one every thread gets.
   - *Who is affected:* callers of these three functions, and anyone who
     worked around the hang.
   - *What to do:* pass `normalize_device_host`; a workaround is no longer

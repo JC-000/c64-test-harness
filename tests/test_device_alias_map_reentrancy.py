@@ -216,7 +216,9 @@ def test_threads_racing_the_first_read_all_get_the_one_published_map(aliases):
     assert not any(t.is_alive() for t in threads)
     assert results["a"] == {ETH: UID, WIFI: UID}, results
     assert results["a"] is results["b"]
-    assert da._alias_map(dl._normalize_spelling) is results["a"]
+    # The frozen sources are the same for every normaliser; the map object is
+    # per normaliser (#602), so a different one is equal, not identical.
+    assert da._alias_map(dl._normalize_spelling) == results["a"]
 
 
 def test_a_racing_read_that_fails_after_publication_returns_the_published_map(
@@ -249,7 +251,7 @@ def test_a_racing_read_that_fails_after_publication_returns_the_published_map(
         go.set()
         t.join(BOUND * 2)
     assert not t.is_alive()
-    assert result == [published] and result[0] is published
+    assert result == [published]
 
 
 def test_a_read_under_way_when_the_map_is_forgotten_is_not_published(aliases):
