@@ -30,7 +30,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *What changed:* the construct-time "unlocked client" WARNING (#194) and
     the destructive-call check (#136) no longer treat a verified
     `C64U_LOCK_PID` lock shell (`lock_shell_holds(host)`) as a colliding
-    holder. Under `U64_REQUIRE_DEVICE_LOCK=1` the check no longer raises
+    holder (the check excuses only a holder whose PID is the shell's). Under `U64_REQUIRE_DEVICE_LOCK=1` the check no longer raises
     `DeviceLockContentionError` for the shell's own child. A claim that does
     not verify, or any error while checking it, still gets the warning (and
     the raise). The `/Temp` hygiene refusal is unchanged.

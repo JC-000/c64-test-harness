@@ -33,7 +33,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from lock_shell_fake import FORGED_IDS, FORGED_KW, SHELL_PID, fake_lock_shell, forge
+from lock_shell_fake import FORGED, FORGED_IDS, FORGED_KW, SHELL_PID, fake_lock_shell, forge
 
 from c64_test_harness.backends import device_lock as lock_mod
 from c64_test_harness.backends import ultimate64_client as client_mod
@@ -609,12 +609,29 @@ class TestLockedManagerDoesNotWarnItself:
 # -- The notice under a lock shell (#590) -------------------------------
 
 
-def _foreign_is_shell(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the lockfile's live holder, as ``foreign_holder`` sees it, the fake shell."""
+def _foreign_is_shell(monkeypatch: pytest.MonkeyPatch, pid: int = SHELL_PID) -> None:
+    """Make the lockfile's live holder, as ``foreign_holder`` sees it, process *pid*."""
     monkeypatch.setattr(
         DeviceLock, "foreign_holder",
-        classmethod(lambda cls, host, lock_dir=None: {"pid": SHELL_PID}),
+        classmethod(lambda cls, host, lock_dir=None: {"pid": pid}),
     )
+
+
+def _forged_holder_pid(kw: dict) -> int:
+    """The live holder's PID in the world ``forge(..., kw)`` builds: what ``device_lock_holder`` says.
+
+    ``foreign_holder`` reads the same lockfile, so it must agree.
+    """
+    return kw.get("holder", SHELL_PID)
+
+
+# Forged claims for which the lockfile has a live holder, so that
+# advisory_lock_check reaches the shell check at all (nobody holding it, or
+# this process naming itself, never gets there).
+ADV_FORGED = [(kw, why) for kw, why in FORGED
+              if kw.get("holder", SHELL_PID) is not None and kw.get("pid") != "self"]
+ADV_FORGED_KW = [kw for kw, _ in ADV_FORGED]
+ADV_FORGED_IDS = [why for _, why in ADV_FORGED]
 
 
 def _claim_check_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -738,24 +755,49 @@ class TestAdvisoryLockCheckLockShell:
             advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
-    @pytest.mark.parametrize("kw", FORGED_KW, ids=FORGED_IDS)
+    @pytest.mark.parametrize("kw", ADV_FORGED_KW, ids=ADV_FORGED_IDS)
     def test_forged_claim_still_warns(
         self, kw, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         forge(monkeypatch, HOST, kw)
-        _foreign_is_shell(monkeypatch)
+        _foreign_is_shell(monkeypatch, _forged_holder_pid(kw))
         with caplog.at_level(logging.WARNING, logger=_LOGGER):
             advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
         assert len(caplog.records) == 1
 
-    @pytest.mark.parametrize("kw", FORGED_KW, ids=FORGED_IDS)
+    @pytest.mark.parametrize("kw", ADV_FORGED_KW, ids=ADV_FORGED_IDS)
     def test_forged_claim_still_raises_when_required(
         self, kw, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv(REQUIRE_DEVICE_LOCK_ENV, "1")
         forge(monkeypatch, HOST, kw)
+        _foreign_is_shell(monkeypatch, _forged_holder_pid(kw))
+        with pytest.raises(DeviceLockContentionError):
+            advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
+
+    def test_a_holder_other_than_the_shell_is_not_excused(
+        self, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The shell verifies (default dir), but the holder in *lock_dir* is someone else."""
+        fake_lock_shell(monkeypatch, HOST)
+        _foreign_is_shell(monkeypatch, SHELL_PID + 1)
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
+        assert len(caplog.records) == 1
+        monkeypatch.setenv(REQUIRE_DEVICE_LOCK_ENV, "1")
+        with pytest.raises(DeviceLockContentionError):
+            advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
+
+    @pytest.mark.parametrize("shell_pid", ["", "abc", "42x"], ids=["empty", "alpha", "mixed"])
+    def test_a_non_numeric_shell_pid_excuses_nobody(
+        self, shell_pid, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("C64U_LOCK_PID", shell_pid)
+        monkeypatch.setenv(REQUIRE_DEVICE_LOCK_ENV, "1")
         _foreign_is_shell(monkeypatch)
+        monkeypatch.setattr(lock_mod, "_lock_shell_covers", lambda host: True)
         with pytest.raises(DeviceLockContentionError):
             advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
 
@@ -789,6 +831,7 @@ class TestAdvisoryLockCheckLockShell:
         self, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
+        monkeypatch.setenv("C64U_LOCK_PID", str(SHELL_PID))  # the tie holds: only the claim check fails
         _claim_check_raises(monkeypatch)
         _foreign_is_shell(monkeypatch)
         with caplog.at_level(logging.WARNING, logger=_LOGGER):

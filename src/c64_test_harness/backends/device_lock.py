@@ -1972,6 +1972,22 @@ def _lock_shell_covers(device_host: str) -> bool:
         return False
 
 
+def _holder_is_claimed_shell(holder: dict) -> bool:
+    """Whether *holder* (a lockfile's live holder) is the PID in ``C64U_LOCK_PID``.
+
+    Ties the holder being excused to the shell whose claim
+    :func:`_lock_shell_covers` verifies, which reads the *default* lock dir:
+    a different process holding the lock in a caller's own ``lock_dir`` is
+    not excused by it. A missing or non-numeric PID on either side is not
+    the shell.
+    """
+    try:
+        shell = int((os.environ.get("C64U_LOCK_PID") or "").strip())
+        return int(holder.get("pid")) == shell
+    except (TypeError, ValueError):
+        return False
+
+
 def advisory_lock_check(
     device_host: str,
     operation: str,
@@ -1986,8 +2002,11 @@ def advisory_lock_check(
 
     * this process holds the device lock, or a verified lock shell holds
       it for this process (:func:`lock_shell_holds`) → silent, the
-      contract is met.  A shell claim that does not verify, or any error
-      checking it, does not count and falls through to the outcomes below;
+      contract is met.  Only the holder that *is* the shell is excused,
+      and the claim is read from the default lock dir, so a different
+      process holding the lock in *lock_dir* still counts as a collision.
+      A claim that does not verify, or any error checking it, does not
+      count and falls through to the outcomes below;
     * nobody else holds it → a DEBUG line, nothing more.  This is the
       single-user case and it must stay quiet;
     * another live process holds it → a WARNING naming the holder PID,
@@ -2015,7 +2034,7 @@ def advisory_lock_check(
             device_host,
         )
         return
-    if _lock_shell_covers(device_host):
+    if _holder_is_claimed_shell(holder) and _lock_shell_covers(device_host):
         return  # the holder is this process's own verified lock shell (#590)
 
     holder_pid = holder.get("pid")
