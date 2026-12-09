@@ -169,6 +169,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `.claude/skills/c64-test/EXPORTS.md`: a generated list of every name in
+  `c64_test_harness.__all__` (kind, defining module, one-line summary),
+  produced and drift-checked by `scripts/gen_exports_table.py`
+  (`--check` / `--write`). No behaviour change.
 - `run_prg_via_sys`'s body read-back refusal now reports how much differs (issue
   #540, diagnostic half): the number of differing bytes, the first and last
   differing address and a few expected/got bytes at the first difference,

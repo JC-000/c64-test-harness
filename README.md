@@ -204,6 +204,8 @@ Hardware reading, in order:
 
 ## Quick Start
 
+Before writing a helper of your own, check [the generated list of everything the package exports](.claude/skills/c64-test/EXPORTS.md) (name, kind, defining module, one-line summary).
+
 ```python
 import time
 from c64_test_harness import (
@@ -1169,6 +1171,7 @@ Additional scripts in `scripts/`:
 | `scripts/setup-dev-env.sh` | Fresh-machine installer. On Ubuntu 25: apt packages, VICE 3.10 source build, harness venv, bridge setup, final verify run. It also has a macOS/Homebrew branch, first run 2026-10-20 (without the system-package, bridge and U64 stages). Idempotent and `--dry-run` safe. The Ubuntu path passed end to end in a fresh Ubuntu 25.10 aarch64 VM on 2026-09-28 (see [Getting started](#getting-started), #500) |
 | `scripts/install-skill.sh` | Symlink the `c64-test` Claude Code skill into `~/.claude/skills/` (`--dry-run`, `--uninstall`) |
 | `scripts/gen_memory_table.py` | Regenerate / check (`--write` / `--check`) the scratch-address table in `docs/memory_safety.md` from `HARNESS_SCRATCH` |
+| `scripts/gen_exports_table.py` | Regenerate / check (`--write` / `--check`) `.claude/skills/c64-test/EXPORTS.md`, the list of every root export, from `c64_test_harness.__all__` |
 
 The remaining scripts in `scripts/` are one-off probes and diagnostics behind specific issues. Each one's docstring says what it measures.
 

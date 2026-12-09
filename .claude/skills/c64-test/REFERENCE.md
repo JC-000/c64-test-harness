@@ -12,6 +12,8 @@ Working on this repo itself, use the existing venv at `~/.local/share/c64-test-h
 
 The package is `c64_test_harness`. Most public symbols are re-exported from the top-level `__init__.py`; entries below that are not (e.g. `ShortReadError`, `max_cpu_speed_mhz`, `Ultimate64TempHygieneError`, the `CS8900A_*` constants) say which module to import from. The package version is exposed as `c64_test_harness.__version__` (via `importlib.metadata`).
 
+Before writing a helper, check `EXPORTS.md` (next to this file): a generated list of everything the package exports, with kind, defining module and a one-line summary. This file is hand-written and covers only part of it.
+
 ---
 
 ## Memory Safety (`MemoryPolicy`)
