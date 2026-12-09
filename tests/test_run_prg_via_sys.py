@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+import re
 import time
 
 from c64_test_harness import execute as _execute
@@ -669,8 +670,6 @@ def test_body_mismatch_separated_bytes_extent_spans_both_count_is_two() -> None:
     e = _mismatch({a: _flip(a), b: _flip(b)})
     assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (2, a, b)
 
-
-import re
 
 _BODY_LAST = 0x0801 + len(_BIG_PRG) - 3          # $08D5, last byte written
 

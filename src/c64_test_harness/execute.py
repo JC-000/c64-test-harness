@@ -1181,7 +1181,9 @@ def run_prg_via_sys(
     :raises TransportError: if the program never reads back intact, or if
         the body past the head read-back differs (carries ``mismatch_count``,
         ``mismatch_first``, ``mismatch_last``, ``mismatch_expected``,
-        ``mismatch_got``, ``mismatch_read_length``).
+        ``mismatch_got``, ``mismatch_read_length``).  The byte total and
+        ``mismatch_read_length`` cover the span after the 64-byte head, and
+        bytes missing from a short read-back count as differing.
     """
     from .keyboard import send_text
     from .memory import write_bytes
