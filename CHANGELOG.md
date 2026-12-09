@@ -151,8 +151,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   `backends.device_lock`; issue #592): the upper-case `unique_id` the
   offline alias map binds a host to, or `None` for an unlisted host. No
   device traffic. The bench scripts (`jtag_load`, `ram_run_u64`,
-  `blaster_load_u64`, `volatile_load`, `power_outlet`) now share it instead
-  of six copies; their errors are unchanged, except that the empty spelling
+  `blaster_load_u64`, `volatile_load`, `power_outlet`) now resolve a host
+  through it instead of six separate copies (`scripts/_u64_host.py` keeps
+  one fallback for a harness tree from before #592, pinned to the helper by
+  a test); their errors are unchanged, except that the empty spelling
   `uid-` is now unbound (`None`; it returned `''`), so `volatile_restore`
   on it reports stage `binding` where it reported `baseline`. A spelling
   already of the form `uid-<id>` passes through whether or not the map

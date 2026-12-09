@@ -807,8 +807,9 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   a U64 it is a no-op (above). A caller that uses a restore as a route
   check therefore gets a real reload on the one and nothing on the other;
   `ok` True with `loaded` False (and the note) is how the no-op is told
-  apart; a failed load carries `loaded` False too, with `ok` False. For a U64 route check run `blaster_load_u64.py --preflight-only`
-  (the checks above, no download).
+  apart; a failed load carries `loaded` False too, with `ok` False. For a
+  U64 route check run `blaster_load_u64.py --preflight-only` (the checks
+  above, no download).
 - **The device a host is bound to.** `bound_device_id(host)` (package
   root; `backends.device_lock`) returns the upper-case `unique_id` the
   offline alias map (`devices.toml`) binds the host to, or `None` for an
@@ -818,8 +819,9 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   the `bench.toml` tables (the scripts reach it through
   `scripts/_u64_host.py`, which computes the same answer against a harness
   tree from before #592; see `docs/device_locking.md`). A spelling that is
-  already `uid-<id>` passes through unlisted; `uid-` alone is `None`; a library caller that needs the id for its own
-  table or record names uses the same function.
+  already `uid-<id>` passes through unlisted; `uid-` alone is `None`; a
+  library caller that needs the id for its own table or record names uses
+  the same function.
 - **Baseline and restore.** `volatile_restore(host)` loads the baseline
   from the device's `bench.toml` table: `volatile_baseline_image`,
   `volatile_baseline_sha256`, `volatile_baseline_git_hash`; for the C64U
