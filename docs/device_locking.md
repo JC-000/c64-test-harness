@@ -495,8 +495,13 @@ tell *you* that *you* are unlocked, before the collision rather than
 after.
 
 A process running under a verified lock shell (see "Lock shells" below)
-gets no notice: the shell's hold is its hold. A claim that does not verify
-(`LockShellClaimError`) does not silence it.
+gets no notice: the shell's hold is its hold. A claim that does not verify,
+or any error while checking it, does not silence it. The check reads the
+default lock directory.
+
+The destructive-call check (`advisory_lock_check`, above) treats a verified
+shell the same way: its PID is not a colliding holder, so there is no
+warning and no `DeviceLockContentionError` under `U64_REQUIRE_DEVICE_LOCK=1`.
 
 Silence it with `U64_UNLOCKED_CLIENT_WARNING=0`, or per client with
 `Ultimate64Client(host, warn_unlocked=False)`. Code that must build a
