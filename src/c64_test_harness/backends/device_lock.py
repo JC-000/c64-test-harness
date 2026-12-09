@@ -188,6 +188,27 @@ def normalize_device_host(host: str) -> str:
     return _fold_alias(_normalize_spelling(host))
 
 
+def bound_device_id(host: str, *, normalize: Callable[[str], str] | None = None) -> str | None:
+    """The ``unique_id`` the offline alias map binds *host* to, upper-cased, else ``None`` (#592).
+
+    One answer for "which device is this host": *host* goes through
+    :func:`normalize_device_host`, and a result of the form ``uid-<id>`` means
+    the map lists it, so ``<id>`` is returned in upper case (the form
+    ``GET /v1/info`` reports and ``bench.toml`` tables are keyed by). A host
+    the map does not list returns ``None``; the caller decides how to refuse.
+    Reads local configuration only -- no device traffic, no lock -- and a
+    broken alias configuration raises
+    :class:`~c64_test_harness.backends.device_aliases.DeviceAliasConfigError`
+    as it does for every lock path. The bench scripts (``jtag_load``,
+    ``ram_run_u64``, ``blaster_load_u64``, ``volatile_load``,
+    ``power_outlet``) use this to pick a ``bench.toml`` table. *normalize*
+    replaces :func:`normalize_device_host` (the convention of
+    ``require_device_lock``); the scripts pass theirs so a test can fake the keys.
+    """
+    key = (normalize or normalize_device_host)(host)
+    return key[len("uid-"):].upper() if key.startswith("uid-") else None
+
+
 def _fold_alias(key: str) -> str:
     from .device_aliases import fold_alias
 

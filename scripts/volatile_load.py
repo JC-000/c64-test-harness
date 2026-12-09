@@ -208,10 +208,10 @@ def check_jtag_timeout(value) -> float:
 
 
 def _uid(host: str) -> str:
-    key = jl.normalize_device_host(host)
-    if not key.startswith("uid-"):
+    uid = jl.bound_device_id(host, normalize=jl.normalize_device_host)
+    if uid is None:
         raise jl.JtagLoadError("binding", f"{host} is not in devices.toml, so it has no unique_id to bind to")
-    return key[4:].upper()
+    return uid
 
 
 def baseline_image(uid: str) -> VolatileImage:
