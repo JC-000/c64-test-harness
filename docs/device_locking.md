@@ -494,6 +494,10 @@ lockfile. It does not require anyone else to be visible; the point is to
 tell *you* that *you* are unlocked, before the collision rather than
 after.
 
+A process running under a verified lock shell (see "Lock shells" below)
+gets no notice: the shell's hold is its hold. A claim that does not verify
+(`LockShellClaimError`) does not silence it.
+
 Silence it with `U64_UNLOCKED_CLIENT_WARNING=0`, or per client with
 `Ultimate64Client(host, warn_unlocked=False)`. Code that must build a
 client just before acquiring the lock can wrap that construction in

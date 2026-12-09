@@ -2132,7 +2132,10 @@ def warn_unlocked_client(
     somebody else was.
 
     Returns ``True`` if a warning was emitted.  Silent (returning
-    ``False``) when this process holds the lock, when the host has
+    ``False``) when this process holds the lock, when a verified lock
+    shell holds it for this process (:func:`lock_shell_holds`; a claim
+    that does not verify raises there and still gets the warning, #590),
+    when the host has
     already been warned about, inside :func:`suppress_unlocked_warning`,
     or when ``U64_UNLOCKED_CLIENT_WARNING=0``.
 
@@ -2147,6 +2150,11 @@ def warn_unlocked_client(
             return False
         if DeviceLock.held_by_this_process(device_host, lock_dir=lock_dir):
             return False
+        try:
+            if lock_shell_holds(device_host):
+                return False  # a verified lock shell holds it for this process (#590)
+        except LockShellClaimError:
+            pass  # a claim that does not hold covers nothing: warn as usual
         warn_key = _device_lock_key(device_host)
         with _PROCESS_HELD_GUARD:
             if warn_key in _UNLOCKED_WARNED:

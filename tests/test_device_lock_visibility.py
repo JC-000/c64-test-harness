@@ -33,6 +33,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge
+
 from c64_test_harness.backends import device_lock as lock_mod
 from c64_test_harness.backends import ultimate64_client as client_mod
 from c64_test_harness.backends.device_lock import (
@@ -598,4 +600,45 @@ class TestLockedManagerDoesNotWarnItself:
         mgr.release(instance)
         with caplog.at_level(logging.WARNING, logger=_CLIENT_LOGGER):
             _client()
+        assert len(caplog.records) == 1
+
+
+# -- The notice under a lock shell (#590) -------------------------------
+
+
+class TestWarnUnlockedClientLockShell:
+    def test_silent_for_the_child_of_a_verified_lock_shell(
+        self, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        fake_lock_shell(monkeypatch, HOST)
+        with caplog.at_level(logging.DEBUG, logger=_LOGGER):
+            assert warn_unlocked_client(HOST, lock_dir=lock_dir) is False
+        assert caplog.records == []
+
+    @pytest.mark.parametrize("kw", FORGED_KW, ids=FORGED_IDS)
+    def test_a_forged_claim_still_warns(
+        self, kw, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        forge(monkeypatch, HOST, kw)
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            assert warn_unlocked_client(HOST, lock_dir=lock_dir) is True
+        assert len(caplog.records) == 1
+
+    def test_a_shell_for_another_device_still_warns(
+        self, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        fake_lock_shell(monkeypatch, OTHER_HOST)
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            assert warn_unlocked_client(HOST, lock_dir=lock_dir) is True
+
+    def test_no_shell_at_all_still_warns(
+        self, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.delenv("C64U_LOCK_PID", raising=False)
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            assert warn_unlocked_client(HOST, lock_dir=lock_dir) is True
         assert len(caplog.records) == 1
