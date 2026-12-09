@@ -1686,6 +1686,9 @@ restore_snapshot(dest_target.transport, loaded)
 
 ## Common Gotchas
 
+### 0. A C64U "connection dropped" on a small `write_mem` does not mean the write failed (#538)
+`_request` maps `ConnectionResetError`, `BrokenPipeError` and `http.client.HTTPException` (so `RemoteDisconnected`) to `Ultimate64TimeoutError("connection dropped: ...")`; the harness never retries. **Reported by another project, n=24, one workload, never reproduced in this repo:** on a C64 Ultimate at fw 1.1.0 a query-string `PUT machine:writemem` (<= 128 bytes) raised it in 15 of 24 attempts although the write had been applied every time (each write just after an HTTPS fetch, at 64 MHz). The U64E on 3.15 reportedly does not show it. Cause not established. So a drop tells you nothing about whether the bytes landed. Re-sending to RAM is idempotent; a keyboard-buffer write (`$C6` count) is not, because the C64 may already have consumed the key. Verify by reading back what the write's effect leaves behind (the screen, a RAM flag) before re-sending, rather than resending blindly.
+
 ### 1. Never Use ViceProcess or PortAllocator Directly
 **Wrong:**
 ```python

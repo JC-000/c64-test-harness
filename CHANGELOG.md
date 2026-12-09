@@ -25,6 +25,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **Refusal message and probe script (issues #541, #538 docs).** The
+  unlocked-process `Ultimate64TempHygieneError` now names both deliberate
+  disarms (`temp_hygiene=False`, `U64_AUTO_TEMP_GC=0`); the free
+  `liveness_probe`'s refusal names only `U64_AUTO_TEMP_GC=0`, its only one.
+  When the refusal fires is unchanged. `scripts/probe-vice-feth.sh` now
+  checks the VICE BPF attach with `netstat -B` and fails when it finds none.
+
 - **`scripts/run_parallel_sha256.py` takes its external project path from
   `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
   home-directory path. Set `C64_CRYPTO_ROOT` to your c64-aes256-ecdsa

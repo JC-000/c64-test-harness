@@ -1058,7 +1058,9 @@ class Ultimate64Client:
             # getresponse()/read() escape raw (fw 3.14d drops connections
             # mid-response under load — see ultimate64_probe.py).  Map them
             # into the client's exception hierarchy so callers can catch
-            # Ultimate64Error uniformly.
+            # Ultimate64Error uniformly.  The request may or may not have been
+            # applied by the device when this fires, and the client never
+            # retries: see the "connection dropped" note in write_mem.
             raise Ultimate64TimeoutError(
                 f"connection dropped: {method} {url}: {type(e).__name__}: {e}"
             ) from e
@@ -1426,8 +1428,9 @@ class Ultimate64Client:
             "whose turn it is in the device queue. Hold the DeviceLock -- "
             "create_manager(backend=\"u64\"), DeviceLock(host), or "
             "scripts/_u64_host.py hold_device_lock(host) -- for the whole run. "
-            "U64_TEMP_GC_REQUIRED=0 does not lift this refusal; pass "
-            "temp_hygiene=False to disarm the pass deliberately. See "
+            "U64_TEMP_GC_REQUIRED=0 does not lift this refusal; only a "
+            "deliberate disarm does: temp_hygiene=False on the client, or "
+            "U64_AUTO_TEMP_GC=0 in the environment. See "
             "docs/device_locking.md."
         )
         raise Ultimate64TempHygieneError(message)
@@ -2675,6 +2678,22 @@ class Ultimate64Client:
         ROM shadow above ``$A000`` explain it, and its build was not
         re-tested.  A bulk readback check must pause the CPU and stay
         below ``$A000``.
+
+        **A "connection dropped" error does not say whether the write was
+        applied.**  ``_request`` maps ``ConnectionResetError``,
+        ``BrokenPipeError`` and ``http.client.HTTPException`` (including
+        ``RemoteDisconnected``) to ``Ultimate64TimeoutError("connection
+        dropped: ...")`` and the harness does not retry.  Reported by
+        another project, not reproduced here: on a C64 Ultimate at firmware
+        1.1.0, a query-string write (at most 128 bytes) raised it in 15 of
+        24 attempts although the write had been applied every time (n=24,
+        one workload: each write just after an HTTPS fetch, at 64 MHz); the
+        U64E on 3.15 reportedly does not show it; the cause is not
+        established (#538).  Re-sending the same bytes to RAM is idempotent,
+        but a keyboard-buffer write (``$C6`` count, ``$0277``) is not: the
+        C64 may already have consumed the key.  Verify by reading back
+        state the write's effect leaves behind (the screen, a RAM flag)
+        before re-sending; do not resend blindly.
         """
         # bool subclasses int; True would address $0001, the 6510
         # processor port (#340).

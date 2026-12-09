@@ -349,6 +349,50 @@ if [[ "$PING_RC" != "0" ]]; then
     exit 1
 fi
 
+# --- BPF attach: did VICE actually bind a descriptor to $FETH? ---------------
+# The monitor answering proves nothing about the ethernet cart. The instrument
+# is `netstat -B`, which lists every BPF peer as "<device> <netif> <flags> ...
+# <command>.<pid>", needs no privilege and reads root-owned processes (same as
+# bpf_attached_interfaces() in tests/bridge_platform.py). Never use lsof here:
+# unprivileged, it returns zero lines for a root-owned VICE and reports its own
+# permission failure as "no attach" (issue #144).
+#
+# Under sudo, $VICE_PID is the wrapper and x64sc is its child, so match the
+# wrapper's pid and its direct children.
+BPF_PIDS="$VICE_PID"
+for CHILD in $(pgrep -P "$VICE_PID" 2>/dev/null); do
+    BPF_PIDS="$BPF_PIDS $CHILD"
+done
+BPF_ATTACHED=""
+BPF_ROWS="$(netstat -B 2>/dev/null)" || BPF_ROWS=""
+for P in $BPF_PIDS; do
+    HIT="$(awk -v pid="$P" -v iface="$FETH" '
+        $1 != "Device" && NF >= 3 {
+            n = split($NF, parts, ".")
+            if (parts[n] == pid && $2 == iface) print $1
+        }' <<<"$BPF_ROWS")"
+    if [[ -n "$HIT" ]]; then
+        BPF_ATTACHED="$HIT"
+        break
+    fi
+done
+if [[ -z "$BPF_ATTACHED" ]]; then
+    echo "[fail] no BPF descriptor bound to $FETH for VICE (pid(s): $BPF_PIDS)"
+    echo "       'netstat -B' rows for those pids:"
+    for P in $BPF_PIDS; do
+        awk -v pid="$P" '
+            NF >= 3 { n = split($NF, parts, "."); if (parts[n] == pid) print "         " $1 " " $2 " " $NF }
+        ' <<<"$BPF_ROWS"
+    done
+    echo "       The monitor answered, but the ethernet cart is not attached to"
+    echo "       the interface. Check the interface name and /dev/bpf* access."
+    echo "---- VICE output ----"
+    cat "$VICE_OUT"
+    echo "---- end VICE output ----"
+    exit 1
+fi
+echo "[ok]   BPF attach confirmed by netstat -B: $BPF_ATTACHED bound to $FETH"
+
 # --- pcap diagnostics in the log -------------------------------------------
 
 if grep -qi "pcap_open_live failed\|could not open device\|BPF" "$VICE_OUT"; then
