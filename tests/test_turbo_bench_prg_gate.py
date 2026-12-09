@@ -2,7 +2,7 @@
 
 Issue #245. ``tests/test_u64_turbo_bench_live.py`` gated itself on
 
-    _PRG_PATH = Path("/home/someone/c64-x25519/build/x25519.prg")
+    _PRG_PATH = Path("/home/exampleuser/c64-x25519/build/x25519.prg")
     pytest.mark.skipif(not _PRG_PATH.exists(), reason=f"{_PRG_PATH} not found")
 
 an absolute path into another project's build tree on a Linux home
@@ -37,7 +37,7 @@ import pytest
 _LIVE_MODULE = Path(__file__).resolve().parent / "test_u64_turbo_bench_live.py"
 
 #: The literal that made the skip an accident of ``$HOME``.
-_HARD_CODED_PRG = "/home/someone/c64-x25519/build/x25519.prg"
+_HARD_CODED_PRG = "/home/exampleuser/c64-x25519/build/x25519.prg"
 
 
 def _load() -> ModuleType:
