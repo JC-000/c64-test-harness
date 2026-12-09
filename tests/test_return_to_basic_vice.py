@@ -17,8 +17,8 @@ What is shown:
   the skill states it makes a typed ``RUN`` run the program.
 * ``test_jsr_preserve_state_decides_whether_run_is_ignored``: the same setup
   with only ``jsr(preserve_state=...)`` changed.  Default (True): the CPU is
-  back in the loop, ``RUN`` prints nothing and its keys stay unread in the
-  keyboard buffer.  False (the pre-0.13 behaviour): ``RUN`` prints the
+  back in the loop, ``RUN`` prints nothing and stays unread in the KERNAL
+  keyboard buffer (the RETURN is still held in VICE's feed queue).  False (the pre-0.13 behaviour): ``RUN`` prints the
   program's output.  This is the contrast #552 reported, as a paired A/B.
 * ``test_e5cd_idle_loop_is_not_a_substitute``: a ``JMP $E5CD`` stub, the path
   the skill warns against, fails where the warm start works.
@@ -109,6 +109,13 @@ def test_e5cd_idle_loop_is_not_a_substitute(vice_mgr) -> None:
         assert not wait_for_text(t, MARKER, timeout=10.0), (
             "RUN worked through $E5CD with the program's stack"
         )
+        # Not vacuous: the editor at $E5CD took the typed keys (and then
+        # failed).  A non-zero count means $E5CD never ran, so the negative
+        # above proved nothing.
+        assert t.read_memory(KEYS_USED, 1)[0] == 0, (
+            "keys still unread: the $E5CD stub never reached the editor, "
+            "so 'MARKER did not print' says nothing about $E5CD"
+        )
 
 
 @pytest.mark.parametrize("preserve_state", [True, False])
@@ -132,7 +139,9 @@ def test_jsr_preserve_state_decides_whether_run_is_ignored(
             return
         assert not printed, "RUN worked after a default jsr() and a bare resume()"
         # The direct cause: the CPU never read the keys.
-        # (On VICE 3.10 the buffer holds "RUN" and the RETURN is not queued
-        # while the CPU is in the loop: $C6 reads 3, not 4. Not explained.)
-        assert t.read_memory(KEYS_USED, 1)[0] >= 3
+        # On VICE 3.10 the binary monitor's keyboard feed flushes into the
+        # KERNAL buffer only while $C6 == 0 (kbdbuf.c): send_text("RUN")
+        # lands in $0277 with $C6 == 3, and the separately fed RETURN stays
+        # in VICE's own feed queue until a program empties the buffer.
+        assert t.read_memory(KEYS_USED, 1)[0] == 3
         assert t.read_memory(KEYBUF, 3) == b"RUN"
