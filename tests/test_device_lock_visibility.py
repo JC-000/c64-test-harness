@@ -790,6 +790,25 @@ class TestAdvisoryLockCheckLockShell:
         with pytest.raises(DeviceLockContentionError):
             advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
 
+    @pytest.mark.parametrize("claim_holder", [777, None], ids=["other-holder", "nobody"])
+    def test_the_holder_is_the_shell_but_the_default_dir_claim_fails(
+        self, claim_holder, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The holder in hand is the shell, yet the default-dir claim does not verify.
+
+        Ancestry is genuine, so only the holder check inside the claim fails:
+        the tie alone must not excuse it.
+        """
+        fake_lock_shell(monkeypatch, HOST, holder=claim_holder)
+        _foreign_is_shell(monkeypatch, SHELL_PID)
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
+        assert len(caplog.records) == 1
+        monkeypatch.setenv(REQUIRE_DEVICE_LOCK_ENV, "1")
+        with pytest.raises(DeviceLockContentionError):
+            advisory_lock_check(HOST, "PUT /v1/machine:reset", lock_dir=lock_dir)
+
     @pytest.mark.parametrize("shell_pid", ["", "abc", "42x"], ids=["empty", "alpha", "mixed"])
     def test_a_non_numeric_shell_pid_excuses_nobody(
         self, shell_pid, lock_dir: Path, monkeypatch: pytest.MonkeyPatch,

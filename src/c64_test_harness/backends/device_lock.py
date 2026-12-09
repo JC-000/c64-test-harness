@@ -1978,8 +1978,14 @@ def _holder_is_claimed_shell(holder: dict) -> bool:
     Ties the holder being excused to the shell whose claim
     :func:`_lock_shell_covers` verifies, which reads the *default* lock dir:
     a different process holding the lock in a caller's own ``lock_dir`` is
-    not excused by it. A missing or non-numeric PID on either side is not
-    the shell.
+    not excused by it.
+
+    This is a pre-filter, not a verdict, and must never be used alone: it
+    compares integers, so ``int()`` accepts spellings such as ``'+42'``,
+    ``'042'`` and ``' 42 '`` as PID 42. It is safe only because every caller
+    ANDs it with :func:`_lock_shell_covers`, whose :func:`lock_shell_holds`
+    compares the exact strings and checks ancestry. A missing PID, or one
+    that ``int()`` cannot parse, on either side is not the shell.
     """
     try:
         shell = int((os.environ.get("C64U_LOCK_PID") or "").strip())
