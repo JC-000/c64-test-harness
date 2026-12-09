@@ -931,9 +931,17 @@ def _body_mismatch_error(base: int, want: bytes, got: bytes) -> TransportError:
     One pass over the span reports how many bytes differ and where the
     first and last differing byte sit, so a single bad byte, a contiguous
     run and a scattered pattern read differently from the message alone.
-    Bytes missing from a short read count as differing.  The returned
+    Bytes missing from a short read count as differing, so the figures
+    cover every position of the written span (plus any surplus bytes of an
+    over-long read); the message then also says "read back X of Y bytes"
+    so a short read is not mistaken for a trailing clobber.  The returned
     error carries ``mismatch_count``, ``mismatch_first`` and
-    ``mismatch_last`` (addresses) as attributes.
+    ``mismatch_last`` (addresses), ``mismatch_expected`` and
+    ``mismatch_got`` (up to ``_MISMATCH_CONTEXT_BYTES`` bytes from the
+    first difference; ``mismatch_got`` is empty if the read ended before
+    it) and ``mismatch_read_length`` as attributes.  Plain attributes on
+    :class:`TransportError` rather than a subclass: every existing
+    ``except TransportError`` is untouched and no new public name is added.
     """
     n = max(len(want), len(got))
     diffs = [
@@ -943,16 +951,24 @@ def _body_mismatch_error(base: int, want: bytes, got: bytes) -> TransportError:
     count, first, last = len(diffs), base + diffs[0], base + diffs[-1]
     lo = diffs[0]
     hi = lo + _MISMATCH_CONTEXT_BYTES
+    short = (
+        f"read back {len(got)} of {len(want)} bytes; "
+        if len(got) != len(want) else ""
+    )
     err = TransportError(
         f"program body mismatch at ${first:04X} after a clean head -- "
         f"not the known head-clobber; refusing to SYS. "
-        f"{count} of {n} byte(s) differ, first ${first:04X}, last ${last:04X}; "
+        f"{short}{count} of {len(want)} byte(s) differ, first ${first:04X}, "
+        f"last ${last:04X}; "
         f"from ${first:04X} expected {want[lo:hi].hex(' ')} "
         f"got {got[lo:hi].hex(' ')}"
     )
     err.mismatch_count = count  # type: ignore[attr-defined]
     err.mismatch_first = first  # type: ignore[attr-defined]
     err.mismatch_last = last  # type: ignore[attr-defined]
+    err.mismatch_expected = want[lo:hi]  # type: ignore[attr-defined]
+    err.mismatch_got = got[lo:hi]  # type: ignore[attr-defined]
+    err.mismatch_read_length = len(got)  # type: ignore[attr-defined]
     return err
 
 
@@ -1000,7 +1016,8 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     it had checked.  That refusal reports the number of differing bytes
     and the first and last differing address (also as ``mismatch_count``,
     ``mismatch_first``, ``mismatch_last`` on the :class:`TransportError`),
-    plus a few expected/got bytes at the first difference.
+    plus a few expected/got bytes at the first difference (see
+    :func:`_body_mismatch_error` for the attributes).
     """
     from .memory import write_bytes
 
@@ -1161,7 +1178,10 @@ def run_prg_via_sys(
     :raises ValueError: if *prg* is too short, or no entry point was given
         and none could be parsed from the stub.
     :raises TimeoutError: if the machine never reaches ``READY.``.
-    :raises TransportError: if the program never reads back intact.
+    :raises TransportError: if the program never reads back intact, or if
+        the body past the head read-back differs (carries ``mismatch_count``,
+        ``mismatch_first``, ``mismatch_last``, ``mismatch_expected``,
+        ``mismatch_got``, ``mismatch_read_length``).
     """
     from .keyboard import send_text
     from .memory import write_bytes

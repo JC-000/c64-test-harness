@@ -668,3 +668,115 @@ def test_body_mismatch_separated_bytes_extent_spans_both_count_is_two() -> None:
     a, b = _TAIL_BASE + 5, _TAIL_BASE + 100
     e = _mismatch({a: _flip(a), b: _flip(b)})
     assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (2, a, b)
+
+
+import re
+
+_BODY_LAST = 0x0801 + len(_BIG_PRG) - 3          # $08D5, last byte written
+
+
+def _msg_numbers(e: TransportError) -> dict:
+    """The figures as they appear in the message, parsed by value."""
+    m = str(e)
+    c = re.search(r"(\d+) of (\d+) byte\(s\) differ, first \$([0-9A-F]{4}), "
+                  r"last \$([0-9A-F]{4}); from \$([0-9A-F]{4}) expected "
+                  r"([0-9a-f ]*) got ([0-9a-f ]*)$", m)
+    assert c, m
+    return {
+        "count": int(c[1]), "total": int(c[2]), "first": int(c[3], 16),
+        "last": int(c[4], 16), "at": int(c[5], 16),
+        "expected": bytes.fromhex(c[6]), "got": bytes.fromhex(c[7]),
+    }
+
+
+def test_body_mismatch_first_tail_byte_is_the_reported_first() -> None:
+    e = _mismatch({_TAIL_BASE: _flip(_TAIL_BASE)})
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (
+        1, _TAIL_BASE, _TAIL_BASE)
+
+
+def test_body_mismatch_last_body_byte_is_the_reported_last() -> None:
+    e = _mismatch({_BODY_LAST: _flip(_BODY_LAST)})
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (
+        1, _BODY_LAST, _BODY_LAST)
+
+
+def test_body_mismatch_first_and_last_together_span_the_whole_tail() -> None:
+    e = _mismatch({_TAIL_BASE: _flip(_TAIL_BASE), _BODY_LAST: _flip(_BODY_LAST)})
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (
+        2, _TAIL_BASE, _BODY_LAST)
+
+
+def test_body_mismatch_message_figures_and_bytes_match_the_attributes() -> None:
+    a, b = _TAIL_BASE + 12, _TAIL_BASE + 15
+    e = _mismatch({a: _flip(a), b: _flip(b)})
+    n = _msg_numbers(e)
+    tail_len = len(_BIG_PRG) - 2 - 64
+    assert (n["count"], n["total"], n["first"], n["last"], n["at"]) == (
+        2, tail_len, a, b, a)
+    off = a - 0x0801
+    want = _BIG_PRG[2 + off:2 + off + 8]
+    got = bytearray(want)
+    got[0] = _flip(a)
+    got[3] = _flip(b)
+    assert n["expected"] == e.mismatch_expected == want
+    assert n["got"] == e.mismatch_got == bytes(got)
+    assert e.mismatch_read_length == tail_len
+
+
+class _ShortReadTransport(_FlatMemoryTransport):
+    """Returns only the first *keep* bytes of the tail read-back."""
+
+    def __init__(self, *a, keep, **k):
+        super().__init__(*a, **k)
+        self.keep = keep
+
+    def read_memory(self, addr, length):
+        data = super().read_memory(addr, length)
+        return data[:self.keep] if addr == _TAIL_BASE else data
+
+
+def test_body_short_read_is_reported_as_short_not_as_a_trailing_clobber() -> None:
+    tail_len = len(_BIG_PRG) - 2 - 64
+    keep = tail_len - 9
+    t = _ShortReadTransport(screen_codes=_ready_screen(), keep=keep)
+    with pytest.raises(TransportError, match="program body mismatch") as ei:
+        run_prg_via_sys(t, _BIG_PRG)
+    e = ei.value
+    assert not t.injected_keys
+    # missing bytes count as differing: positions keep..tail_len-1
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (
+        9, _TAIL_BASE + keep, _TAIL_BASE + tail_len - 1)
+    assert e.mismatch_read_length == keep
+    assert e.mismatch_got == b""
+    m = re.search(r"read back (\d+) of (\d+) bytes", str(e))
+    assert m and (int(m[1]), int(m[2])) == (keep, tail_len)
+    assert _msg_numbers(e)["total"] == tail_len
+
+
+def test_body_full_length_mismatch_does_not_claim_a_short_read() -> None:
+    a = _TAIL_BASE + 3
+    e = _mismatch({a: _flip(a)})
+    assert "read back" not in str(e)
+
+
+class _LongReadTransport(_FlatMemoryTransport):
+    """Returns the tail read-back with 3 surplus bytes appended."""
+
+    def read_memory(self, addr, length):
+        data = super().read_memory(addr, length)
+        return data + b"\xAA\xBB\xCC" if addr == _TAIL_BASE else data
+
+
+def test_body_long_read_counts_surplus_and_denominator_is_the_written_length() -> None:
+    tail_len = len(_BIG_PRG) - 2 - 64
+    t = _LongReadTransport(screen_codes=_ready_screen())
+    with pytest.raises(TransportError, match="program body mismatch") as ei:
+        run_prg_via_sys(t, _BIG_PRG)
+    e = ei.value
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (
+        3, _TAIL_BASE + tail_len, _TAIL_BASE + tail_len + 2)
+    n = _msg_numbers(e)
+    assert (n["count"], n["total"]) == (3, tail_len)
+    m = re.search(r"read back (\d+) of (\d+) bytes", str(e))
+    assert m and (int(m[1]), int(m[2])) == (tail_len + 3, tail_len)
