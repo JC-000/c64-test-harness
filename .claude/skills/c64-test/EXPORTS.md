@@ -1,4 +1,4 @@
-# Everything `c64_test_harness` exports
+# Names `c64_test_harness` exports at the package root
 
 Before writing a helper of your own, search this list of the package's
 **root exports** (every name in `c64_test_harness.__all__`, importable as
