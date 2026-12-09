@@ -348,7 +348,10 @@ def check_loader(prep: _Prepared, o: _Opts) -> None:
     got = jl.sha256(Path(bit)) if bit is not None and Path(bit).is_file() else None
     if got is None or got != str(prep.image.bit_sha256).lower():
         raise jl.JtagLoadError("hash", f"{bit}: SHA-256 {got} is not the pinned {prep.image.bit_sha256}")
-    want_id = o.esp.bit_idcode(str(bit))
+    try:
+        want_id = o.esp.bit_idcode(str(bit))
+    except Exception as e:                  # the kit's LinkError for a .bit with no IDCODE packet, or unreadable
+        raise jl.JtagLoadError("bit", f"{bit}: no IDCODE could be read from the .bit ({type(e).__name__}: {e})") from None
     if not o.esp.idcode_matches(want_id, jl.XC7A50T):
         raise jl.JtagLoadError("bit", f"the .bit is for IDCODE {want_id:08x}, not the C64U's XC7A50T")
 

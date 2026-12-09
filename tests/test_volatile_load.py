@@ -1148,3 +1148,19 @@ def test_a_u64_load_needs_neither_pyserial_nor_the_esp_jtag_kit(bench, monkeypat
     monkeypatch.delenv("ESP_JTAG_DIR", raising=False)
     assert vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64)).ok
     assert vl.volatile_load("u64e", bench.u_b, dry_run=True, **bench.opts(bench.u64))["result"] == "dry-run ok"
+
+
+def test_a_baseline_bit_that_is_not_the_pinned_one_is_refused_before_the_session_takes_the_lock(bench):
+    bench.write_toml(c64u_baseline=dataclasses.replace(bench.c_base, bit_sha256="0" * 64))
+    def session():
+        with vl.volatile_session("c64u", bench.c_a, **bench.opts(bench.c64u)):
+            pytest.fail("the body must not run")
+    _refused(bench, "hash", session)
+
+
+def test_a_bit_without_an_idcode_is_refused_before_the_lock_like_any_other_bad_bit(bench, monkeypatch):
+    def no_idcode(path):
+        raise RuntimeError("no IDCODE packet in the bitstream")
+    monkeypatch.setattr(bench.esp, "bit_idcode", no_idcode)
+    for call in _the_three_entry_points(bench):
+        _refused(bench, "bit", call)
