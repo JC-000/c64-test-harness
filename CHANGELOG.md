@@ -147,6 +147,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `run_prg_via_sys`'s body read-back refusal now reports how much differs (issue
+  #540, diagnostic half): the number of differing bytes, the first and last
+  differing address and a few expected/got bytes at the first difference,
+  also as `mismatch_count`, `mismatch_first`, `mismatch_last`,
+  `mismatch_expected`, `mismatch_got` and `mismatch_read_length` on the
+  `TransportError`; a short read says "read back X of Y bytes". Type and
+  the leading message text are unchanged.
 - The REU to and from a file on an Ultimate's storage, through the UCI
   control target's `LOAD_REU` / `SAVE_REU` (issue #607): `build_reu_load`,
   `build_reu_save`, `uci_reu_load`, `uci_reu_save` (`UCIReuReply`,
