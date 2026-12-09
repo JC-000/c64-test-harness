@@ -49,8 +49,7 @@ def bound_u64(host: str) -> str:
     """The unique_id of *host* if its bench.toml table (_bench_bindings.py) enables this path: ``ram_run = true``,
     set only for a device this was reviewed for (the id is serial-derived, so the binding is local config). Else
     refuse, as for a missing or broken bench.toml."""
-    key = jl.normalize_device_host(host)
-    uid = key[4:].upper() if key.startswith("uid-") else None
+    uid = jl.bound_device_id(host, normalize=jl.normalize_device_host)
     if uid is None or jl.device_table(uid).get("ram_run") is not True:
         raise jl.JtagLoadError("binding", f"{host} is not a device this RAM-run path is enabled for "
                                "(its bench.toml table needs ram_run = true)")

@@ -193,10 +193,10 @@ def outlet_binding(uid: str, path: Path | None = None) -> dict:
 
 
 def _uid(host: str) -> str:
-    key = jl.normalize_device_host(host)
-    if not key.startswith("uid-"):
+    uid = jl.bound_device_id(host, normalize=jl.normalize_device_host)
+    if uid is None:
         raise OutletError(f"{host} is not in devices.toml, so it has no outlet binding")
-    return key[4:].upper()
+    return uid
 
 
 def _set_checked(outlet, on: bool, sleep, tries: int = 3) -> None:

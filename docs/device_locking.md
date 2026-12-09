@@ -585,7 +585,10 @@ already holds, like `jtag_load.py`, `blaster_load_u64.py` and
 The scripts can run against another harness tree (`C64_HARNESS_SRC`). A
 tree from before #582 has no `lock_shell_holds`: with `C64U_LOCK_PID`
 unset the scripts lock as they always did, and with it set the claim
-cannot be verified and is refused (`LockShellClaimError`).
+cannot be verified and is refused (`LockShellClaimError`). Such a tree
+also has no `bound_device_id` (#592): the scripts compute the same answer
+from `normalize_device_host` (`scripts/_u64_host.py`), never an
+ImportError.
 
 **The `/Temp` hygiene does not accept a lock shell.** Its ledger, its
 handover sweep and its release drains belong to the process that holds the

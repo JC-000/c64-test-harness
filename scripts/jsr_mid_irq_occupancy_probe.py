@@ -50,8 +50,9 @@ import argparse
 import statistics
 import sys
 import time
+from pathlib import Path
 
-REPO = "/Users/someone/Documents/c64-test-harness"
+REPO = str(Path(__file__).resolve().parent.parent)
 sys.path.insert(0, f"{REPO}/src")
 sys.path.insert(0, f"{REPO}/tests")
 

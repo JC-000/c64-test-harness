@@ -922,6 +922,56 @@ _PRG_HEAD_VERIFY_BYTES = 64
 _U64_POST_READY_SETTLE = 6.0
 
 
+_MISMATCH_CONTEXT_BYTES = 8
+
+
+def _body_mismatch_error(base: int, want: bytes, got: bytes) -> TransportError:
+    """Build the refusal for a body read-back that differs from what was written.
+
+    One pass over the span reports how many bytes differ and where the
+    first and last differing byte sit, so a single bad byte, a contiguous
+    run and a scattered pattern read differently from the message alone.
+    Bytes missing from a short read count as differing, so the figures
+    cover every position of the written span (plus any surplus bytes of an
+    over-long read); the message then also says "read back X of Y bytes"
+    so a short read is not mistaken for a trailing clobber.  The returned
+    error carries ``mismatch_count``, ``mismatch_first`` and
+    ``mismatch_last`` (addresses), ``mismatch_expected`` and
+    ``mismatch_got`` (up to ``_MISMATCH_CONTEXT_BYTES`` bytes from the
+    first difference; ``mismatch_got`` is empty if the read ended before
+    it) and ``mismatch_read_length`` as attributes.  Plain attributes on
+    :class:`TransportError` rather than a subclass: every existing
+    ``except TransportError`` is untouched and no new public name is added.
+    """
+    n = max(len(want), len(got))
+    diffs = [
+        i for i in range(n)
+        if i >= len(want) or i >= len(got) or want[i] != got[i]
+    ]
+    count, first, last = len(diffs), base + diffs[0], base + diffs[-1]
+    lo = diffs[0]
+    hi = lo + _MISMATCH_CONTEXT_BYTES
+    short = (
+        f"read back {len(got)} of {len(want)} bytes; "
+        if len(got) != len(want) else ""
+    )
+    err = TransportError(
+        f"program body mismatch at ${first:04X} after a clean head -- "
+        f"not the known head-clobber; refusing to SYS. "
+        f"{short}{count} of {len(want)} byte(s) differ, first ${first:04X}, "
+        f"last ${last:04X}; "
+        f"from ${first:04X} expected {want[lo:hi].hex(' ')} "
+        f"got {got[lo:hi].hex(' ')}"
+    )
+    err.mismatch_count = count  # type: ignore[attr-defined]
+    err.mismatch_first = first  # type: ignore[attr-defined]
+    err.mismatch_last = last  # type: ignore[attr-defined]
+    err.mismatch_expected = want[lo:hi]  # type: ignore[attr-defined]
+    err.mismatch_got = got[lo:hi]  # type: ignore[attr-defined]
+    err.mismatch_read_length = len(got)  # type: ignore[attr-defined]
+    return err
+
+
 def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
                              *, ready_at: float, settle_after_ready: float,
                              timeout: float = 10.0) -> None:
@@ -963,7 +1013,11 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     every observed clobber landed.  A final full read-back compare raises
     on any other mismatch rather than retrying, since that would be a
     different problem and a retry loop that swallowed it would look like
-    it had checked.
+    it had checked.  That refusal reports the number of differing bytes
+    and the first and last differing address (also as ``mismatch_count``,
+    ``mismatch_first``, ``mismatch_last`` on the :class:`TransportError`),
+    plus a few expected/got bytes at the first difference (see
+    :func:`_body_mismatch_error` for the attributes).
     """
     from .memory import write_bytes
 
@@ -998,12 +1052,9 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     tail_from = len(head)
     if len(body) > tail_from:
         got = transport.read_memory(load_addr + tail_from, len(body) - tail_from)
-        if got != body[tail_from:]:
-            first = next(i for i, (a, b) in enumerate(zip(got, body[tail_from:])) if a != b)
-            raise TransportError(
-                f"program body mismatch at ${load_addr + tail_from + first:04X} "
-                "after a clean head -- not the known head-clobber; refusing to SYS"
-            )
+        want = body[tail_from:]
+        if got != want:
+            raise _body_mismatch_error(load_addr + tail_from, want, got)
 
 # The category/item names live with the other U64 config names (issue
 # #221); these aliases keep the re-PUT below reading as it did.
@@ -1127,7 +1178,12 @@ def run_prg_via_sys(
     :raises ValueError: if *prg* is too short, or no entry point was given
         and none could be parsed from the stub.
     :raises TimeoutError: if the machine never reaches ``READY.``.
-    :raises TransportError: if the program never reads back intact.
+    :raises TransportError: if the program never reads back intact, or if
+        the body past the head read-back differs (carries ``mismatch_count``,
+        ``mismatch_first``, ``mismatch_last``, ``mismatch_expected``,
+        ``mismatch_got``, ``mismatch_read_length``).  The byte total and
+        ``mismatch_read_length`` cover the span after the 64-byte head, and
+        bytes missing from a short read-back count as differing.
     """
     from .keyboard import send_text
     from .memory import write_bytes

@@ -25,6 +25,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`scripts/run_parallel_sha256.py` takes its external project path from
+  `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
+  home-directory path. Set `C64_CRYPTO_ROOT` to your c64-aes256-ecdsa
+  checkout before running it; without it the script exits with status 1 and
+  an error message, as it also does when the variable is not a checkout
+  (no `tools/test_sha256_direct.py` under it). The three VICE probe scripts
+  (`jsr_mid_irq_occupancy_probe.py`, `vice_raster_hold_probe.py`,
+  `vice_stall_probe.py`) now derive the repository path from their own
+  location.
 - **`warn_unlocked_client` and `advisory_lock_check` accept a lock shell's
   hold** (PR #620; issue #590).
   - *What changed:* the construct-time "unlocked client" WARNING (#194) and
@@ -160,6 +169,27 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `run_prg_via_sys`'s body read-back refusal now reports how much differs (issue
+  #540, diagnostic half): the number of differing bytes, the first and last
+  differing address and a few expected/got bytes at the first difference,
+  also as `mismatch_count`, `mismatch_first`, `mismatch_last`,
+  `mismatch_expected`, `mismatch_got` and `mismatch_read_length` on the
+  `TransportError`; a short read says "read back X of Y bytes". Type and
+  the leading message text are unchanged.
+- `bound_device_id(host, *, normalize=None)` (package root and
+  `backends.device_lock`; issue #592): the upper-case `unique_id` the
+  offline alias map binds a host to, or `None` for an unlisted host. No
+  device traffic. The bench scripts (`jtag_load`, `ram_run_u64`,
+  `blaster_load_u64`, `volatile_load`, `power_outlet`) now resolve a host
+  through it instead of six separate copies (`scripts/_u64_host.py` keeps
+  one fallback for a harness tree from before #592, pinned to the helper by
+  a test); their errors are unchanged, except that the empty spelling
+  `uid-` is now unbound (`None`; it returned `''`), so `volatile_restore`
+  on it reports stage `binding` where it reported `baseline`. A spelling
+  already of the form `uid-<id>` passes through whether or not the map
+  lists it. A script run with `C64_HARNESS_SRC` naming a harness tree from
+  before this helper (v0.15.0 included) still imports and computes the same
+  answer itself (`scripts/_u64_host.py`).
 - The REU to and from a file on an Ultimate's storage, through the UCI
   control target's `LOAD_REU` / `SAVE_REU` (issue #607): `build_reu_load`,
   `build_reu_save`, `uci_reu_load`, `uci_reu_save` (`UCIReuReply`,

@@ -477,7 +477,7 @@ Each `ViceInstance` exposes a `.pid` property (the OS process ID of the VICE pro
 
 `run_parallel()` is failure-isolated: an instance-acquire failure (e.g. port exhaustion) is recorded as a failed result for that one test instead of aborting the whole run and discarding completed results. When `max_workers` is omitted it defaults to `len(tests)` capped at 10 (the port-allocator budget cannot serve more concurrent instances anyway), and an empty test list returns an empty `ParallelTestResult`.
 
-See `scripts/run_parallel_sha256.py` for a full integration example running 3 concurrent VICE instances with SHA-256 validation, or `scripts/three_windows.py` for an interactive demo that writes user input directly into screen memory across 3 simultaneous VICE windows.
+See `scripts/run_parallel_sha256.py` for a full integration example running 3 concurrent VICE instances with SHA-256 validation (set `C64_CRYPTO_ROOT` to a c64-aes256-ecdsa checkout), or `scripts/three_windows.py` for an interactive demo that writes user input directly into screen memory across 3 simultaneous VICE windows.
 
 ## Disk Image Management
 
@@ -1141,7 +1141,7 @@ Additional scripts in `scripts/`:
 
 | Script | Description |
 |--------|-------------|
-| `scripts/run_parallel_sha256.py` | 3 concurrent VICE instances running SHA-256 validation |
+| `scripts/run_parallel_sha256.py` | 3 concurrent VICE instances running SHA-256 validation (needs `C64_CRYPTO_ROOT`) |
 | `scripts/three_windows.py` | Interactive demo writing user input across 3 VICE windows |
 | `scripts/run_all_tests.py` | Legacy phased runner over a hard-coded list of 22 test files, not the full suite (see [Running Tests](#running-tests)) |
 | `scripts/stress_port_allocation.py` | Cross-process port allocation stress test |

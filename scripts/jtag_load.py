@@ -60,7 +60,7 @@ from c64_test_harness.backends.device_lock import (  # noqa: E402
 
 sys.path.insert(0, str(HERE))
 from _u64_host import (  # noqa: E402
-    DeviceLockNotHeldError, LockShellClaimError, lock_shell_holds, require_device_lock)
+    DeviceLockNotHeldError, LockShellClaimError, bound_device_id, lock_shell_holds, require_device_lock)
 from _bench_bindings import BenchBindingError, bench_table  # noqa: E402
 
 
@@ -185,10 +185,9 @@ def esp_module():
 
 def bound_uid(host: str) -> str:
     """The unique_id the host's lock key names, if an adapter is bound to it; else refuse."""
-    key = normalize_device_host(host)
-    if not key.startswith("uid-"):
+    uid = bound_device_id(host, normalize=normalize_device_host)
+    if uid is None:
         raise JtagLoadError("binding", f"{host} is not in devices.toml, so it has no unique_id to bind an adapter to")
-    uid = key[4:].upper()
     adapter_binding(uid)                    # refuses a device whose bench.toml table binds no adapter for loads
     return uid
 
@@ -467,10 +466,9 @@ def scan_u64e(host: str, *, lock_timeout: float = 600, esp=None, lock_factory=De
               log=_log) -> dict:
     """Read-only chain scan of the U64E FPGA over the ESP32 adapter: IDCODEs, IR length, SLD hub and nodes."""
     esp = esp or esp_module()
-    key = normalize_device_host(host)
-    if not key.startswith("uid-"):
+    uid = bound_device_id(host, normalize=normalize_device_host)
+    if uid is None:
         raise JtagLoadError("binding", f"{host} is not in devices.toml, so the chain scan is not enabled for it")
-    uid = key[4:].upper()
     adapter = adapter_binding(uid, scan=True)
     adapter["port"] = resolve_port(adapter["location"])
     with _Locked(host, adapter, lock_timeout, lock_factory):

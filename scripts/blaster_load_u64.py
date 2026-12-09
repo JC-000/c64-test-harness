@@ -116,11 +116,10 @@ def blaster_binding(uid: str) -> dict:
 
 def bound_u64(host: str) -> tuple[str, dict]:
     """(unique_id, Blaster binding) of *host*; refuse a host outside devices.toml or without the binding."""
-    key = jl.normalize_device_host(host)
-    if not key.startswith("uid-"):
+    uid = jl.bound_device_id(host, normalize=jl.normalize_device_host)
+    if uid is None:
         raise jl.JtagLoadError("binding", f"{host} is not in devices.toml, so it has no unique_id to bind a "
                                "USB-Blaster route to")
-    uid = key[4:].upper()
     return uid, blaster_binding(uid)
 
 
