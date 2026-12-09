@@ -26,7 +26,7 @@ a launch was re-run.
 
 ## The S-citation target
 
-> **Source tree: `/Users/someone/Documents/vice-src/3.10/`**
+> **Source tree: `~/Documents/vice-src/3.10/`**
 
 Every `S` mark in this audit is a path **relative to that directory**. Do not
 cite a different tree.
@@ -47,7 +47,7 @@ build from this tree completed without it (T).
 | Tarball | `https://sourceforge.net/projects/vice-emu/files/releases/vice-3.10.tar.gz/download` |
 | Size | 14 366 175 bytes |
 | SHA-256 | `8e5bac18cbcb9f192380ad3ef881f8790f5b75c41d7b3da65d831985d864d6d1` |
-| Local archive | `/Users/someone/Documents/vice-src/vice-3.10.tar.gz` |
+| Local archive | `~/Documents/vice-src/vice-3.10.tar.gz` |
 
 **How this was established as the latest stable (T).** The upstream project page
 `https://vice-emu.sourceforge.io/` states `(24 Dezember 2025) Version 3.10
@@ -134,7 +134,7 @@ be launched elevated unattended and any other path cannot. `sudo -n -l` lists th
 invoking user's rules and needs no root:
 
 ```
-User someone may run the following commands on Offensive-Bias:
+User <user> may run the following commands on <host>:
     (ALL) ALL
     (root) NOPASSWD: …/scripts/setup-bridge-feth-macos.sh, …/teardown-…, …/cleanup-…
     (root) NOPASSWD: /opt/homebrew/bin/x64sc

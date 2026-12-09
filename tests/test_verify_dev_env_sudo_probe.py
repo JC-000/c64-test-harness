@@ -28,7 +28,7 @@ _BEGIN = "# ---------- sudo NOPASSWD probe (begin)"
 _END = "# ---------- sudo NOPASSWD probe (end)"
 
 X64SC = "/opt/homebrew/bin/x64sc"
-SETUP = "/Users/someone/Documents/c64-test-harness/scripts/setup-bridge-feth-macos.sh"
+SETUP = "/Users/exampleuser/Documents/c64-test-harness/scripts/setup-bridge-feth-macos.sh"
 
 
 def _probe_block() -> str:
@@ -64,7 +64,7 @@ def python_nopasswd_for(listing: str, path: str, no_args: bool = False) -> bool:
     return ve.parse_sudo_listing(listing).allows(path, no_args=no_args)
 
 
-_HEADER = "User someone may run the following commands on host:\n    (ALL) ALL\n"
+_HEADER = "User exampleuser may run the following commands on host:\n    (ALL) ALL\n"
 
 LISTINGS = [
     pytest.param(f"{_HEADER}    (root) NOPASSWD: {X64SC}\n", X64SC, id="exact"),

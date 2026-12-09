@@ -356,13 +356,13 @@ def test_plan_honours_explicit_run_as_root_without_ethernet(monkeypatch):
 #: ``(ALL) ALL`` line: the user may run anything as root *with a
 #: password*, so mere permission proves nothing about an unattended run.
 _SUDO_LISTING = """\
-Matching Defaults entries for someone on Offensive-Bias:
+Matching Defaults entries for exampleuser on examplehost:
     env_reset, env_keep+=BLOCKSIZE, lecture_file=/etc/sudo_lecture, !log_allowed
 
-User someone may run the following commands on Offensive-Bias:
+User exampleuser may run the following commands on examplehost:
     (ALL) ALL
-    (root) NOPASSWD: /Users/someone/Documents/c64-test-harness/scripts/setup-bridge-feth-macos.sh, \
-/Users/someone/Documents/c64-test-harness/scripts/teardown-bridge-feth-macos.sh
+    (root) NOPASSWD: /Users/exampleuser/Documents/c64-test-harness/scripts/setup-bridge-feth-macos.sh, \
+/Users/exampleuser/Documents/c64-test-harness/scripts/teardown-bridge-feth-macos.sh
     (root) NOPASSWD: /opt/homebrew/bin/x64sc
     (root) NOPASSWD: /opt/homebrew/bin/brew reinstall --HEAD vice, /opt/homebrew/bin/brew install --HEAD vice
 """
@@ -390,15 +390,15 @@ def test_permission_to_run_is_not_authorisation_to_run_unattended(monkeypatch):
     _sudo_listing(monkeypatch, _SUDO_LISTING)
     assert ve.sudo_can_run("/opt/homebrew/bin/x64sc") is True
     # Permitted via (ALL) ALL, but it would prompt -- so: no.
-    assert ve.sudo_can_run("/Users/someone/.local/opt/vice-3.10-ethernet/bin/x64sc") is False
+    assert ve.sudo_can_run("/Users/exampleuser/.local/opt/vice-3.10-ethernet/bin/x64sc") is False
     assert ve.sudo_can_run("/bin/ls") is False
 
 
 def test_nopasswd_rule_may_list_several_commands(monkeypatch):
     _sudo_listing(monkeypatch, _SUDO_LISTING)
     for path in (
-        "/Users/someone/Documents/c64-test-harness/scripts/setup-bridge-feth-macos.sh",
-        "/Users/someone/Documents/c64-test-harness/scripts/teardown-bridge-feth-macos.sh",
+        "/Users/exampleuser/Documents/c64-test-harness/scripts/setup-bridge-feth-macos.sh",
+        "/Users/exampleuser/Documents/c64-test-harness/scripts/teardown-bridge-feth-macos.sh",
     ):
         assert ve.sudo_can_run(path) is True
 
@@ -1383,7 +1383,7 @@ _LIBEXEC = "/usr/local/libexec/c64-harness"
 #: rules (digests shortened).  ``sha256:<hex>`` precedes the command and
 #: ``""`` after it means "only with no arguments".
 _DIGEST_LISTING = f"""\
-User someone may run the following commands on Ebullient-Prism-686:
+User exampleuser may run the following commands on examplehost:
     (ALL) ALL
     (root) NOPASSWD: sha256:04eaced3f51cdda9 {_LIBEXEC}/setup-bridge-feth-macos.sh "", \
 sha256:1a25b7e9bbf99fee {_LIBEXEC}/teardown-bridge-feth-macos.sh "", \

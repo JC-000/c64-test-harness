@@ -10,9 +10,11 @@ from __future__ import annotations
 import socket
 import sys
 import time
+from pathlib import Path
 
-sys.path.insert(0, "/Users/someone/Documents/c64-test-harness/src")
-sys.path.insert(0, "/Users/someone/Documents/c64-test-harness/tests")
+_REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_REPO / "src"))
+sys.path.insert(0, str(_REPO / "tests"))
 
 from c64_test_harness.backends.vice_lifecycle import ViceConfig, ViceProcess
 from c64_test_harness.keyboard import send_text
