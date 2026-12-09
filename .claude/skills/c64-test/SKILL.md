@@ -162,7 +162,7 @@ Use this when:
 See the supporting files in this skill directory for detailed API reference:
 - `REFERENCE.md` — Full API reference for all c64-test-harness modules
 - `PATTERNS.md` — Battle-tested patterns, templates, and gotchas
-- `EXPORTS.md` — Generated list of everything the package exports (name, kind, module, one-line summary). Before writing a helper, check it: the harness probably has one
+- `EXPORTS.md` — Generated list of the package's ROOT exports (`from c64_test_harness import ...`: name, kind, module, one-line summary). Before writing a helper, check it. It does not list `backends.*`-only names or class methods; those are in `REFERENCE.md`
 
 ## Working method (not optional)
 

@@ -204,7 +204,7 @@ Hardware reading, in order:
 
 ## Quick Start
 
-Before writing a helper of your own, check [the generated list of everything the package exports](.claude/skills/c64-test/EXPORTS.md) (name, kind, defining module, one-line summary).
+Before writing a helper of your own, check [the generated list of the package's root exports](.claude/skills/c64-test/EXPORTS.md) (`from c64_test_harness import ...`: name, kind, defining module, one-line summary). It does not list `backends.*`-only names or class methods; see `REFERENCE.md` in the same directory.
 
 ```python
 import time

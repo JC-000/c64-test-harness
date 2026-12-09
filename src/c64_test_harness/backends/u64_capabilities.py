@@ -109,9 +109,11 @@ def _dotted(version: tuple[int, ...]) -> str:
 
 
 class CbmFixConstantStaleWarning(UserWarning):
-    """A C64U reports firmware newer than the last release known to lack
-    GideonZ/1541ultimate#686, but ``_CBM_WRITEMEM_FIXED_FROM`` is still
-    ``None``, so it is graded leak-prone without anyone having checked (#248).
+    """A C64U reports firmware newer than the last known-unfixed release.
+
+    ``_CBM_WRITEMEM_FIXED_FROM`` is still ``None``, so the device is graded
+    leak-prone (lacking GideonZ/1541ultimate#686) without anyone having
+    checked (#248).
 
     A dedicated category so a suite can escalate or silence exactly this:
     ``-W error::c64_test_harness.CbmFixConstantStaleWarning``.

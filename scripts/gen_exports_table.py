@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Render a reference of everything ``c64_test_harness`` exports at its root.
+"""Render a reference of every ROOT export of ``c64_test_harness``.
 
 ``c64_test_harness.__all__`` holds hundreds of names, and the hand-written
 README and skill never kept up (an audit on 2026-12-02 found 78 names in
-neither).  The reference is now *generated* from the package itself, so it
-cannot drift: ``gen_exports_table.py --check`` exits 1 when the committed
-file differs from what the code produces.
+neither).  This script generates the reference from the package itself.
+Regenerate it with ``--write`` after changing the root exports or the first
+sentence of an exported docstring; ``--check`` reports a stale file.  A test
+(``tests/test_gen_exports_table.py``) fails when the *set of names* in the
+file differs from ``__all__``; summaries are refreshed only by ``--write``.
+
+Scope: names in ``c64_test_harness.__all__`` only.  Names importable only
+from ``backends.*``, methods of exported classes and script helpers are not
+in it.
 
 Output goes between marker comments in
 ``.claude/skills/c64-test/EXPORTS.md`` (inside the skill directory because
@@ -14,6 +20,15 @@ that directory is what downstream agents receive through
 sorted; the summary is the first sentence of the docstring.  Nothing is
 invented: a name without a docstring shows its type (and, for a short
 literal constant, its value).
+
+Rules worth knowing:
+
+* A constant's defining module is found by following the root
+  ``__init__``'s ``from .x import NAME`` chain through intermediate modules
+  to the module that assigns it (not by module sort order).
+* Integer constants written as hex literals in the source (``0xDF1D``) are
+  shown as written; every other integer is shown in decimal.
+* ``Warning`` subclasses have their own kind, ``warning``.
 
 Usage::
 
@@ -97,6 +112,8 @@ def first_sentence(doc: str | None) -> str:
 
 def classify(obj: object) -> str:
     if inspect.isclass(obj):
+        if issubclass(obj, Warning):
+            return "warning"
         return "exception" if issubclass(obj, BaseException) else "class"
     if inspect.isroutine(obj):
         return "function"
@@ -118,12 +135,14 @@ def _own_doc(obj: object) -> str | None:
     return doc
 
 
-def _constant_fallback(name: str, obj: object) -> str:
+def _constant_fallback(name: str, obj: object, literal: str = "") -> str:
     tname = type(obj).__name__
     if name.startswith("__"):
         return tname  # e.g. __version__ depends on how the package was installed
     if isinstance(obj, _LITERAL_TYPES):
         r = repr(obj)
+        if type(obj) is int and literal:
+            r = literal
         return f"{tname} = `{r}`" if len(r) <= MAX_VALUE else tname
     if isinstance(obj, (tuple, list, frozenset, set, dict)):
         return f"{tname} of {len(obj)}"
@@ -134,44 +153,88 @@ def _constant_fallback(name: str, obj: object) -> str:
     return tname
 
 
-def _module_constants(pkg_name: str) -> dict[str, tuple[str, str]]:
-    """Map top-level assigned name -> (relative module, attribute docstring).
+def _stmts(body: list[ast.stmt]):
+    """Yield (statement, following statement) for a module body, descending
+    into ``try`` / ``if`` blocks (guarded imports) but not into functions."""
+    for idx, node in enumerate(body):
+        yield node, body[idx + 1] if idx + 1 < len(body) else None
+        if isinstance(node, ast.Try):
+            parts = [node.body, node.orelse, node.finalbody] + [h.body for h in node.handlers]
+        elif isinstance(node, ast.If):
+            parts = [node.body, node.orelse]
+        else:
+            continue
+        for part in parts:
+            yield from _stmts(part)
 
-    Read from the source of every imported submodule of *pkg_name* with
-    ``ast``, so a constant's defining module and any docstring written
-    under it are found without executing anything.  The first module in
-    sorted order wins.
+
+def _parse_module(pkg_name: str, modname: str) -> dict:
+    """Assigned names and ``from``-imports of one package module, via ``ast``."""
+    mod = importlib.import_module(modname)
+    path = getattr(mod, "__file__", None)
+    info: dict = {"assigned": {}, "imports": {}}
+    if not path or not path.endswith(".py"):
+        return info
+    src = Path(path).read_text(encoding="utf-8")
+    is_pkg = Path(path).name == "__init__.py"
+    for node, nxt in _stmts(ast.parse(src).body):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                parts = modname.split(".")
+                if not is_pkg:
+                    parts = parts[:-1]
+                parts = parts[: len(parts) - (node.level - 1)]
+                target = ".".join(parts + ([node.module] if node.module else []))
+            else:
+                target = node.module or ""
+            if target == pkg_name or target.startswith(pkg_name + "."):
+                for al in node.names:
+                    info["imports"][al.asname or al.name] = (target, al.name)
+            continue
+        targets: list[ast.expr] = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = list(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        doc = ""
+        if (
+            targets
+            and isinstance(nxt, ast.Expr)
+            and isinstance(nxt.value, ast.Constant)
+            and isinstance(nxt.value.value, str)
+        ):
+            doc = nxt.value.value
+        literal = ""
+        if value is not None and isinstance(value, ast.Constant) and type(value.value) is int:
+            seg = ast.get_source_segment(src, value) or ""
+            if seg.lower().startswith("0x"):
+                literal = seg
+        for t in targets:
+            if isinstance(t, ast.Name):
+                info["assigned"][t.id] = (doc, literal)
+    return info
+
+
+def _resolve_constant(pkg_name: str, name: str, cache: dict) -> tuple[str, str, str]:
+    """Follow *name* from the root through ``from .x import`` to its assignment.
+
+    Returns (relative module or ROOT_GROUP, attribute docstring, hex literal).
+    A name that cannot be traced is attributed to the root.
     """
-    found: dict[str, tuple[str, str]] = {}
-    prefix = pkg_name + "."
-    for modname in sorted(m for m in sys.modules if m.startswith(prefix)):
-        path = getattr(sys.modules[modname], "__file__", None)
-        if not path or not path.endswith(".py"):
-            continue
-        try:
-            tree = ast.parse(Path(path).read_text(encoding="utf-8"))
-        except (OSError, SyntaxError):
-            continue
-        body = tree.body
-        for idx, node in enumerate(body):
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign):
-                targets = [node.target]
-            doc = ""
-            if targets and idx + 1 < len(body):
-                nxt = body[idx + 1]
-                if (
-                    isinstance(nxt, ast.Expr)
-                    and isinstance(nxt.value, ast.Constant)
-                    and isinstance(nxt.value.value, str)
-                ):
-                    doc = nxt.value.value
-            for t in targets:
-                if isinstance(t, ast.Name) and t.id not in found:
-                    found[t.id] = (modname[len(prefix):], doc)
-    return found
+    modname, orig = pkg_name, name
+    for _ in range(20):  # import chains are short; bound against cycles
+        if modname not in cache:
+            cache[modname] = _parse_module(pkg_name, modname)
+        info = cache[modname]
+        if orig in info["assigned"]:
+            doc, literal = info["assigned"][orig]
+            rel = ROOT_GROUP if modname == pkg_name else modname[len(pkg_name) + 1:]
+            return rel, doc, literal
+        if orig not in info["imports"]:
+            break
+        modname, orig = info["imports"][orig]
+    return ROOT_GROUP, "", ""
 
 
 def collect(pkg_name: str = PACKAGE) -> tuple[list[Entry], dict[str, str]]:
@@ -184,23 +247,24 @@ def collect(pkg_name: str = PACKAGE) -> tuple[list[Entry], dict[str, str]]:
     missing = sorted(n for n in names if not hasattr(pkg, n))
     if missing:
         raise ExportsError(f"__all__ names that do not resolve: {', '.join(missing)}")
-    consts = _module_constants(pkg_name)
+    cache: dict = {}
     prefix = pkg_name + "."
     entries: list[Entry] = []
     for name in names:
         obj = getattr(pkg, name)
         kind = classify(obj)
+        literal = ""
         mod = getattr(obj, "__module__", None) if kind != "constant" else None
         if isinstance(mod, str) and mod.startswith(prefix):
             module, doc = mod[len(prefix):], _own_doc(obj)
         elif kind != "constant" and mod == pkg_name:
             module, doc = ROOT_GROUP, _own_doc(obj)
         else:
-            module, attr_doc = consts.get(name, (ROOT_GROUP, ""))
+            module, attr_doc, literal = _resolve_constant(pkg_name, name, cache)
             doc = (_own_doc(obj) if kind != "constant" else None) or attr_doc or None
         summary = first_sentence(doc)
         if not summary and kind == "constant":
-            summary = _constant_fallback(name, obj)
+            summary = _constant_fallback(name, obj, literal)
         entries.append(Entry(name, kind, module, summary))
     summaries: dict[str, str] = {}
     for module in {e.module for e in entries}:

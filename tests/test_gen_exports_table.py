@@ -41,11 +41,15 @@ def fake_pkg(tmp_path, monkeypatch):
             '''\
             """Fake package for the generator tests."""
             from .alpha import do_thing, Widget, WidgetError, NoDoc, wrapped, Color
-            from .beta import helper, LIMIT, NAME, BIG, PIPE
+            from .alpha import Careful, Shaped
+            from .beta import helper, LIMIT, NAME, BIG, PIPE, REG, PLAIN, FRAC, LONGSTR, MODE, GUARD
+            from .sub import DEEP, CHAIN
+            from . import sub
             from .alpha import LATE
             __version__ = "9.9.9"
             __all__ = ["do_thing", "Widget", "WidgetError", "NoDoc", "wrapped",
-                       "helper", "LIMIT", "NAME", "BIG", "PIPE", "LATE", "__version__", "Color"]
+                       "helper", "LIMIT", "NAME", "BIG", "PIPE", "LATE", "__version__", "Color",
+                       "Careful", "Shaped", "REG", "PLAIN", "FRAC", "LONGSTR", "MODE", "DEEP", "CHAIN", "GUARD", "sub"]
             '''
         )
     )
@@ -86,6 +90,14 @@ def fake_pkg(tmp_path, monkeypatch):
                 """An enumeration."""  # what Python < 3.11 supplied unasked
                 RED = 1
 
+            class Careful(UserWarning):
+                """Warns about something."""
+
+            class Shaped:
+                """Shaped(a: int = 1)"""
+
+            LIMIT = 1  # same name as beta.LIMIT; the root imports beta's
+
             LATE = 5
             """Attribute docstring for LATE. More."""
             '''
@@ -101,9 +113,24 @@ def fake_pkg(tmp_path, monkeypatch):
             NAME = "abc"
             BIG = tuple(range(7))
             PIPE = "a|b"
+            REG = 0xDF1D
+            PLAIN = 300
+            LONGSTR = "x" * 60
+            from fractions import Fraction
+            from typing import Literal
+            FRAC = Fraction(1, 3)
+            MODE = Literal["a", "b"]
+            try:
+                import nonexistent_module_xyz
+            except ImportError:
+                GUARD = 0x10
             '''
         )
     )
+    (root / "sub").mkdir()
+    (root / "sub" / "__init__.py").write_text("from .mid import CHAIN\nfrom .mod import DEEP\n")
+    (root / "sub" / "mid.py").write_text("from .mod import CHAIN\n")
+    (root / "sub" / "mod.py").write_text('"""Sub module."""\nDEEP = 0xC000\nCHAIN = 2\n')
     monkeypatch.syspath_prepend(str(tmp_path))
     importlib.import_module(name)
     yield name
@@ -196,7 +223,7 @@ def test_group_headings_and_ordering(fake_pkg):
     table = gen.render_table(entries, summaries)
     assert "### `alpha` — Alpha module." in table
     assert table.index("### `alpha`") < table.index("### `beta`")
-    names_in_beta = [ln.split("`")[1] for ln in table.split("### `beta`")[1].splitlines() if ln.startswith("| `")]
+    names_in_beta = [ln.split("`")[1] for ln in table.split("### `beta`")[1].split("###")[0].splitlines() if ln.startswith("| `")]
     assert names_in_beta == sorted(names_in_beta)
 
 
@@ -277,3 +304,94 @@ def test_root_group_sorts_before_modules(fake_pkg):
     entries, summaries = gen.collect(fake_pkg)
     table = gen.render_table(entries, summaries)
     assert table.index("### (package root)") < table.index("### `alpha`")
+
+
+def test_constant_defined_in_two_modules_follows_the_import(fake_pkg):
+    # alpha (sorts first) also assigns LIMIT; the root imports beta's.
+    assert _by_name(gen.collect(fake_pkg)[0])["LIMIT"].module == "beta"
+
+
+def test_nested_reexport_resolves_to_defining_module(fake_pkg):
+    e = _by_name(gen.collect(fake_pkg)[0])
+    assert e["DEEP"].module == "sub.mod"
+    assert e["DEEP"].summary == "int = `0xC000`"
+
+
+def test_hex_literals_print_as_written_others_decimal(fake_pkg):
+    e = _by_name(gen.collect(fake_pkg)[0])
+    assert e["REG"].summary == "int = `0xDF1D`"
+    assert e["PLAIN"].summary == "int = `300`"
+    assert e["LIMIT"].summary == "int = `42`"
+
+
+def test_warning_subclass_has_its_own_kind(fake_pkg):
+    e = _by_name(gen.collect(fake_pkg)[0])
+    assert e["Careful"].kind == "warning"
+    assert e["WidgetError"].kind == "exception"
+
+
+def test_fraction_and_long_values(fake_pkg):
+    e = _by_name(gen.collect(fake_pkg)[0])
+    assert e["FRAC"].summary == "Fraction = `1/3`"
+    assert e["LONGSTR"].summary == "str"  # over MAX_VALUE: type only
+
+
+def test_typing_alias_kind_and_module_object(fake_pkg):
+    e = _by_name(gen.collect(fake_pkg)[0])
+    assert e["MODE"].kind == "other"
+    assert e["sub"].summary == "module"  # no "<module ... at 0x...>" repr
+
+
+def test_signature_shaped_docstring_is_not_a_summary(fake_pkg):
+    # what dataclass generates on Python 3.10-3.13, written out so the test
+    # does not depend on the interpreter's dataclass behaviour
+    assert _by_name(gen.collect(fake_pkg)[0])["Shaped"].summary == ""
+
+
+def test_first_sentence_ie_guard_tilde_role_and_blank_indent():
+    assert gen.first_sentence("Use i.e. this. Next.") == "Use i.e. this."
+    assert gen.first_sentence("See :meth:`~a.b`.") == "See `a.b`."
+    assert gen.first_sentence("Short para\n    \n    Second para.") == "Short para"
+
+
+# --- the real package: API surface only, never prose -------------------------
+
+
+def test_real_exports_resolve_and_render_once_each():
+    """No duplicate or unresolved name in the real ``__all__``; each rendered once."""
+    import c64_test_harness
+
+    entries, summaries = gen.collect()  # raises ExportsError on a duplicate/unresolved name
+    assert sorted(e.name for e in entries) == sorted(c64_test_harness.__all__)
+    table = gen.render_table(entries, summaries)
+    for n in c64_test_harness.__all__:
+        assert table.count(f"| `{n}` |") == 1, n
+
+
+def test_committed_exports_file_lists_exactly_the_exported_names():
+    """The set of names in EXPORTS.md equals ``__all__`` (names only, not text).
+
+    Fails when an export was added or removed without regenerating; a
+    docstring edit alone never fails it.
+    """
+    import re
+
+    import c64_test_harness
+
+    block = gen.extract_block(gen.DOC_PATH.read_text(encoding="utf-8"))
+    assert block is not None, f"{gen.DOC_PATH} has lost its markers"
+    listed = set(re.findall(r"^\| `([^`]+)` \|", block, flags=re.M))
+    exported = set(c64_test_harness.__all__)
+    assert listed == exported, (
+        f"EXPORTS.md is out of date: missing {sorted(exported - listed)}, "
+        f"extra {sorted(listed - exported)}. Run scripts/gen_exports_table.py --write"
+    )
+
+
+def test_constant_through_plain_module_and_guarded_assignment(fake_pkg):
+    e = _by_name(gen.collect(fake_pkg)[0])
+    # root -> sub (package) -> sub.mid (plain module, relative import) -> sub.mod
+    assert e["CHAIN"].module == "sub.mod"
+    # assigned inside an `except ImportError:` block
+    assert e["GUARD"].module == "beta"
+    assert e["GUARD"].summary == "int = `0x10`"
