@@ -34,12 +34,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   (`jsr_mid_irq_occupancy_probe.py`, `vice_raster_hold_probe.py`,
   `vice_stall_probe.py`) now derive the repository path from their own
   location.
-- **`scripts/validate_ping.py` calls routines through `execute.jsr`** (issue
-  #597). Its private `_jsr` restored nothing after a call; the script now gets
-  `jsr()`'s default `preserve_state=True`, so the CPU is left where the
-  monitor halted it (PC/SP/FL/A/X/Y written back). Same trampoline address,
-  same wait budgets, same timeout error. Linux-only script; nothing to do.
-
+- **`scripts/validate_ping.py` calls routines through `execute.jsr`** (PR #624,
+  issue #597). Its private `_jsr` restored nothing after a call; the script now
+  gets `jsr()`'s default `preserve_state=True`, so the CPU is left where the
+  monitor halted it (PC/SP/FL/A/X/Y written back). Same trampoline address and
+  timeout error. Behaviour change: the two `rx_only` waits are 30 s, not 15 s,
+  because the routine's RX countdown runs ~16.9 s on PAL; a quiet wire now
+  prints "RX timeout" instead of ending in a `TimeoutError` traceback.
+  Linux-only script; nothing to do.
 - **`warn_unlocked_client` and `advisory_lock_check` accept a lock shell's
   hold** (PR #620; issue #590).
   - *What changed:* the construct-time "unlocked client" WARNING (#194) and

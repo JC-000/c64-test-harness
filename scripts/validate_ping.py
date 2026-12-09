@@ -144,8 +144,8 @@ def pp_write(t: BinaryViceTransport, pp_addr: int, val: int) -> None:
         0x60,
     ])
     load_code(t, CODE, code)
-    # Defaults to preserve_state=True: the CPU is put back where the monitor
-    # halted it. Results are read from memory, not registers.
+    # Default preserve_state=True: the CPU is put back where the monitor
+    # halted it.
     jsr(t, CODE, timeout=10.0)
 
 
@@ -159,8 +159,8 @@ def pp_read(t: BinaryViceTransport, pp_addr: int) -> int:
         0x60,
     ])
     load_code(t, CODE, code)
-    # Defaults to preserve_state=True: the CPU is put back where the monitor
-    # halted it. Results are read from memory, not registers.
+    # Default preserve_state=True: the CPU is put back where the monitor
+    # halted it. The result is read from memory ($C081/2), not registers.
     jsr(t, CODE, timeout=10.0)
     r = read_bytes(t, 0xC081, 2)
     return r[0] | (r[1] << 8)
@@ -339,7 +339,12 @@ def tx_rx(t: BinaryViceTransport, frame: bytes, timeout: float = 60.0) -> bytes 
 
 
 def rx_only(t: BinaryViceTransport, timeout: float = 30.0) -> bytes | None:
-    """RX the next queued frame from the CS8900a."""
+    """RX the next queued frame from the CS8900a.
+
+    The routine's own RX countdown is ~16.9 s on PAL (16.3 s NTSC) at 100 %
+    speed; *timeout* must stay above it or a quiet wire raises TimeoutError
+    instead of returning None.
+    """
     code = _make_rx_only()
     load_code(t, CODE, code)
     write_bytes(t, RESULT, [0x00])
@@ -427,7 +432,7 @@ def main() -> int:
                     gw_mac = frame[22:28]
                     print(f"  ARP reply! Gateway MAC = {gw_mac.hex(':')}")
                     break
-                frame = rx_only(t, timeout=15)
+                frame = rx_only(t)
 
             if gw_mac is None:
                 print("FAIL: no ARP reply received")
@@ -481,7 +486,7 @@ def main() -> int:
                 else:
                     print(f"  Frame {i + 1}: {len(frame)} bytes, "
                           f"ethertype=0x{etype:04X} (skipping)")
-                frame = rx_only(t, timeout=15)
+                frame = rx_only(t)
 
             print("\nFAIL: no ICMP echo reply received")
             return 1
