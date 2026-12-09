@@ -26,6 +26,7 @@ from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge  # noq
 from test_blaster_load_u64 import Remote as BlasterRemote, elf as nios_elf  # noqa: E402
 from test_jtag_load import FakeEsp  # noqa: E402
 
+REAL_REQUIRE_PYSERIAL, REAL_RESOLVE_PORT = jl.require_pyserial, jl.resolve_port
 APP, STUB, MAGIC = 0x3001000, 0x3000000, 0x524D4152
 LOCATION = "9-9.9"
 ADAPTER_LOCK = "jtag-adapter-usb-" + LOCATION
@@ -235,6 +236,7 @@ class Bench:
         monkeypatch.setenv("C64_BENCH_BINDINGS_FILE", str(self.toml))
         for var in ("JTAG_USB_LOCATION", "JTAG_PORT", "JTAG_LOAD_WARM", "C64U_LOCK_PID", "C64U_LOCK_HOST"):
             monkeypatch.delenv(var, raising=False)
+        monkeypatch.setattr(jl, "require_pyserial", lambda: None)
         monkeypatch.setattr(jl, "resolve_port", lambda location, comports=None: str(port))
         monkeypatch.setattr(jl, "normalize_device_host", lambda h: KEYS.get(h, h))
         monkeypatch.setattr(jl.time, "sleep", lambda s: None)
@@ -1084,3 +1086,62 @@ def test_the_public_calls_take_no_load_mode_parameter():
     for fn in (vl.volatile_load, vl.volatile_restore, vl.volatile_session):
         assert not {"cold", "warm"} & set(inspect.signature(fn).parameters)
     assert "cold" not in {f.name for f in vl.dataclasses.fields(vl._Opts)}
+
+
+# ---- 9. a missing pyserial is found before the lock (#591) --------------------------------------------------------
+
+@pytest.fixture
+def no_pyserial(bench, monkeypatch):
+    """The real require_pyserial, with `serial` unimportable (a None entry makes the import raise)."""
+    monkeypatch.setattr(jl, "require_pyserial", REAL_REQUIRE_PYSERIAL)
+    for name in ("serial", "serial.tools", "serial.tools.list_ports"):
+        monkeypatch.setitem(sys.modules, name, None)
+    return bench
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_c64u_load_without_pyserial_is_refused_before_the_lock_and_any_device_contact(no_pyserial, dry_run):
+    bench = no_pyserial
+    with pytest.raises(vl.VolatileLoadError) as e:
+        vl.volatile_load("c64u", bench.c_a, dry_run=dry_run, **bench.opts(bench.c64u))
+    assert e.value.stage == "adapter" and bench.ev == []        # no acquire, no client, no adapter
+
+
+def test_a_c64u_restore_and_session_without_pyserial_are_refused_before_the_lock(no_pyserial):
+    bench = no_pyserial
+    with pytest.raises(vl.VolatileLoadError) as e:
+        vl.volatile_restore("c64u", **bench.opts(bench.c64u))
+    assert e.value.stage == "adapter" and bench.ev == []
+    with pytest.raises(jl.JtagLoadError) as e2:
+        with vl.volatile_session("c64u", bench.c_a, **bench.opts(bench.c64u)):
+            pytest.fail("the body must not run")
+    assert e2.value.stage == "adapter" and bench.ev == []
+
+
+def test_a_u64_load_needs_no_pyserial(no_pyserial):
+    bench = no_pyserial
+    assert vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64)).ok
+    assert vl.volatile_load("u64e", bench.u_b, dry_run=True, **bench.opts(bench.u64))["result"] == "dry-run ok"
+
+
+def test_the_c64u_load_proceeds_when_pyserial_imports(no_pyserial, monkeypatch):
+    bench = no_pyserial
+    for name in ("serial", "serial.tools", "serial.tools.list_ports"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    assert vl.volatile_load("c64u", bench.c_a, **bench.opts(bench.c64u)).ok
+
+
+def test_jtag_load_commands_that_open_the_adapter_find_a_missing_pyserial_before_their_lock(no_pyserial,
+                                                                                            monkeypatch):
+    bench = no_pyserial
+    monkeypatch.setattr(jl, "bound_uid", lambda host: "UID")
+    monkeypatch.setattr(jl, "adapter_binding", lambda uid, scan=False: {"location": LOCATION})
+    monkeypatch.setattr(jl, "resolve_port", REAL_RESOLVE_PORT)
+    try:
+        jl.read_ids("c64u", esp=bench.esp, lock_factory=bench.locks)
+    except jl.JtagLoadError as e:
+        assert e.stage == "adapter" and bench.ev == []
+    except ImportError:
+        pytest.fail("the bare ImportError escaped instead of the adapter refusal")
+    else:
+        pytest.fail("read_ids ran without pyserial")

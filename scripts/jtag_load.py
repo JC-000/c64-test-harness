@@ -127,14 +127,21 @@ def is_link_error(esp, e: BaseException) -> bool:
     return isinstance(cls, type) and isinstance(e, cls)
 
 
+def require_pyserial() -> None:
+    """Refuse (JtagLoadError "adapter") unless pyserial imports. Needs no device and no lock: callers that will go
+    on to find the adapter by USB location run it first, so a missing module is found before any lock (#591)."""
+    try:
+        from serial.tools import list_ports  # noqa: F401
+    except ImportError as e:
+        raise JtagLoadError("adapter", f"pyserial is needed to find the JTAG adapter by USB location ({e})") from None
+
+
 def resolve_port(location: str, comports=None) -> str:
     """The one /dev/cu.* serial port at USB `location`; refuse (JtagLoadError) on none, several, or a JTAG_PORT that
     names a different port."""
     if comports is None:
-        try:
-            from serial.tools import list_ports
-        except ImportError as e:
-            raise JtagLoadError("adapter", f"pyserial is needed to find the JTAG adapter by USB location ({e})")
+        require_pyserial()
+        from serial.tools import list_ports
         comports = list_ports.comports()
     comports = list(comports)
     same_serial = {p.device for p in comports if getattr(p, "vid", None) == 0x10C4

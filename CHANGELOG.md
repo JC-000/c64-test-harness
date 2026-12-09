@@ -25,6 +25,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`scripts/volatile_load.py` finds a missing pyserial before the lock**
+  (issue #591). For a C64 Ultimate, `volatile_load`, `volatile_restore` and
+  `volatile_session` (and the CLI, dry run included) now refuse with stage
+  `adapter` (CLI exit 2) when pyserial does not import, before the
+  `DeviceLock` is taken and before any `/v1/info` read. Before, the refusal
+  came after the lock and one to three bodyless reads. U64-line loads, which
+  never open a serial port, are unaffected. Run it with an interpreter that
+  has pyserial, as before.
 - **`scripts/run_parallel_sha256.py` takes its external project path from
   `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
   home-directory path. Set `C64_CRYPTO_ROOT` to your c64-aes256-ecdsa

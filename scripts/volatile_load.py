@@ -320,7 +320,7 @@ def prepare_image(image: VolatileImage, workdir: Path, tag: str = "image") -> _P
 
 def check_binding(host: str, uid: str, family: str) -> None:
     """Refuse unless the device's bench.toml table enables the backend of *family*; for the C64U class also refuse
-    an environment override that names another adapter than the bound one. No device I/O."""
+    an environment override that names another adapter than the bound one, and a missing pyserial. No device I/O."""
     if family == FAMILY_U64:
         rr.bound_u64(host)
         return
@@ -330,6 +330,7 @@ def check_binding(host: str, uid: str, family: str) -> None:
     if env and env != bound:
         raise jl.JtagLoadError("adapter", f"JTAG_USB_LOCATION={env} is not the adapter bound to device {uid} in "
                                "bench.toml; only the bound adapter may load it")
+    jl.require_pyserial()                   # jtag_load finds the adapter with it, after the lock (#591)
 
 
 def _probe(host: str, client_factory, sleep) -> dict | None:
