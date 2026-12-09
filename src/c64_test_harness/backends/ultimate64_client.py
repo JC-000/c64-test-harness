@@ -1430,7 +1430,8 @@ class Ultimate64Client:
             "scripts/_u64_host.py hold_device_lock(host) -- for the whole run. "
             "U64_TEMP_GC_REQUIRED=0 does not lift this refusal; only a "
             "deliberate disarm does: temp_hygiene=False on the client, or "
-            "U64_AUTO_TEMP_GC=0 in the environment. See "
+            "U64_AUTO_TEMP_GC=0 in the environment (ignored by a client "
+            "built with an explicit temp_hygiene=True). See "
             "docs/device_locking.md."
         )
         raise Ultimate64TempHygieneError(message)
@@ -2684,16 +2685,19 @@ class Ultimate64Client:
         ``BrokenPipeError`` and ``http.client.HTTPException`` (including
         ``RemoteDisconnected``) to ``Ultimate64TimeoutError("connection
         dropped: ...")`` and the harness does not retry.  Reported by
-        another project, not reproduced here: on a C64 Ultimate at firmware
-        1.1.0, a query-string write (at most 128 bytes) raised it in 15 of
-        24 attempts although the write had been applied every time (n=24,
-        one workload: each write just after an HTTPS fetch, at 64 MHz); the
-        U64E on 3.15 reportedly does not show it; the cause is not
-        established (#538).  Re-sending the same bytes to RAM is idempotent,
-        but a keyboard-buffer write (``$C6`` count, ``$0277``) is not: the
-        C64 may already have consumed the key.  Verify by reading back
-        state the write's effect leaves behind (the screen, a RAM flag)
-        before re-sending; do not resend blindly.
+        another project (c64-https lane), not reproduced here, cause not
+        established (#538): on a C64 Ultimate at firmware 1.1.0, 64 MHz, the
+        one-byte keyboard-buffer count write ``PUT writemem?address=00C6&data=01``
+        that ``send_text("Q")`` makes, issued just after an HTTPS fetch,
+        dropped in 15 of 24 attempts (issue body) and in 28 of 38 attempts in
+        its follow-up comment; every ``__cause__`` was ``RemoteDisconnected``
+        and the key had landed every time.  No bodyless GET dropped in the
+        same window.  The U64E on 3.15 reportedly does not show it.  Nothing
+        is known about other writes.  Re-sending the same bytes to RAM is
+        idempotent, but a keyboard-buffer write is not: the C64 may already
+        have consumed the key.  Verify by reading back state the write's
+        effect leaves behind (the screen, a RAM flag) before re-sending; do
+        not resend blindly.
         """
         # bool subclasses int; True would address $0001, the 6510
         # processor port (#340).

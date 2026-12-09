@@ -25,12 +25,21 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **Refusal message and probe script (issues #541, #538 docs).** The
-  unlocked-process `Ultimate64TempHygieneError` now names both deliberate
-  disarms (`temp_hygiene=False`, `U64_AUTO_TEMP_GC=0`); the free
-  `liveness_probe`'s refusal names only `U64_AUTO_TEMP_GC=0`, its only one.
-  When the refusal fires is unchanged. `scripts/probe-vice-feth.sh` now
-  checks the VICE BPF attach with `netstat -B` and fails when it finds none.
+- **Unlocked-refusal messages name the deliberate disarm; the VICE probe
+  script checks the BPF attach** (PR #623; issues #541, #538 docs only).
+  - *What changed:* the `Ultimate64TempHygieneError` raised for a process
+    that holds no `DeviceLock` on a leak-prone device now names both
+    `temp_hygiene=False` and `U64_AUTO_TEMP_GC=0` (the latter is ignored by a
+    client built with `temp_hygiene=True`); the free `liveness_probe`'s
+    refusal names only `U64_AUTO_TEMP_GC=0`, its only disarm. When either
+    refusal fires is unchanged. `scripts/probe-vice-feth.sh` now fails, with
+    a diagnosis, when `netstat -B` shows no descriptor bound to the feth
+    interface for VICE or its sudo children, and when `netstat -B` itself is
+    unusable.
+  - *Who is affected / what to do:* only code that matches the message text,
+    and runs of the probe script, which can now exit 1 where they used to
+    pass. Read the new `[fail]` line; it says whether the cause is BPF
+    access or `netstat`.
 
 - **`scripts/run_parallel_sha256.py` takes its external project path from
   `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
