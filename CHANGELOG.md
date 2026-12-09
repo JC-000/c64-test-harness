@@ -25,6 +25,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`scripts/run_parallel_sha256.py` takes its external project path from
+  `C64_CRYPTO_ROOT`** (issue #580). It used to hard-code a home-directory
+  path; it now exits with status 1 and an error message when the variable
+  is unset or not a directory. The three VICE probe scripts
+  (`jsr_mid_irq_occupancy_probe.py`, `vice_raster_hold_probe.py`,
+  `vice_stall_probe.py`) now derive the repository path from their own
+  location.
 - **`jsr()` restores `A`/`X`/`Y` by default** (PR #598, 52f299e; issue
   #556).
   - *What changed:* `jsr(preserve_state=True)`, the default since 0.13.0,

@@ -6,7 +6,7 @@ ViceInstanceManager, and runs the SHA-256 direct-memory tests from
 test_sha256_direct.py against each instance in parallel.
 
 Usage:
-    python3 scripts/run_parallel_sha256.py [--iterations N] [--workers N]
+    C64_CRYPTO_ROOT=/path/to/c64-aes256-ecdsa python3 scripts/run_parallel_sha256.py [--iterations N] [--workers N]
 """
 
 from __future__ import annotations
@@ -23,7 +23,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # ---------------------------------------------------------------------------
 
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-CRYPTO_ROOT = "/home/someone/c64-aes256-ecdsa"
+CRYPTO_ROOT = os.environ.get("C64_CRYPTO_ROOT", "")
+if not CRYPTO_ROOT or not os.path.isdir(CRYPTO_ROOT):
+    sys.exit(
+        "error: set C64_CRYPTO_ROOT to the c64-aes256-ecdsa checkout "
+        "(got %r)" % CRYPTO_ROOT
+    )
 PRG_PATH = os.path.join(CRYPTO_ROOT, "build", "aes256keygen.prg")
 LABELS_PATH = os.path.join(CRYPTO_ROOT, "build", "labels.txt")
 TOOLS_DIR = os.path.join(CRYPTO_ROOT, "tools")
