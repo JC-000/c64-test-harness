@@ -9,9 +9,11 @@ That inference was never measured directly.  Two arms, same machine:
 """
 from __future__ import annotations
 import sys, time
+from pathlib import Path
 
-sys.path.insert(0, "/Users/someone/Documents/c64-test-harness/src")
-sys.path.insert(0, "/Users/someone/Documents/c64-test-harness/tests")
+_REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_REPO / "src"))
+sys.path.insert(0, str(_REPO / "tests"))
 
 from c64_test_harness.backends.vice_lifecycle import ViceConfig, ViceProcess
 from c64_test_harness.backends.vice_manager import PortAllocator

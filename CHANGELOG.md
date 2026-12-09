@@ -25,6 +25,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`scripts/run_parallel_sha256.py` takes its external project path from
+  `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
+  home-directory path. Set `C64_CRYPTO_ROOT` to your c64-aes256-ecdsa
+  checkout before running it; without it the script exits with status 1 and
+  an error message, as it also does when the variable is not a checkout
+  (no `tools/test_sha256_direct.py` under it). The three VICE probe scripts
+  (`jsr_mid_irq_occupancy_probe.py`, `vice_raster_hold_probe.py`,
+  `vice_stall_probe.py`) now derive the repository path from their own
+  location.
 - **`jsr()` restores `A`/`X`/`Y` by default** (PR #598, 52f299e; issue
   #556).
   - *What changed:* `jsr(preserve_state=True)`, the default since 0.13.0,
@@ -147,6 +156,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `run_prg_via_sys`'s body read-back refusal now reports how much differs (issue
+  #540, diagnostic half): the number of differing bytes, the first and last
+  differing address and a few expected/got bytes at the first difference,
+  also as `mismatch_count`, `mismatch_first`, `mismatch_last`,
+  `mismatch_expected`, `mismatch_got` and `mismatch_read_length` on the
+  `TransportError`; a short read says "read back X of Y bytes". Type and
+  the leading message text are unchanged.
 - `bound_device_id(host, *, normalize=None)` (package root and
   `backends.device_lock`; issue #592): the upper-case `unique_id` the
   offline alias map binds a host to, or `None` for an unlisted host. No

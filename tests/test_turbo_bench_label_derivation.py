@@ -36,7 +36,7 @@ import pytest
 _LIVE_MODULE = Path(__file__).resolve().parent / "test_u64_turbo_bench_live.py"
 
 #: The real build's values on this bench, read from
-#: ``/Users/someone/Documents/c64-x25519/build/labels.txt`` (2026-09-10) and
+#: ``~/Documents/c64-x25519/build/labels.txt`` (2026-09-10) and
 #: corroborated against the PRG image: ``$082D`` holds ``4C 2D 08`` (the
 #: self-``JMP``) and ``$148E`` holds ``AD A0 19 29 F8 8D A0 19``
 #: (``LDA x25_scalar; AND #$F8; STA x25_scalar`` — the clamp itself).
