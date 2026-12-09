@@ -38,7 +38,7 @@ from c64_test_harness.bridge_ping import CS8900A_RXCTL_VALUE, CS8900A_TXCMD_VALU
 from c64_test_harness.backends.vice_binary import BinaryViceTransport
 from c64_test_harness.backends.vice_lifecycle import ViceConfig, ViceProcess
 from c64_test_harness.backends.vice_manager import PortAllocator
-from c64_test_harness.execute import load_code
+from c64_test_harness.execute import jsr, load_code
 from c64_test_harness.memory import read_bytes, write_bytes
 
 # ---------------------------------------------------------------------------
@@ -134,22 +134,6 @@ def _inet_cksum(data: bytes) -> int:
     return (~s) & 0xFFFF
 
 
-def _jsr(t: BinaryViceTransport, addr: int, timeout: float = 10.0) -> None:
-    """Execute a subroutine at *addr* via trampoline + checkpoint."""
-    trampoline = bytes([
-        0x20, addr & 0xFF, (addr >> 8) & 0xFF,  # JSR addr
-        0xEA, 0xEA,  # NOP; NOP  <- breakpoint
-    ])
-    t.write_memory(0x0334, trampoline)
-    bp = t.set_checkpoint(0x0337)
-    try:
-        t.set_registers({"PC": 0x0334})
-        t.resume()
-        t.wait_for_stopped(timeout=timeout)
-    finally:
-        t.delete_checkpoint(bp)
-
-
 def pp_write(t: BinaryViceTransport, pp_addr: int, val: int) -> None:
     """Write a 16-bit value to a CS8900a PacketPage register (RR-Net)."""
     code = _cp_enable() + bytes([
@@ -160,7 +144,9 @@ def pp_write(t: BinaryViceTransport, pp_addr: int, val: int) -> None:
         0x60,
     ])
     load_code(t, CODE, code)
-    _jsr(t, CODE)
+    # Defaults to preserve_state=True: the CPU is put back where the monitor
+    # halted it. Results are read from memory, not registers.
+    jsr(t, CODE, timeout=10.0)
 
 
 def pp_read(t: BinaryViceTransport, pp_addr: int) -> int:
@@ -173,7 +159,9 @@ def pp_read(t: BinaryViceTransport, pp_addr: int) -> int:
         0x60,
     ])
     load_code(t, CODE, code)
-    _jsr(t, CODE)
+    # Defaults to preserve_state=True: the CPU is put back where the monitor
+    # halted it. Results are read from memory, not registers.
+    jsr(t, CODE, timeout=10.0)
     r = read_bytes(t, 0xC081, 2)
     return r[0] | (r[1] << 8)
 
@@ -346,7 +334,7 @@ def tx_rx(t: BinaryViceTransport, frame: bytes, timeout: float = 60.0) -> bytes 
     load_code(t, CODE, code)
     write_bytes(t, RESULT, [0x00])
     write_bytes(t, RX_META, [0x00] * 4)
-    _jsr(t, CODE, timeout=timeout)
+    jsr(t, CODE, timeout=timeout)
     return _read_rx_result(t)
 
 
@@ -356,7 +344,7 @@ def rx_only(t: BinaryViceTransport, timeout: float = 30.0) -> bytes | None:
     load_code(t, CODE, code)
     write_bytes(t, RESULT, [0x00])
     write_bytes(t, RX_META, [0x00] * 4)
-    _jsr(t, CODE, timeout=timeout)
+    jsr(t, CODE, timeout=timeout)
     return _read_rx_result(t)
 
 
