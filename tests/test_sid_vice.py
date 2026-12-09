@@ -89,8 +89,11 @@ def test_play_sid_on_vice(vice_mgr) -> None:
         # Wait for BASIC READY prompt so we know KERNAL IRQ is active.
         wait_for_text(transport, "READY.", timeout=30.0)
 
-        # Zero the sentinels first. $0360-$0361 is harness-reserved per
-        # the Rule 23 scratch table (sid_player trampoline flags).
+        # Zero the sentinels first. $0360-$0361 lies in run_subroutine's
+        # trampoline span in HARNESS_SCRATCH ($0360-$036E), which this module
+        # never uses; sid_player's own scratch is $0334/$0339/$033C.
+        # The zeroing keeps the wait honest: a preset $0361 == PLAY_CALLS
+        # would pass with no play call at all.
         transport.write_memory(0x0360, bytes([0x00, 0x00]))
 
         # Play the SID.
