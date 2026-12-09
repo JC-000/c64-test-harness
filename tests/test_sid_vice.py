@@ -16,6 +16,7 @@ import pytest
 
 from c64_test_harness.backends.vice_manager import ViceInstanceManager
 from c64_test_harness.backends.vice_lifecycle import ViceConfig
+from c64_test_harness import wait_for_memory
 from c64_test_harness.screen import wait_for_text
 from c64_test_harness.sid import SidFile, build_test_psid
 from c64_test_harness.sid_player import (
@@ -28,19 +29,31 @@ from c64_test_harness.sid_player import (
 
 pytestmark = pytest.mark.vice_live
 
+# Saturation value of the test SID's play-call counter at $0361.
+PLAY_CALLS = 6
+
 
 def _build_test_sid() -> SidFile:
     """Synthesize a PSID whose init writes a sentinel and play ticks a counter.
 
     Layout at $1000:
         LDA #$42 ; STA $0360 ; RTS   (init, 6 bytes)
-        INC $0361 ; RTS               (play, 4 bytes)
+        LDA $0361 ; CMP #PLAY_CALLS ; BCS +3 ; INC $0361 ; RTS   (play)
+
+    The play counter saturates at ``PLAY_CALLS`` instead of wrapping, so
+    reaching that value proves at least that many separate play calls
+    whatever the emulation speed, and a poll cannot step over it.
 
     The sentinel region is chosen to avoid the cassette buffer slot
     ($033C-$0341) where ``sid_player`` writes its song trampoline.
     """
     init_code = bytes([0xA9, 0x42, 0x8D, 0x60, 0x03])
-    play_code = bytes([0xEE, 0x61, 0x03])
+    play_code = bytes([
+        0xAD, 0x61, 0x03,        # LDA $0361
+        0xC9, PLAY_CALLS,        # CMP #PLAY_CALLS
+        0xB0, 0x03,              # BCS past the INC
+        0xEE, 0x61, 0x03,        # INC $0361
+    ])
     sid_bytes = build_test_psid(
         load_addr=0x1000, init_code=init_code, play_code=play_code
     )
@@ -83,16 +96,16 @@ def test_play_sid_on_vice(vice_mgr) -> None:
         # Play the SID.
         play_sid(transport, sid, song=0)
 
-        # Give IRQ several jiffies to fire (warp mode, so wall-clock 0.5s
-        # yields many more than 25 play calls — but $0361 wraps at 256).
-        time.sleep(0.5)
-
+        # Wait on the machine's own progress, not wall-clock time: the play
+        # routine's counter saturates at PLAY_CALLS, so it cannot wrap or be
+        # stepped over between polls.
+        got = wait_for_memory(transport, 0x0361, PLAY_CALLS, timeout=30.0)
         mem = transport.read_memory(0x0360, 2)
         assert mem[0] == 0x42, (
             f"init didn't write sentinel; got ${mem[0]:02X}"
         )
-        assert mem[1] > 5, (
-            f"play didn't run enough (counter=${mem[1]:02X})"
+        assert got is not None, (
+            f"play didn't run {PLAY_CALLS} times (counter=${mem[1]:02X})"
         )
 
         # Stop playback so later tests aren't disturbed.
