@@ -791,10 +791,30 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   could not be shown, and `hash_changed` is `None` whenever the hash
   before is unknown. So `volatile_restore` on a U64-line
   device that already reports the baseline hash loads nothing and returns
-  `loaded` False with `restart_proof` `none`: the hashes agree, and that
-  the running image is the baseline file is not proven. For the same
+  `ok` True, `loaded` False with `restart_proof` `none` (and a note): the
+  hashes agree, and that the running image is the baseline file is not
+  proven. `force=True` does not change that: the load is attempted and
+  `ram_run` refuses it as unprovable. For the same
   reason `baseline_first` fails on a U64-line device that already reports
   the baseline hash, and the image is then never loaded.
+- **The two products differ when the baseline is already running.** On a
+  C64 Ultimate `volatile_restore` always performs the cold JTAG load, even
+  when the device already reports the baseline: the load proves itself (the
+  user ID read back, `restart_proof` `jtag-reconfigured`), so there is
+  nothing to skip, and it takes about 90 s (measured once, 2026-11-27). On
+  a U64 it is a no-op (above). A caller that uses a restore as a route
+  check therefore gets a real reload on the one and nothing on the other;
+  `loaded` False with `restart_proof` `none` is how the no-op is told
+  apart. For a U64 route check run `blaster_load_u64.py --preflight-only`
+  (the checks above, no download).
+- **The device a host is bound to.** `bound_device_id(host)` (package
+  root; `backends.device_lock`) returns the upper-case `unique_id` the
+  offline alias map (`devices.toml`) binds the host to, or `None` for an
+  unlisted host. It reads local configuration only: no device traffic, no
+  lock. `jtag_load`, `ram_run_u64`, `blaster_load_u64`, `volatile_load`
+  and `power_outlet` all resolve a host through it, then look the id up in
+  the `bench.toml` tables; a library caller that needs the id for its own
+  table or record names uses the same function.
 - **Baseline and restore.** `volatile_restore(host)` loads the baseline
   from the device's `bench.toml` table: `volatile_baseline_image`,
   `volatile_baseline_sha256`, `volatile_baseline_git_hash`; for the C64U
