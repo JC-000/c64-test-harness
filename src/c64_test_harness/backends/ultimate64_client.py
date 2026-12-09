@@ -2690,8 +2690,9 @@ class Ultimate64Client:
         one-byte keyboard-buffer count write ``PUT writemem?address=00C6&data=01``
         that ``send_text("Q")`` makes, issued just after an HTTPS fetch,
         dropped in 15 of 24 attempts (issue body) and in 28 of 38 attempts in
-        its follow-up comment; every ``__cause__`` was ``RemoteDisconnected``
-        and the key had landed every time.  No bodyless GET dropped in the
+        its follow-up comment.  The issue body reports the write applied every
+        time but names no exception; in the follow-up set every ``__cause__``
+        was ``RemoteDisconnected`` and the key had landed every time.  No bodyless GET dropped in the
         same window.  The U64E on 3.15 reportedly does not show it.  Nothing
         is known about other writes.  Re-sending the same bytes to RAM is
         idempotent, but a keyboard-buffer write is not: the C64 may already

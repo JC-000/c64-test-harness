@@ -97,10 +97,12 @@ echo "[probe] VICE binary: $VICE_BIN"
 # --- ethernet-capability pre-flight (issue #144) -----------------------------
 # The -ethernetcart / -ethernetiodriver command-line options are compiled in
 # unconditionally, but the *rawnet driver registry* is only populated when
-# VICE was built with ethernet support. Homebrew's arm64 x64sc links libpcap
-# yet registers no driver, so activating the cart dereferences NULL and
-# segfaults in rawnet_arch_pre_reset+8 — an opaque crash that looks like a BPF
-# permissions problem but is not.
+# the pcap driver is admitted at startup (stock VICE: running as root; the
+# patched build: a read-write /dev/bpf* node; either way the binary must have
+# rawnet built in). With no driver registered, activating the cart
+# dereferences NULL and segfaults in rawnet_arch_pre_reset+8 -- an opaque
+# crash. The build is rarely the cause: issue #144's "ethernet compiled out"
+# reading was a misdiagnosis of an unelevated stock launch.
 #
 # Detect it before the cart is ever activated: ask VICE to parse
 # `-ethernetiodriver pcap` followed by a deliberately invalid option. VICE
@@ -108,7 +110,7 @@ echo "[probe] VICE binary: $VICE_BIN"
 # which build we have, and it exits immediately either way -- no window, no
 # cart activation, no crash:
 #
-#   ethernet compiled out -> "Argument 'pcap' not valid for option ..."
+#   pcap not registered   -> "Argument 'pcap' not valid for option ..."
 #   ethernet capable      -> "Unknown option '-zz-not-a-real-option'."
 #
 # We only fail on the *specific* pcap rejection, so any unforeseen third
@@ -118,7 +120,7 @@ if [[ "$SKIP_ETHERNET_CHECK" == "1" ]]; then
 else
     ETH_CHECK_OUT="$("$VICE_BIN" -ethernetiodriver pcap -zz-not-a-real-option 2>&1)" || true
     if grep -qF "not valid for option \`-ethernetiodriver'" <<<"$ETH_CHECK_OUT"; then
-        echo "[fail] this VICE build has ethernet support compiled out"
+        echo "[fail] the pcap rawnet driver was not registered by this VICE launch"
         echo "       $VICE_BIN rejects the 'pcap' rawnet driver:"
         echo "         $(grep -F "not valid for option" <<<"$ETH_CHECK_OUT" | head -1)"
         echo
@@ -238,8 +240,9 @@ for i in $(seq 1 $((PROBE_TIMEOUT * 4))); do
         if [[ "$VICE_RC" == "139" ]]; then
             echo "[fail] VICE segfaulted (SIGSEGV) during startup"
             echo "       A crash while activating the ethernet cart is the"
-            echo "       signature of a VICE build without ethernet support"
-            echo "       (empty rawnet driver registry) — see issue #144."
+            echo "       signature of an empty rawnet driver registry: stock VICE"
+            echo "       not running as root, a patched build with no read-write"
+            echo "       /dev/bpf* node, or a binary without rawnet — see issue #144."
             echo "       Re-run with --vice-bin pointing at an ethernet-enabled"
             echo "       x64sc (with a patched build, also check /dev/bpf* access)."
         else
