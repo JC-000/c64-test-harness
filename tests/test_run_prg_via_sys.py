@@ -610,3 +610,61 @@ def test_sys_addr_none_still_parses_the_stub_control(monkeypatch):
 
 def _typed(t) -> str:
     return "".join(chr(c) for batch in t.injected_keys for c in batch)
+
+
+# --- body mismatch extent (issue #540) --------------------------------------
+
+class _FlatMemoryTransport(MockTransport):
+    """64 KiB of flat RAM so a tail read-back sees what was written, with an
+    optional corruption applied to every read (address -> wrong byte)."""
+
+    def __init__(self, *a, corrupt=None, **k):
+        super().__init__(*a, **k)
+        self.ram = bytearray(0x10000)
+        self.corrupt = corrupt or {}
+
+    def write_memory(self, addr, data, *, override=None):
+        super().write_memory(addr, data, override=override)
+        self.ram[addr:addr + len(data)] = bytes(data)
+
+    def read_memory(self, addr, length):
+        out = bytearray(self.ram[addr:addr + length])
+        for a, v in self.corrupt.items():
+            if addr <= a < addr + length:
+                out[a - addr] = v
+        return bytes(out)
+
+
+# 2-byte load address, the cc65 stub, then a body well past the 64-byte head window.
+_BIG_PRG = CC65_STUB + bytes(range(1, 200))
+_TAIL_BASE = 0x0801 + 64
+
+
+def _mismatch(corrupt: dict) -> TransportError:
+    t = _FlatMemoryTransport(screen_codes=_ready_screen(), corrupt=corrupt)
+    with pytest.raises(TransportError, match="program body mismatch") as ei:
+        run_prg_via_sys(t, _BIG_PRG)
+    assert not t.injected_keys
+    return ei.value
+
+
+def _flip(addr: int) -> int:
+    return _BIG_PRG[2 + addr - 0x0801] ^ 0xFF
+
+
+def test_body_mismatch_single_byte_reports_count_one_and_extent() -> None:
+    a = _TAIL_BASE + 20
+    e = _mismatch({a: _flip(a)})
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (1, a, a)
+
+
+def test_body_mismatch_contiguous_run_reports_whole_run() -> None:
+    a, b = _TAIL_BASE + 30, _TAIL_BASE + 41
+    e = _mismatch({x: _flip(x) for x in range(a, b + 1)})
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (12, a, b)
+
+
+def test_body_mismatch_separated_bytes_extent_spans_both_count_is_two() -> None:
+    a, b = _TAIL_BASE + 5, _TAIL_BASE + 100
+    e = _mismatch({a: _flip(a), b: _flip(b)})
+    assert (e.mismatch_count, e.mismatch_first, e.mismatch_last) == (2, a, b)
