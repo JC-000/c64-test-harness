@@ -20,6 +20,10 @@ The under-ROM bytes come from ``os.urandom`` per run: RAM under ROM is not
 cleared by a reset, so a fixed payload from an earlier run could be copied
 back and pass without this run's writes landing.
 
+While KERNAL is banked out SEI does not mask an NMI, and the NMI vector at
+``$FFFA`` is uninitialised RAM for the few milliseconds of the copy;
+accepted.
+
 Gates (all unset -> the module skips cleanly):
 
 * ``ROMSHADOW_LIVE=1`` -- master switch.
@@ -98,14 +102,33 @@ CODE_KERNAL = bytes([
 ])
 
 
+_KERNAL_OFF = ENTRY_KERNAL - LOAD
+_FILLER_START = _KERNAL_OFF + len(CODE_KERNAL)
+
+
 def _prg_basic(nonce: bytes) -> bytes:
     """$9F00-$A0FF: both routines, fixed filler to $9FFF, nonce at $A000."""
     out = bytearray(0x100)
     out[0:len(CODE_BASIC)] = CODE_BASIC
     out[0x80:0x80 + len(CODE_KERNAL)] = CODE_KERNAL
-    for i in range(0x90, 0x100):
+    for i in range(_FILLER_START, 0x100):
         out[i] = (i * 13 + 5) & 0xFF
     return bytes([LOAD & 0xFF, LOAD >> 8]) + bytes(out) + nonce
+
+
+def _check_layout() -> None:
+    """Runs at import: both routines intact, and no overlap with each other
+    or the filler."""
+    body = _prg_basic(bytes(0x100))[2:]
+    assert len(CODE_BASIC) <= _KERNAL_OFF, "BASIC routine overlaps the KERNAL one"
+    assert body[:len(CODE_BASIC)] == CODE_BASIC
+    assert body[_KERNAL_OFF:_KERNAL_OFF + len(CODE_KERNAL)] == CODE_KERNAL, (
+        "KERNAL routine was overwritten (by the filler?)")
+    assert _FILLER_START >= _KERNAL_OFF + len(CODE_KERNAL)
+    assert _FILLER_START < 0x100 and len(body) == 0x200
+
+
+_check_layout()
 
 
 def _prg_kernal(nonce: bytes) -> bytes:
