@@ -158,7 +158,8 @@ JOYPORT_ID_IO_SIMULATION = 37
 class ViceJoyportNotAttachedError(TransportError):
     """``inject_joystick`` on a VICE launched without the joyport device.
 
-    Launch with ``ViceConfig(joyport_io_simulation=True)``.
+    Launch with ``ViceConfig(joyport_io_simulation=(2,))`` (or the port
+    needed; ``True`` for both).
     """
 
 
@@ -824,7 +825,10 @@ class BinaryViceTransport:
                 f"joyport device (JoyPort{port}Device={attached!r}, needs "
                 f"{JOYPORT_ID_IO_SIMULATION}); VICE would accept the write "
                 f"and deliver it nowhere.  Launch with "
-                f"ViceConfig(joyport_io_simulation=True)."
+                f"ViceConfig(joyport_io_simulation=({port},)) (or True for "
+                f"both ports).  If the option is already set, "
+                f"extra_args or a user config (load_user_config) probably "
+                f"replaced -controlport{port}device."
             )
         body = struct.pack("<HH", port - 1, (value ^ 0x1F) & 0xFF)
         self._send_and_recv(CMD_JOYPORT_SET, body)

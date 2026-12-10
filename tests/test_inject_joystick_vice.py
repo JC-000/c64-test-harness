@@ -9,12 +9,14 @@ does not drive the lines under test.
 
 Shown: both ports, active-high in / active-low at the CIA, port 1 and port 2
 independent, and the refusal on an instance launched without
-``ViceConfig(joyport_io_simulation=True)``.
+``ViceConfig(joyport_io_simulation=...)``.
 
 Requires ``x64sc`` on PATH.
 """
 
 from __future__ import annotations
+
+import time
 
 import pytest
 
@@ -50,7 +52,7 @@ def vice_mgr():
 def _start_reader(t) -> None:
     wait_for_text(t, "READY.", timeout=30.0)
     t.write_memory(CODE, PROGRAM)
-    t.write_memory(SEEN2, bytes([0xAA, 0xAA]))  # not a plausible reading
+    t.write_memory(SEEN2, bytes([0xE0, 0xE0]))  # low five bits 0: no case reads that
     goto(t, CODE)
 
 
@@ -116,3 +118,38 @@ def test_refused_on_an_instance_without_the_device() -> None:
             for port in (1, 2):
                 with pytest.raises(ViceJoyportNotAttachedError, match="joyport_io_simulation"):
                     vm.transport.inject_joystick(port, 0x01)
+
+
+# --- per-port option (#558 review): port 2 alone leaves the keyboard clean ---
+
+KBD_CURRENT_KEY = 0x00CB   # $40 = no key
+KBD_SHIFT_FLAGS = 0x028D   # 0 = no SHIFT / C= / CTRL
+
+
+@pytest.fixture(scope="module")
+def port2_mgr():
+    cfg = ViceConfig(warp=True, sound=False, joyport_io_simulation=(2,))
+    with ViceInstanceManager(config=cfg) as mgr:
+        yield mgr
+
+
+def test_port2_only_keeps_the_guest_keyboard_clean(port2_mgr) -> None:
+    with port2_mgr.instance() as vm:
+        t = vm.transport
+        _start_reader(t)
+        assert _seen(t, SEEN2, 0x1F) is not None  # port 2 idle
+        # Let the KERNAL scan run with nothing pressed, then look.
+        wait_for_memory(t, KBD_CURRENT_KEY, 0x40, timeout=5.0)
+        time.sleep(0.5)
+        assert t.read_memory(KBD_CURRENT_KEY, 1)[0] == 0x40
+        assert t.read_memory(KBD_SHIFT_FLAGS, 1)[0] == 0x00
+
+
+def test_port2_only_injects_port_2_and_refuses_port_1(port2_mgr) -> None:
+    with port2_mgr.instance() as vm:
+        t = vm.transport
+        _start_reader(t)
+        t.inject_joystick(2, 0x10)
+        assert _seen(t, SEEN2, 0x0F) is not None
+        with pytest.raises(ViceJoyportNotAttachedError, match="port 1"):
+            t.inject_joystick(1, 0x10)

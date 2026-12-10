@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 from typing import Iterator
 
 from .port_lock import PortLock
-from .vice_binary import BinaryViceTransport
-from .vice_lifecycle import ViceConfig, ViceProcess
+from .vice_binary import BinaryViceTransport, ViceJoyportNotAttachedError
+from .vice_lifecycle import ViceConfig, ViceProcess, joyport_io_simulation_ports
 from ..ethernet import generate_mac, set_cs8900a_mac
 
 logger = logging.getLogger(__name__)
@@ -259,6 +259,8 @@ class ViceInstanceManager:
                 self._allocator.release(port)
                 if not isinstance(exc, Exception):
                     raise  # KeyboardInterrupt/SystemExit: never retry
+                if isinstance(exc, ViceJoyportNotAttachedError):
+                    raise  # deterministic (extra_args / user config): no retry
                 last_error = exc
                 if attempt < self._max_retries:
                     logger.warning(
@@ -466,12 +468,20 @@ class ViceInstanceManager:
 
             # The I/O-simulation joyport device powers up with every line
             # low (all directions and fire "pressed", measured, #558);
-            # release both ports so an instance starts idle like a real
-            # one.  Callers launching a ViceProcess themselves must do the
-            # same: inject_joystick(1, 0); inject_joystick(2, 0).
-            if cfg.joyport_io_simulation:
-                transport.inject_joystick(1, 0)
-                transport.inject_joystick(2, 0)
+            # release the attached ports so bits 0-4 read idle.  This is
+            # not "like a real port": on port 1 VICE still ANDs the
+            # device's always-zero bits 5-7 into every $DC01 read, so the
+            # guest's keyboard scan sees keys held (see ViceConfig.
+            # joyport_io_simulation); port 2 is clean.  Callers launching
+            # a ViceProcess themselves must release each attached port:
+            # inject_joystick(N, 0).
+            jp_ports = joyport_io_simulation_ports(cfg.joyport_io_simulation)
+            for jp in jp_ports:
+                transport.inject_joystick(jp, 0)
+            if jp_ports:
+                # Each monitor command halts the 6510; hand the machine
+                # back running, as on the option-off path.
+                transport.resume()
 
             # Program unique CS8900a MAC if ethernet is enabled
             if cfg.ethernet:
