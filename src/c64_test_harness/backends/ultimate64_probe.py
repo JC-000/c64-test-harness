@@ -856,7 +856,9 @@ def _reserve_probe_attachments(
                 "sweep /Temp for it. Hold the DeviceLock for the whole run, or "
                 "diagnose with the bodyless calls (get_info, get_version, "
                 "read_mem). U64_TEMP_GC_REQUIRED=0 does not lift this refusal "
-                "(#513 re-verify). See docs/device_locking.md."
+                "(#513 re-verify); this function has no temp_hygiene argument, "
+                "so the only deliberate disarm is U64_AUTO_TEMP_GC=0 in the "
+                "environment. See docs/device_locking.md."
             )
             raise Ultimate64TempHygieneError(message)
         if armed:
