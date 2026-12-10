@@ -320,7 +320,8 @@ def prepare_image(image: VolatileImage, workdir: Path, tag: str = "image") -> _P
 
 def check_binding(host: str, uid: str, family: str) -> None:
     """Refuse unless the device's bench.toml table enables the backend of *family*; for the C64U class also refuse
-    an environment override that names another adapter than the bound one. No device I/O."""
+    an environment override that names another adapter than the bound one, and an adapter that cannot be found
+    (no pyserial, no port at the bound USB location, a JTAG_PORT naming another port). No device I/O."""
     if family == FAMILY_U64:
         rr.bound_u64(host)
         return
@@ -330,6 +331,29 @@ def check_binding(host: str, uid: str, family: str) -> None:
     if env and env != bound:
         raise jl.JtagLoadError("adapter", f"JTAG_USB_LOCATION={env} is not the adapter bound to device {uid} in "
                                "bench.toml; only the bound adapter may load it")
+    port = jl.adapter_for(uid)["port"]      # the adapter's /dev port by USB location (pyserial; it only lists
+    if not Path(port).exists():             # ports, opens none), as jtag_load does, but before the lock (#591)
+        raise jl.JtagLoadError("adapter", f"{port} is not present")
+
+
+def check_loader(prep: _Prepared, o: _Opts) -> None:
+    """C64U class only: what jtag_load needs from the host, refused here, before the lock, rather than in its call
+    under the lock (#591): the esp-jtag kit ($ESP_JTAG_DIR; pyserial is imported lazily by it, nothing is opened),
+    the .bit against its pinned SHA-256 and the .bit's IDCODE. Sets o.esp to the imported kit. No device I/O."""
+    if prep.family != FAMILY_C64U:
+        return
+    if o.esp is None:
+        o.esp = jl.esp_module()
+    bit = prep.image.bit
+    got = jl.sha256(Path(bit)) if bit is not None and Path(bit).is_file() else None
+    if got is None or got != str(prep.image.bit_sha256).lower():
+        raise jl.JtagLoadError("hash", f"{bit}: SHA-256 {got} is not the pinned {prep.image.bit_sha256}")
+    try:
+        want_id = o.esp.bit_idcode(str(bit))
+    except Exception as e:                  # the kit's LinkError for a .bit with no IDCODE packet, or unreadable
+        raise jl.JtagLoadError("bit", f"{bit}: no IDCODE could be read from the .bit ({type(e).__name__}: {e})") from None
+    if not o.esp.idcode_matches(want_id, jl.XC7A50T):
+        raise jl.JtagLoadError("bit", f"the .bit is for IDCODE {want_id:08x}, not the C64U's XC7A50T")
 
 
 def _probe(host: str, client_factory, sleep) -> dict | None:
@@ -514,6 +538,7 @@ def _load(host: str, image: VolatileImage, action: str, o: _Opts, *, skip_if_run
             prep = prepare_image(image, Path(td))
             res.family, res.expect_git_hash, res.image_git_hash = prep.family, prep.expect, prep.embedded
             check_binding(host, uid, prep.family)
+            check_loader(prep, o)
             step("preflight")
             if dry_run:
                 answering = _backend_for(prep.family, False, prep, o)
@@ -627,11 +652,13 @@ def volatile_session(host: str, image: VolatileImage, *, baseline_first: bool = 
     with tempfile.TemporaryDirectory(prefix="volatile_load-") as td:
         prep = prepare_image(image, Path(td))
         check_binding(host, uid, prep.family)
+        check_loader(prep, o)
         if restore or baseline_first:
             base = prepare_image(baseline_image(uid), Path(td), "baseline")
             if base.family != prep.family:
                 raise jl.JtagLoadError("baseline", f"the baseline is a {base.family} image and the image to load is "
                                        f"a {prep.family} image")
+            check_loader(base, o)
     s = VolatileSession(host, dict(options))
     with jl._Locked(host, {}, o.lock_timeout, o.lock_factory) as held:
         s.lock_in_process = held.dev is not None

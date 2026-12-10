@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts"))
 import jtag_load as jl  # noqa: E402
+REAL_RESOLVE_PORT = jl.resolve_port
 
 UID = "ABC123"
 XILINX_7A50T = 0x0362C093
@@ -1020,3 +1021,31 @@ def test_the_esp_jtag_kit_is_imported_from_its_env_dir(monkeypatch, tmp_path):
     monkeypatch.delitem(sys.modules, "esp_recover", raising=False)
     monkeypatch.setattr(sys, "path", list(sys.path))
     assert jl.esp_module().KIT == "from env"
+
+
+# ---- a missing pyserial is found before the lock (#591) -----------------------------------------------------------
+
+class _NoSerial:
+    """A meta-path finder that makes `serial` unimportable with a plain ImportError. (A None entry in sys.modules
+    raises ModuleNotFoundError, whose traceback formatting re-imports the module and aborts pytest on 3.15.)"""
+
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name == "serial" or name.startswith("serial."):
+            raise ImportError(f"No module named {name!r} (blocked by the test)")
+        return None
+
+
+@pytest.fixture
+def no_serial(monkeypatch):
+    for name in [n for n in sys.modules if n == "serial" or n.startswith("serial.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [_NoSerial] + sys.meta_path)
+
+
+def test_read_ids_without_pyserial_is_refused_before_its_lock(env, no_serial, monkeypatch):
+    ev = env[0]
+    monkeypatch.setattr(jl, "resolve_port", REAL_RESOLVE_PORT)
+    with pytest.raises(jl.JtagLoadError) as e:
+        jl.read_ids("c64u", esp=FakeEsp(ev), lock_factory=locks(ev))
+    assert e.value.stage == "adapter" and ev == []

@@ -25,6 +25,18 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`scripts/volatile_load.py` refuses a C64 Ultimate load whose host-side
+  prerequisites are missing before it takes the `DeviceLock`** (issue #591).
+  `volatile_load`, `volatile_restore` and `volatile_session` (and the CLI,
+  exit 2) now find, in their pre-flight, a missing pyserial, an adapter that
+  is not found at the bound USB location (or a `JTAG_PORT` naming another
+  port, or a port that is not there), an unset or wrong `ESP_JTAG_DIR`, and a
+  `.bit` that is not the pinned file or not for the C64 Ultimate's FPGA.
+  Before, `volatile_load` found each of them only inside `jtag_load`, after
+  it had taken the lock and read `/v1/info` (one read, three 2 s apart when
+  the device did not answer). The dry run already refused through
+  `jtag_load`'s dry run without a lock; only where it refuses changed.
+  U64-line loads are unaffected.
 - **Unlocked-refusal messages name the deliberate disarm; the VICE probe
   script checks the BPF attach** (PR #623; issues #541, #538 docs only).
   - *What changed:* the `Ultimate64TempHygieneError` raised for a process
