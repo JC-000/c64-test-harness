@@ -1,4 +1,4 @@
-"""REST API client for the Ultimate 64 / Ultimate II+ family.
+"""REST API client for the Ultimate 64, Ultimate II+ and C64 Ultimate.
 
 Targets the device's HTTP v1 API (plain HTTP, no TLS). Zero runtime
 dependencies — `urllib.request` only.
@@ -558,7 +558,7 @@ def _wire_hex16(value: int) -> str:
 
 
 class Ultimate64Client:
-    """HTTP REST client for Ultimate 64 / Ultimate II+ devices.
+    """HTTP REST client for Ultimate 64, Ultimate II+ and C64 Ultimate devices.
 
     All methods either return parsed JSON / raw bytes, or raise
     :class:`Ultimate64Error` (or a subclass) on failure.
