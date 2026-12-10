@@ -576,12 +576,15 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
   both pyserial and the harness on its path (the esp-jtag kit's venv with
   `PYTHONPATH=<checkout>/src` was used for the 2026-11-27 run below).
   Without it the run is refused with
-  `[adapter] pyserial is needed ...` before any JTAG access: by
-  `jtag_load.py` before its lock, and through `volatile_load.py` after
-  the lock and the wrapper's own bodyless `/v1/info` reads: one when the
-  device answers, three, 2 s apart, when it does not (its dry run shows
-  the refusal with no lock at all). Moving that refusal before the lock
-  is #591.
+  `[adapter] pyserial is needed ...` (exit 2) before any JTAG access, before
+  the `DeviceLock` and before any device read. `volatile_load.py` for a C64
+  Ultimate does the host-side checks of `jtag_load.py` in its pre-flight too
+  (`check_binding`, `check_loader`; the dry run included): the adapter is
+  found by USB location (pyserial lists ports, none is opened) and its port
+  must exist, `$ESP_JTAG_DIR` must hold the esp-jtag kit, and the `.bit` must
+  match its pinned SHA-256 and be for the C64 Ultimate's FPGA. A U64-line load
+  through `volatile_load.py` needs none of these, nor does
+  `jtag_load.py power-cycle`.
 - **`blaster_load_u64.py load HOST ELF --sha256 H --expect-hash G`**
   (#583) reloads a U64 or U64E application over JTAG with
   `nios2-download -g`, through a USB-Blaster-compatible adapter (USB id

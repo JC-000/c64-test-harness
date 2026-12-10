@@ -44,6 +44,34 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     all pass those two, which give identical maps). `bound_device_id` and
     `lock_shell_holds` take a `normalize=` and see no change.
   - *What to do:* nothing.
+- **`scripts/volatile_load.py` refuses a C64 Ultimate load whose host-side
+  prerequisites are missing before it takes the `DeviceLock`** (issue #591).
+  `volatile_load`, `volatile_restore` and `volatile_session` (and the CLI,
+  exit 2) now find, in their pre-flight, a missing pyserial, an adapter that
+  is not found at the bound USB location (or a `JTAG_PORT` naming another
+  port, or a port that is not there), an unset or wrong `ESP_JTAG_DIR`, and a
+  `.bit` that is not the pinned file or not for the C64 Ultimate's FPGA.
+  Before, `volatile_load` found each of them only inside `jtag_load`, after
+  it had taken the lock and read `/v1/info` (one read, three 2 s apart when
+  the device did not answer). The dry run already refused through
+  `jtag_load`'s dry run without a lock; only where it refuses changed.
+  U64-line loads are unaffected.
+- **Unlocked-refusal messages name the deliberate disarm; the VICE probe
+  script checks the BPF attach** (PR #623; issues #541, #538 docs only).
+  - *What changed:* the `Ultimate64TempHygieneError` raised for a process
+    that holds no `DeviceLock` on a leak-prone device now names both
+    `temp_hygiene=False` and `U64_AUTO_TEMP_GC=0` (the latter is ignored by a
+    client built with `temp_hygiene=True`); the free `liveness_probe`'s
+    refusal names only `U64_AUTO_TEMP_GC=0`, its only disarm. When either
+    refusal fires is unchanged. `scripts/probe-vice-feth.sh` now fails, with
+    a diagnosis, when `netstat -B` shows no descriptor bound to the feth
+    interface for VICE or its sudo children, and when `netstat -B` itself is
+    unusable.
+  - *Who is affected / what to do:* only code that matches the message text,
+    and runs of the probe script, which can now exit 1 where they used to
+    pass. Read the new `[fail]` line; it says whether the cause is BPF
+    access or `netstat`.
+
 - **`scripts/run_parallel_sha256.py` takes its external project path from
   `C64_CRYPTO_ROOT`** (PR #615, issue #580). It used to hard-code a
   home-directory path. Set `C64_CRYPTO_ROOT` to your c64-aes256-ecdsa
@@ -53,6 +81,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   (`jsr_mid_irq_occupancy_probe.py`, `vice_raster_hold_probe.py`,
   `vice_stall_probe.py`) now derive the repository path from their own
   location.
+- **`scripts/validate_ping.py` calls routines through `execute.jsr`** (PR #624,
+  issue #597). Its private `_jsr` restored nothing after a call; the script now
+  gets `jsr()`'s default `preserve_state=True`, so the CPU is left where the
+  monitor halted it (PC/SP/FL/A/X/Y written back). Same trampoline address and
+  timeout error. Behaviour change: the two `rx_only` waits are 30 s, not 15 s,
+  because the routine's RX countdown runs ~16.9 s on PAL; a quiet wire now
+  prints "RX timeout" instead of ending in a `TimeoutError` traceback.
+  Linux-only script; nothing to do.
 - **`warn_unlocked_client` and `advisory_lock_check` accept a lock shell's
   hold** (PR #620; issue #590).
   - *What changed:* the construct-time "unlocked client" WARNING (#194) and
@@ -185,6 +221,11 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `.claude/skills/c64-test/EXPORTS.md`: a generated list of every root export
+  (name in `c64_test_harness.__all__`: kind, defining module, one-line
+  summary), written by `scripts/gen_exports_table.py --write` (`--check`
+  reports a stale file; a test fails when its list of names differs from
+  `__all__`). No behaviour change.
 - `run_prg_via_sys`'s body read-back refusal now reports how much differs (issue
   #540, diagnostic half): the number of differing bytes, the first and last
   differing address and a few expected/got bytes at the first difference,

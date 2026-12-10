@@ -5,6 +5,7 @@ are one fake (the menu's ENTER starts whatever file was staged, and FLASHES when
 RAM-run image), and a C64 Ultimate whose /v1/info follows what the fake esp-jtag adapter uploaded. Nothing here
 talks to a device or an adapter.
 """
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -24,8 +25,9 @@ from c64_test_harness.backends.device_lock import DeviceLock  # noqa: E402
 from c64_test_harness.backends.ultimate64_temp_gc import lock_held_for  # noqa: E402
 from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge  # noqa: E402
 from test_blaster_load_u64 import Remote as BlasterRemote, elf as nios_elf  # noqa: E402
-from test_jtag_load import FakeEsp  # noqa: E402
+from test_jtag_load import FakeEsp, no_serial  # noqa: E402,F401
 
+REAL_RESOLVE_PORT = jl.resolve_port
 APP, STUB, MAGIC = 0x3001000, 0x3000000, 0x524D4152
 LOCATION = "9-9.9"
 ADAPTER_LOCK = "jtag-adapter-usb-" + LOCATION
@@ -1084,3 +1086,81 @@ def test_the_public_calls_take_no_load_mode_parameter():
     for fn in (vl.volatile_load, vl.volatile_restore, vl.volatile_session):
         assert not {"cold", "warm"} & set(inspect.signature(fn).parameters)
     assert "cold" not in {f.name for f in vl.dataclasses.fields(vl._Opts)}
+
+
+# ---- 9. what jtag_load needs from the host is found before the lock (#591) ----------------------------------------
+
+def _refused(bench, exc_stage, call):
+    """The call is refused at *exc_stage* and the fakes saw nothing: no lock, no client, no adapter."""
+    with pytest.raises((vl.VolatileLoadError, jl.JtagLoadError)) as e:
+        call()
+    assert e.value.stage == exc_stage and bench.ev == []
+
+
+def _the_three_entry_points(bench, **kw):
+    o = lambda: bench.opts(bench.c64u, **kw)    # noqa: E731
+    def session(**more):
+        def run():
+            with vl.volatile_session("c64u", bench.c_a, **more, **o()):
+                pytest.fail("the body must not run")
+        return run
+    return [lambda: vl.volatile_load("c64u", bench.c_a, **o()), lambda: vl.volatile_restore("c64u", **o()),
+            session(), session(restore=False)]       # restore=False: no baseline check, only the image's own
+
+
+def test_an_adapter_that_cannot_be_found_is_refused_before_the_lock(bench, monkeypatch):
+    def fail(location, comports=None):
+        raise jl.JtagLoadError("adapter", "0 serial ports at the bound USB location")
+    monkeypatch.setattr(jl, "resolve_port", fail)
+    for call in _the_three_entry_points(bench):
+        _refused(bench, "adapter", call)
+    _refused(bench, "adapter", lambda: vl.volatile_load("c64u", bench.c_a, dry_run=True, **bench.opts(bench.c64u)))
+
+
+def test_an_adapter_port_that_is_not_there_is_refused_before_the_lock(bench, monkeypatch, tmp_path):
+    monkeypatch.setattr(jl, "resolve_port", lambda location, comports=None: str(tmp_path / "cu.absent"))
+    for call in _the_three_entry_points(bench):
+        _refused(bench, "adapter", call)
+
+
+def test_a_missing_pyserial_is_refused_before_the_lock(bench, monkeypatch, no_serial):
+    monkeypatch.setattr(jl, "resolve_port", REAL_RESOLVE_PORT)
+    for call in _the_three_entry_points(bench):
+        _refused(bench, "adapter", call)
+    _refused(bench, "adapter", lambda: vl.volatile_load("c64u", bench.c_a, dry_run=True, **bench.opts(bench.c64u)))
+
+
+def test_a_missing_esp_jtag_kit_is_refused_before_the_lock(bench, monkeypatch):
+    monkeypatch.delenv("ESP_JTAG_DIR", raising=False)
+    for call in _the_three_entry_points(bench, esp=None):
+        _refused(bench, "setup", call)
+
+
+def test_a_bit_that_is_not_the_pinned_one_or_not_for_the_c64u_is_refused_before_the_lock(bench):
+    other = dataclasses.replace(bench.c_a, bit_sha256="0" * 64)
+    _refused(bench, "hash", lambda: vl.volatile_load("c64u", other, **bench.opts(bench.c64u)))
+    bench.esp.bit_id = 0x02D120DD
+    _refused(bench, "bit", lambda: vl.volatile_load("c64u", bench.c_a, **bench.opts(bench.c64u)))
+
+
+def test_a_u64_load_needs_neither_pyserial_nor_the_esp_jtag_kit(bench, monkeypatch, no_serial):
+    monkeypatch.setattr(jl, "resolve_port", REAL_RESOLVE_PORT)
+    monkeypatch.delenv("ESP_JTAG_DIR", raising=False)
+    assert vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64)).ok
+    assert vl.volatile_load("u64e", bench.u_b, dry_run=True, **bench.opts(bench.u64))["result"] == "dry-run ok"
+
+
+def test_a_baseline_bit_that_is_not_the_pinned_one_is_refused_before_the_session_takes_the_lock(bench):
+    bench.write_toml(c64u_baseline=dataclasses.replace(bench.c_base, bit_sha256="0" * 64))
+    def session():
+        with vl.volatile_session("c64u", bench.c_a, **bench.opts(bench.c64u)):
+            pytest.fail("the body must not run")
+    _refused(bench, "hash", session)
+
+
+def test_a_bit_without_an_idcode_is_refused_before_the_lock_like_any_other_bad_bit(bench, monkeypatch):
+    def no_idcode(path):
+        raise RuntimeError("no IDCODE packet in the bitstream")
+    monkeypatch.setattr(bench.esp, "bit_idcode", no_idcode)
+    for call in _the_three_entry_points(bench):
+        _refused(bench, "bit", call)

@@ -5,20 +5,27 @@
 # Prerequisites (run first):
 #   sudo ./scripts/setup-bridge-feth-macos.sh
 #
-# Usage:
-#   sudo ./scripts/probe-vice-feth.sh          # runs VICE as root for BPF
-#   ./scripts/probe-vice-feth.sh --no-sudo     # assumes ChmodBPF or 666 bpf
+# Usage (by default the script runs the x64sc on $PATH, which is stock VICE
+# unless you put the patched build there, and runs it under `sudo -n`):
+#   ./scripts/probe-vice-feth.sh               # stock x64sc on $PATH, via sudo -n
+#   ./scripts/probe-vice-feth.sh --no-sudo --vice-bin /opt/homebrew/opt/vice-eth/bin/x64sc
+#                                              # the patched build (scripts/build-vice-eth.sh),
+#                                              # unelevated; needs a /dev/bpf* node you can
+#                                              # open read-write (ChmodBPF)
 #
+# Stock VICE selects a pcap driver only at euid 0 and ignores /dev/bpf*
+# permissions; unelevated it leaves rawnet_arch_driver NULL and SIGSEGVs. The
+# patched build also accepts a read-write /dev/bpf* node, so it runs unelevated
+# but fails the same way when no node is accessible.
+#
+#   --no-sudo              do not wrap VICE in sudo -n
 #   --vice-bin PATH        use PATH instead of the x64sc on $PATH (also
 #                          settable via the VICE_BIN environment variable).
-#                          Rarely needed: the x64sc on $PATH is normally the
-#                          right one.  Homebrew's bottle reports HAVE_RAWNET
+#                          Homebrew's stock bottle reports HAVE_RAWNET
 #                          yes / HAVE_PCAP yes to 'x64sc -features' and links
 #                          libpcap -- issue #144's "ethernet compiled out"
 #                          reading was a misdiagnosis of the crash an
-#                          UNELEVATED launch produces (VICE selects a pcap
-#                          driver only at euid 0, so unelevated it leaves
-#                          rawnet_arch_driver NULL and SIGSEGVs).
+#                          UNELEVATED stock launch produces.
 #   --skip-ethernet-check  bypass the ethernet-capability pre-flight
 #
 # Expected outcome: VICE launches, binary monitor accepts a TCP connection
@@ -90,10 +97,12 @@ echo "[probe] VICE binary: $VICE_BIN"
 # --- ethernet-capability pre-flight (issue #144) -----------------------------
 # The -ethernetcart / -ethernetiodriver command-line options are compiled in
 # unconditionally, but the *rawnet driver registry* is only populated when
-# VICE was built with ethernet support. Homebrew's arm64 x64sc links libpcap
-# yet registers no driver, so activating the cart dereferences NULL and
-# segfaults in rawnet_arch_pre_reset+8 — an opaque crash that looks like a BPF
-# permissions problem but is not.
+# the pcap driver is admitted at startup (stock VICE: running as root; the
+# patched build: a read-write /dev/bpf* node; either way the binary must have
+# rawnet built in). With no driver registered, activating the cart
+# dereferences NULL and segfaults in rawnet_arch_pre_reset+8 -- an opaque
+# crash. The build is rarely the cause: issue #144's "ethernet compiled out"
+# reading was a misdiagnosis of an unelevated stock launch.
 #
 # Detect it before the cart is ever activated: ask VICE to parse
 # `-ethernetiodriver pcap` followed by a deliberately invalid option. VICE
@@ -101,7 +110,7 @@ echo "[probe] VICE binary: $VICE_BIN"
 # which build we have, and it exits immediately either way -- no window, no
 # cart activation, no crash:
 #
-#   ethernet compiled out -> "Argument 'pcap' not valid for option ..."
+#   pcap not registered   -> "Argument 'pcap' not valid for option ..."
 #   ethernet capable      -> "Unknown option '-zz-not-a-real-option'."
 #
 # We only fail on the *specific* pcap rejection, so any unforeseen third
@@ -111,21 +120,22 @@ if [[ "$SKIP_ETHERNET_CHECK" == "1" ]]; then
 else
     ETH_CHECK_OUT="$("$VICE_BIN" -ethernetiodriver pcap -zz-not-a-real-option 2>&1)" || true
     if grep -qF "not valid for option \`-ethernetiodriver'" <<<"$ETH_CHECK_OUT"; then
-        echo "[fail] this VICE build has ethernet support compiled out"
+        echo "[fail] the pcap rawnet driver was not registered by this VICE launch"
         echo "       $VICE_BIN rejects the 'pcap' rawnet driver:"
         echo "         $(grep -F "not valid for option" <<<"$ETH_CHECK_OUT" | head -1)"
         echo
         echo "       The rawnet driver registry is empty, so enabling the cart"
         echo "       segfaults in rawnet_arch_pre_reset."
-        echo "       This is NOT a /dev/bpf permissions problem — VICE never reads"
-        echo "       those nodes."
+        echo "       The pcap driver is registered only when"
+        echo "       archdep_rawnet_capability() holds. Which condition applies"
+        echo "       depends on the build:"
+        echo "         stock VICE:   geteuid() == 0 (node permissions are ignored)."
+        echo "                       Re-run with sudo (the default flow, no --no-sudo)."
+        echo "         patched VICE: a /dev/bpf* node must open read-write for this"
+        echo "                       user (ChmodBPF); no sudo needed (--no-sudo)."
         echo
-        echo "       Most likely cause: this probe is running unelevated. VICE"
-        echo "       registers the pcap driver only when archdep_rawnet_capability()"
-        echo "       holds -- geteuid() == 0 on macOS. Re-run as:"
-        echo "         sudo $0"
-        echo
-        echo "       If it persists as root, the build genuinely lacks rawnet."
+        echo "       If it persists with the right condition met, the build"
+        echo "       genuinely lacks rawnet."
         echo "       Check with:"
         echo "         $VICE_BIN -features | grep -E 'HAVE_RAWNET|HAVE_PCAP'"
         echo "       and if so, name a build that has it:"
@@ -230,10 +240,11 @@ for i in $(seq 1 $((PROBE_TIMEOUT * 4))); do
         if [[ "$VICE_RC" == "139" ]]; then
             echo "[fail] VICE segfaulted (SIGSEGV) during startup"
             echo "       A crash while activating the ethernet cart is the"
-            echo "       signature of a VICE build without ethernet support"
-            echo "       (empty rawnet driver registry) — see issue #144."
+            echo "       signature of an empty rawnet driver registry: stock VICE"
+            echo "       not running as root, a patched build with no read-write"
+            echo "       /dev/bpf* node, or a binary without rawnet — see issue #144."
             echo "       Re-run with --vice-bin pointing at an ethernet-enabled"
-            echo "       x64sc. This is not a /dev/bpf permissions problem."
+            echo "       x64sc (with a patched build, also check /dev/bpf* access)."
         else
             echo "[fail] VICE exited before monitor came up (rc=$VICE_RC)"
         fi
@@ -348,6 +359,69 @@ if [[ "$PING_RC" != "0" ]]; then
     echo "---- end VICE output ----"
     exit 1
 fi
+
+# --- BPF attach: did VICE actually bind a descriptor to $FETH? ---------------
+# The monitor answering proves nothing about the ethernet cart. The instrument
+# is `netstat -B`, which lists every BPF peer as "<device> <netif> <flags> ...
+# <command>.<pid>", needs no privilege and reads root-owned processes (same as
+# bpf_attached_interfaces() in tests/bridge_platform.py). Never use lsof here:
+# unprivileged, it returns zero lines for a root-owned VICE and reports its own
+# permission failure as "no attach" (issue #144).
+#
+# Under sudo, $VICE_PID is the wrapper and x64sc may be a child or, when sudo
+# interposes a monitor process (use_pty), a grandchild, so match the wrapper's
+# pid and every descendant.
+BPF_PIDS="$VICE_PID"
+BPF_FRONTIER="$VICE_PID"
+while [[ -n "$BPF_FRONTIER" ]]; do
+    BPF_NEXT=""
+    for PARENT in $BPF_FRONTIER; do
+        for CHILD in $(pgrep -P "$PARENT" 2>/dev/null); do
+            BPF_NEXT="$BPF_NEXT $CHILD"
+            BPF_PIDS="$BPF_PIDS $CHILD"
+        done
+    done
+    BPF_FRONTIER="$BPF_NEXT"
+done
+BPF_ATTACHED=""
+if ! BPF_ROWS="$(netstat -B 2>/dev/null)" || ! grep -q '^Device' <<<"$BPF_ROWS"; then
+    # netstat failed or printed no header: not parseable. A header with no rows
+    # is a parseable answer (nobody holds a BPF node) and falls through to the
+    # "no descriptor bound" failure below.
+    echo "[fail] 'netstat -B' failed or printed nothing parseable, so the attach could not be checked"
+    echo "       (this is not evidence about $FETH or /dev/bpf* access)."
+    echo "---- VICE output ----"
+    cat "$VICE_OUT"
+    echo "---- end VICE output ----"
+    exit 1
+fi
+for P in $BPF_PIDS; do
+    HIT="$(awk -v pid="$P" -v iface="$FETH" '
+        $1 != "Device" && NF >= 3 {
+            n = split($NF, parts, ".")
+            if (parts[n] == pid && $2 == iface) print $1
+        }' <<<"$BPF_ROWS")"
+    if [[ -n "$HIT" ]]; then
+        BPF_ATTACHED="$HIT"
+        break
+    fi
+done
+if [[ -z "$BPF_ATTACHED" ]]; then
+    echo "[fail] no BPF descriptor bound to $FETH for VICE (pid(s): $BPF_PIDS)"
+    echo "       'netstat -B' rows for those pids:"
+    for P in $BPF_PIDS; do
+        awk -v pid="$P" '
+            NF >= 3 { n = split($NF, parts, "."); if (parts[n] == pid) print "         " $1 " " $2 " " $NF }
+        ' <<<"$BPF_ROWS"
+    done
+    echo "       The monitor answered, but the ethernet cart is not attached to"
+    echo "       the interface. Check the interface name and /dev/bpf* access."
+    echo "---- VICE output ----"
+    cat "$VICE_OUT"
+    echo "---- end VICE output ----"
+    exit 1
+fi
+echo "[ok]   BPF attach confirmed by netstat -B: $BPF_ATTACHED bound to $FETH"
 
 # --- pcap diagnostics in the log -------------------------------------------
 

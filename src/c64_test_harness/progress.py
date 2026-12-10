@@ -46,6 +46,7 @@ __all__ = [
 ProgressEventKind = Literal[
     "Advanced", "Stalled", "Finished", "Timeout", "PollError"
 ]
+"""The ``kind`` values a :class:`ProgressEvent` can carry."""
 
 
 @dataclass
