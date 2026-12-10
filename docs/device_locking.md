@@ -145,18 +145,27 @@ spelling the holder used (`device_host`) and the folded key
   still held. Install or change the file between runs. Threads that race
   the very first read may each read the file, but the first complete map
   is the one every thread gets, then and for the rest of the process.
-- **Pass the map's readers `normalize_device_host` or the spelling-only
-  normaliser, nothing else.** `configured_spellings`,
+- **The map's readers use the normaliser you pass.** `configured_spellings`,
   `configured_unique_id` and `fold_alias` take the normaliser that reads
-  the listed hosts. Those two give the same map: `normalize_device_host`
-  folds aliases itself, but no alias exists until the map is published,
-  so inside the read it applies its spelling rules only
+  the listed hosts. `normalize_device_host` and the spelling-only
+  normaliser give the same map: `normalize_device_host` folds aliases
+  itself, but no alias exists while the map is being built, so inside the
+  build it applies its spelling rules only
   ([#557](https://github.com/JC-000/c64-test-harness/issues/557); before
-  that fix this call hung on the first read in a process). The map is
-  built once, with the first caller's normaliser, and every later
-  caller's is ignored, so a normaliser with other spelling rules passed
-  first would key the whole process by them
-  ([#602](https://github.com/JC-000/c64-test-harness/issues/602)).
+  that fix this call hung on the first read in a process). What is frozen
+  once per process is the configuration as written (file and
+  environment); each normaliser passed gets the map built from it with
+  that normaliser, and never sees another's. The built maps are kept by
+  the callable's identity, at most eight at a time (oldest dropped and
+  rebuilt to the same result), so a fresh lambda per call is rebuilt on
+  each call and retains nothing past that bound. The configuration is
+  frozen only once it has built for the first caller: one that does not
+  build (a conflict, a `uid-` spelling) is not frozen, and every call
+  raises until the file is fixed
+  ([#602](https://github.com/JC-000/c64-test-harness/issues/602)). A
+  listing that is a conflict only under one normaliser (two spellings
+  that fold together under it, listed for two devices) raises
+  `DeviceAliasConfigError` for that normaliser only.
 
 ### Catching an alias nobody configured
 

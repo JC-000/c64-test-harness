@@ -81,8 +81,8 @@ def _map_spellings(path: Path, env_value: str = "") -> list[str]:
     from c64_test_harness.backends import device_aliases
 
     return list({
-        **device_aliases._parse_file(path, str.strip),
-        **device_aliases._parse_env(env_value, str.strip),
+        **device_aliases._build(device_aliases._parse_file(path), str.strip),
+        **device_aliases._build(device_aliases._parse_env(env_value), str.strip),
     })
 
 

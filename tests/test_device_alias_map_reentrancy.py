@@ -216,25 +216,47 @@ def test_threads_racing_the_first_read_all_get_the_one_published_map(aliases):
     assert not any(t.is_alive() for t in threads)
     assert results["a"] == {ETH: UID, WIFI: UID}, results
     assert results["a"] is results["b"]
-    assert da._alias_map(dl._normalize_spelling) is results["a"]
+    # The frozen sources are the same for every normaliser; the map object is
+    # per normaliser (#602), so a different one is equal, not identical.
+    assert da._alias_map(dl._normalize_spelling) == results["a"]
+
+
+def _hold_first_parse(monkeypatch, name: str, *, after: bool = False):
+    """Make the first call of ``da.<name>`` on a non-main thread wait for ``go``.
+
+    With *after*, the call runs first and the wait follows it: the thread
+    holds what it read, as a reader overtaken by another one would.
+    """
+    inside, go = threading.Event(), threading.Event()
+    real = getattr(da, name)
+    main = threading.get_ident()
+
+    def held(*args):
+        if threading.get_ident() != main and not inside.is_set():
+            if after:
+                got = real(*args)
+                inside.set()
+                assert go.wait(BOUND)
+                return got
+            inside.set()
+            assert go.wait(BOUND)
+        return real(*args)
+
+    monkeypatch.setattr(da, name, held)
+    return inside, go
 
 
 def test_a_racing_read_that_fails_after_publication_returns_the_published_map(
     aliases, monkeypatch
 ):
     aliases(BENCH)
-    inside, go = threading.Event(), threading.Event()
+    # Held inside the file parse: the environment is read after it returns.
+    inside, go = _hold_first_parse(monkeypatch, "_parse_file")
     result: list[object] = []
-
-    def held_up(host: str) -> str:
-        if not inside.is_set():
-            inside.set()
-            assert go.wait(BOUND)
-        return dl._normalize_spelling(host)
 
     def late() -> None:
         try:
-            result.append(da._alias_map(held_up))
+            result.append(da._alias_map(dl._normalize_spelling))
         except BaseException as exc:  # noqa: BLE001 - reported by the assert
             result.append(exc)
 
@@ -242,14 +264,71 @@ def test_a_racing_read_that_fails_after_publication_returns_the_published_map(
     t.start()
     try:
         assert inside.wait(BOUND)
-        published = da._alias_map(dl._normalize_spelling)
-        # The late reader has the file already; what it reads next is broken.
+        published = da._alias_map(_lower_key)
+        # The late reader is inside its parse; what it parses next is broken.
         monkeypatch.setenv("C64_DEVICE_ALIASES", "not-a-group")
     finally:
         go.set()
         t.join(BOUND * 2)
     assert not t.is_alive()
-    assert result == [published] and result[0] is published
+    assert published == {ETH: UID, WIFI: UID}
+    assert result == [{ETH: UID, WIFI: UID}], result
+
+
+def _lower_key(h: str) -> str:
+    return h.strip().lower()
+
+
+def test_racing_first_readers_all_end_up_on_the_first_published_sources(aliases, monkeypatch):
+    path = aliases(BENCH)
+    inside, go = _hold_first_parse(monkeypatch, "_parse_file", after=True)
+    result: list[object] = []
+
+    def late() -> None:
+        try:
+            result.append(da._alias_map(dl._normalize_spelling))
+        except BaseException as exc:  # noqa: BLE001 - reported by the assert
+            result.append(exc)
+
+    t = threading.Thread(target=late, daemon=True)
+    t.start()
+    try:
+        assert inside.wait(BOUND)  # it has read BENCH and is holding it
+        path.write_text(f'[devices.{UID2}]\nhosts = ["{OTHER}"]\n')
+        first = da._alias_map(_lower_key)  # the main thread publishes the new file
+    finally:
+        go.set()
+        t.join(BOUND * 2)
+    assert not t.is_alive()
+    assert first == {OTHER: UID2}
+    # The overtaken reader must not replace the frozen sources with its own.
+    assert result == [{OTHER: UID2}], result
+    assert da._alias_map(dl._normalize_spelling) == {OTHER: UID2}
+
+
+def test_a_read_forgotten_while_inside_its_parse_is_not_published(aliases, monkeypatch):
+    path = aliases(BENCH)
+    inside, go = _hold_first_parse(monkeypatch, "_parse_file")
+    result: list[object] = []
+
+    def reader() -> None:
+        try:
+            result.append(da._alias_map(dl._normalize_spelling))
+        except BaseException as exc:  # noqa: BLE001 - reported by the assert
+            result.append(exc)
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        assert inside.wait(BOUND)
+        path.write_text(f'[devices.{UID2}]\nhosts = ["{OTHER}"]\n')
+        da._reset_alias_cache()
+    finally:
+        go.set()
+        t.join(BOUND * 2)
+    assert not t.is_alive()
+    assert result == [{OTHER: UID2}]
+    assert da._alias_map(dl._normalize_spelling) == {OTHER: UID2}
 
 
 def test_a_read_under_way_when_the_map_is_forgotten_is_not_published(aliases):

@@ -55,6 +55,8 @@ import os
 import re
 import threading
 import time
+import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -129,29 +131,36 @@ def _valid_id(raw: object, where: str) -> str:
     return uid
 
 
-def _add(
-    out: dict[str, str], spelling: str, uid: str, where: str,
-    normalize: Callable[[str], str],
-) -> None:
-    key = normalize(spelling)
-    if not key or key.startswith(CANONICAL_PREFIX):
-        raise DeviceAliasConfigError(
-            f"{where}: {spelling!r} is not a host spelling"
-        )
-    prior = out.get(key)
-    if prior is not None and prior != uid:
-        raise DeviceAliasConfigError(
-            f"{where}: {spelling!r} is listed under two devices "
-            f"({prior} and {uid}); one address is one device"
-        )
-    out[key] = uid
+#: One configured spelling, as written: ``(unique_id, spelling, where)``.
+_Entry = tuple[str, str, str]
 
 
-def _parse_file(path: Path, normalize: Callable[[str], str]) -> dict[str, str]:
+def _build(
+    entries: list[_Entry], normalize: Callable[[str], str],
+) -> dict[str, str]:
+    """``{normalize(spelling): unique_id}`` for *entries*, refusing conflicts."""
+    out: dict[str, str] = {}
+    for uid, spelling, where in entries:
+        key = normalize(spelling)
+        if not key or key.startswith(CANONICAL_PREFIX):
+            raise DeviceAliasConfigError(
+                f"{where}: {spelling!r} is not a host spelling"
+            )
+        prior = out.get(key)
+        if prior is not None and prior != uid:
+            raise DeviceAliasConfigError(
+                f"{where}: {spelling!r} is listed under two devices "
+                f"({prior} and {uid}); one address is one device"
+            )
+        out[key] = uid
+    return out
+
+
+def _parse_file(path: Path) -> list[_Entry]:
     try:
         data = path.read_bytes()
     except FileNotFoundError:
-        return {}
+        return []
     except OSError as exc:
         raise DeviceAliasConfigError(f"{path}: cannot read ({exc})") from exc
     if tomllib is None:
@@ -172,7 +181,7 @@ def _parse_file(path: Path, normalize: Callable[[str], str]) -> dict[str, str]:
     devices = doc.get("devices", {})
     if not isinstance(devices, dict):
         raise DeviceAliasConfigError(f"{path}: 'devices' must be a table")
-    out: dict[str, str] = {}
+    out: list[_Entry] = []
     for raw_id, table in devices.items():
         where = f"{path} [devices.{raw_id}]"
         uid = _valid_id(raw_id, where)
@@ -192,13 +201,12 @@ def _parse_file(path: Path, normalize: Callable[[str], str]) -> dict[str, str]:
             raise DeviceAliasConfigError(
                 f"{where}: 'hosts' must be a non-empty list of host strings"
             )
-        for h in hosts:
-            _add(out, h, uid, where, normalize)
+        out.extend((uid, h, where) for h in hosts)
     return out
 
 
-def _parse_env(value: str, normalize: Callable[[str], str]) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _parse_env(value: str) -> list[_Entry]:
+    out: list[_Entry] = []
     for group in value.split(";"):
         if not group.strip():
             continue
@@ -212,13 +220,55 @@ def _parse_env(value: str, normalize: Callable[[str], str]) -> dict[str, str]:
         spellings = [h for h in (s.strip() for s in hosts.split(",")) if h]
         if not spellings:
             raise DeviceAliasConfigError(f"{where}: lists no hosts")
-        for h in spellings:
-            _add(out, h, uid, where, normalize)
+        out.extend((uid, h, where) for h in spellings)
     return out
 
 
 _cache_lock = threading.Lock()
-_cache: dict[str, str] | None = None
+#: The configured spellings as written, ``(file entries, env entries)``,
+#: read once per process.  Spelling normalisation is *not* part of it.
+_sources: tuple[list[_Entry], list[_Entry]] | None = None
+#: ``{id(normaliser): (reference to it, map)}``: the frozen sources as seen
+#: through each normaliser a caller has passed, so no caller is handed a map
+#: built with another's.  Keyed by identity and checked with ``is`` (never
+#: by hash or ``==``: an unhashable callable works, and two callables that
+#: compare equal but fold differently stay apart).  Holds at most
+#: :data:`_MAPS_MAX` entries, oldest evicted; an evicted map is simply
+#: rebuilt from the frozen sources, to the same result.  The callable is
+#: held weakly where Python allows it, so a bound method's owner is not
+#: kept alive by this memo.
+_maps: OrderedDict[int, tuple[Callable[[], object], dict[str, str]]] = OrderedDict()
+_MAPS_MAX = 8
+
+
+def _ref(fn: Callable[[str], str]) -> Callable[[], object]:
+    """A callable returning *fn* while it lives (weak if it can be), else ``None``."""
+    try:
+        if hasattr(fn, "__self__") and hasattr(fn, "__func__"):
+            return weakref.WeakMethod(fn)  # type: ignore[arg-type]
+        return weakref.ref(fn)
+    except TypeError:  # not weak-referenceable (a builtin): held strongly, bounded
+        return lambda: fn
+
+
+def _memo_get(normalize: Callable[[str], str]) -> dict[str, str] | None:
+    entry = _maps.get(id(normalize))
+    if entry is not None and entry[0]() is normalize:
+        return entry[1]
+    return None
+
+
+def _memo_put(normalize: Callable[[str], str], built: dict[str, str]) -> dict[str, str]:
+    held = _memo_get(normalize)
+    if held is not None:
+        return held
+    _maps[id(normalize)] = (_ref(normalize), built)
+    _maps.move_to_end(id(normalize))
+    while len(_maps) > _MAPS_MAX:
+        _maps.popitem(last=False)
+    return built
+
+
 #: Bumped by :func:`_reset_alias_cache`, so a read that was already under
 #: way when the map was forgotten is thrown away instead of published.
 _cache_generation = 0
@@ -227,17 +277,29 @@ _reading = threading.local()
 
 
 def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
-    """``{normalised spelling: unique_id}``, frozen **once per process**.
+    """``{normalize(spelling): unique_id}``, frozen **once per process**.
 
-    Frozen on first successful read, deliberately: a lock is keyed when it
-    is constructed, and its release callbacks, the in-process held registry
-    and the client's ledger are looked up again later by host.  A map that
+    The *sources* (file and environment) are read once, on first
+    successful use, deliberately: a lock is keyed when it is constructed,
+    and its release callbacks, the in-process held registry and the
+    client's ledger are looked up again later by host.  A map that
     changed in between would key those lookups differently from the lock
     they belong to -- the release ``/Temp`` drain would silently miss, and
     a broken edit would make ``release()`` raise with the flock still held
     (#519 review, finding 1).  So an edit to the file or the environment
     takes effect in **new** processes only.  A read that fails is not
     cached: every call raises until the configuration is fixed.
+
+    The returned map is the frozen sources normalised with the *caller's*
+    *normalize* (#602): it is memoised per normaliser, so two callers that
+    pass different normalisers each get keys in their own convention and
+    neither sees the other's.  The memo is keyed by the callable's identity
+    and holds at most :data:`_MAPS_MAX` maps (oldest evicted, rebuilt to
+    the same result when asked for again), so a fresh lambda per call
+    costs a rebuild per call and retains nothing beyond that bound.  The
+    sources are published only after the first caller's build succeeds: a
+    configuration that does not build is not frozen, and every call raises
+    until it is fixed.
 
     The sources are read and *normalize* is called with ``_cache_lock``
     **not** held; the lock covers only the publication (#557).  Two
@@ -248,42 +310,55 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
       the reading thread from inside its own read finds no aliases,
       because none is established until the read is published; so it
       acts as its spelling rules alone there, and the map comes out the
-      same as for the spelling-only normaliser.  The map is built with
-      the first caller's *normalize* and later callers' are ignored
-      (#602), so no other normaliser belongs here.
+      same as for the spelling-only normaliser.
     * Threads that race the first read each read the sources, but only the
-      first complete map is published and every one of them returns that
-      map.  Nothing partial is ever visible, and a racing read that fails
-      after another was published returns the published map: the process
-      is already frozen to it.
+      first complete read is published and every one of them uses it.
+      Nothing partial is ever visible, and a racing read that fails after
+      another was published uses the published sources: the process is
+      already frozen to them.
     """
-    global _cache
+    global _sources
     if getattr(_reading, "active", False):
         return {}
     while True:
         with _cache_lock:
-            if _cache is not None:
-                return _cache
+            ready = _memo_get(normalize)
+            if ready is not None:
+                return ready
+            sources = _sources
             generation = _cache_generation
+        fresh = None
         _reading.active = True
         try:
-            merged = _parse_file(aliases_file_path(), normalize)
+            if sources is None:
+                try:
+                    fresh = (
+                        _parse_file(aliases_file_path()),
+                        _parse_env(os.environ.get(ALIASES_ENV, "")),
+                    )
+                except DeviceAliasConfigError:
+                    with _cache_lock:
+                        sources = _sources
+                    if sources is None:
+                        raise
+                else:
+                    sources = fresh
+            file_entries, env_entries = sources
+            merged = _build(file_entries, normalize)
             # The environment wins: a lane can re-point one spelling for a run.
-            merged.update(_parse_env(os.environ.get(ALIASES_ENV, ""), normalize))
-        except DeviceAliasConfigError:
-            with _cache_lock:
-                if _cache is not None:
-                    return _cache
-            raise
+            merged.update(_build(env_entries, normalize))
         finally:
             _reading.active = False
         with _cache_lock:
-            if _cache is not None:
-                return _cache
-            if generation == _cache_generation:
-                _cache = merged
-                return merged
-        # Forgotten (tests only) while this read was under way: read again.
+            if generation != _cache_generation:
+                continue  # forgotten (tests only) while read: read again
+            if fresh is not None:
+                if _sources is not None:
+                    continue  # another thread published first: use its sources
+                # Published only once the configuration has built, so a
+                # configuration that does not build is never frozen.
+                _sources = fresh
+            return _memo_put(normalize, merged)
 
 
 def _reset_alias_cache() -> None:
@@ -292,9 +367,10 @@ def _reset_alias_cache() -> None:
     A read already under way on another thread is not published; that
     thread reads again.
     """
-    global _cache, _cache_generation
+    global _sources, _cache_generation
     with _cache_lock:
-        _cache = None
+        _sources = None
+        _maps.clear()
         _cache_generation += 1
 
 
@@ -306,10 +382,9 @@ def fold_alias(key: str, normalize: Callable[[str], str]) -> str:
     normaliser used to read the configured hosts the same way *key* was
     produced: the spelling-only normaliser, or
     :func:`~c64_test_harness.backends.device_lock.normalize_device_host`,
-    which gives the same map (see :func:`_alias_map`). It is used only
-    by the call that reads the map; the map is built once per process,
-    with the first caller's normaliser, and a later caller's is ignored
-    (#602).
+    which gives the same map (see :func:`_alias_map`). The map a call
+    consults is always built with the *normalize* that call passed
+    (#602); only the configured sources are frozen once per process.
     """
     uid = _alias_map(normalize).get(key)
     return canonical_key_for_id(uid) if uid is not None else key
