@@ -365,6 +365,7 @@ class ViceInstanceManager:
             console=self._base_config.console,
             minimize=self._base_config.minimize,
             extra_args=list(self._base_config.extra_args),
+            joyport_io_simulation=self._base_config.joyport_io_simulation,
             disk_image=self._base_config.disk_image,
             drive_unit=self._base_config.drive_unit,
             sounddev=self._base_config.sounddev,
@@ -462,6 +463,15 @@ class ViceInstanceManager:
                 port_lock.update_vice_pid(proc.pid or 0)
             if text_port_lock is not None:
                 text_port_lock.update_vice_pid(proc.pid or 0)
+
+            # The I/O-simulation joyport device powers up with every line
+            # low (all directions and fire "pressed", measured, #558);
+            # release both ports so an instance starts idle like a real
+            # one.  Callers launching a ViceProcess themselves must do the
+            # same: inject_joystick(1, 0); inject_joystick(2, 0).
+            if cfg.joyport_io_simulation:
+                transport.inject_joystick(1, 0)
+                transport.inject_joystick(2, 0)
 
             # Program unique CS8900a MAC if ethernet is enabled
             if cfg.ethernet:

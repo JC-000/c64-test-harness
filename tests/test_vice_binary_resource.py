@@ -32,6 +32,7 @@ from c64_test_harness.backends.vice_binary import (
     RESPONSE_HEADER_SIZE,
     STX,
     BinaryViceTransport,
+    ViceJoyportNotAttachedError,
     _Response,
 )
 from c64_test_harness.transport import TransportError
@@ -434,28 +435,81 @@ class TestRegistersAvailable:
 # ---------------------------------------------------------------------------
 
 class TestInjectJoystick:
-    def test_inject_joystick_port1(self) -> None:
-        t = _make_transport()
-        with patch.object(t, "_send_and_recv", return_value=_empty_resp(CMD_JOYPORT_SET)) as mock_send:
-            t.inject_joystick(1, 0x10)
-        assert mock_send.call_args[0][0] == CMD_JOYPORT_SET
-        assert mock_send.call_args[0][1] == struct.pack("<HH", 1, 0x10)
+    """VICE's JOYPORT_SET takes a 0-based port and raw active-low CIA lines
+    for the I/O-simulation device (#558); the transport contract is 1-based
+    ports and active-high values."""
 
-    def test_inject_joystick_port2(self) -> None:
-        t = _make_transport()
-        with patch.object(t, "_send_and_recv", return_value=_empty_resp(CMD_JOYPORT_SET)) as mock_send:
-            t.inject_joystick(2, 0xABCD)
-        assert mock_send.call_args[0][1] == struct.pack("<HH", 2, 0xABCD)
+    @staticmethod
+    def _attached(t, port_devices):
+        """Fake the two JoyPortNDevice resources; returns the send mock."""
+        def fake_get(name):
+            return port_devices[name]
+        return (
+            patch.object(t, "resource_get", side_effect=fake_get),
+            patch.object(t, "_send_and_recv", return_value=_empty_resp(CMD_JOYPORT_SET)),
+        )
 
-    def test_inject_joystick_invalid_port(self) -> None:
+    def _inject(self, port, value, devices=None):
         t = _make_transport()
-        with pytest.raises(ValueError, match="port"):
-            t.inject_joystick(3, 0)
+        devices = devices or {"JoyPort1Device": 37, "JoyPort2Device": 37}
+        g, s = self._attached(t, devices)
+        with g, s as mock_send:
+            t.inject_joystick(port, value)
+        return mock_send
 
-    def test_inject_joystick_invalid_value(self) -> None:
+    def test_port1_goes_to_zero_based_port0_and_is_inverted(self) -> None:
+        m = self._inject(1, 0x10)  # fire pressed
+        assert m.call_args[0][0] == CMD_JOYPORT_SET
+        assert m.call_args[0][1] == struct.pack("<HH", 0, 0x0F)
+
+    def test_port2_goes_to_zero_based_port1_and_is_inverted(self) -> None:
+        m = self._inject(2, 0x01)  # up pressed
+        assert m.call_args[0][1] == struct.pack("<HH", 1, 0x1E)
+
+    def test_idle_value_is_all_lines_high(self) -> None:
+        assert self._inject(2, 0x00).call_args[0][1] == struct.pack("<HH", 1, 0x1F)
+
+    def test_everything_pressed_is_all_lines_low(self) -> None:
+        assert self._inject(1, 0x1F).call_args[0][1] == struct.pack("<HH", 0, 0x00)
+
+    def test_without_the_device_it_raises_naming_the_option(self) -> None:
         t = _make_transport()
-        with pytest.raises(ValueError, match="u16"):
-            t.inject_joystick(1, 0x10000)
+        g, s = self._attached(t, {"JoyPort1Device": 1, "JoyPort2Device": 37})
+        with g, s as mock_send:
+            with pytest.raises(ViceJoyportNotAttachedError, match="joyport_io_simulation"):
+                t.inject_joystick(1, 0x01)
+        mock_send.assert_not_called()
+
+    def test_the_device_is_checked_on_the_port_asked_for(self) -> None:
+        t = _make_transport()
+        g, s = self._attached(t, {"JoyPort1Device": 37, "JoyPort2Device": 1})
+        with g, s as mock_send:
+            t.inject_joystick(1, 0x01)  # port 1 has the device
+            with pytest.raises(ViceJoyportNotAttachedError):
+                t.inject_joystick(2, 0x01)
+        assert mock_send.call_count == 1
+
+    def test_error_is_a_transport_error(self) -> None:
+        assert issubclass(ViceJoyportNotAttachedError, TransportError)
+
+    def test_invalid_port(self) -> None:
+        t = _make_transport()
+        with patch.object(t, "_send_and_recv") as mock_send:
+            for bad in (0, 3, True):
+                with pytest.raises(ValueError, match="port"):
+                    t.inject_joystick(bad, 0)
+        mock_send.assert_not_called()
+
+    @pytest.mark.parametrize("bad", [0x100, 0xABCD, -1, True, 1.0])
+    def test_invalid_value_is_refused_before_anything_is_sent(self, bad) -> None:
+        t = _make_transport()
+        with patch.object(t, "_send_and_recv") as mock_send, patch.object(
+            t, "resource_get"
+        ) as mock_get:
+            with pytest.raises(ValueError, match="byte"):
+                t.inject_joystick(1, bad)
+        mock_send.assert_not_called()
+        mock_get.assert_not_called()
 
 
 class TestInjectUserport:

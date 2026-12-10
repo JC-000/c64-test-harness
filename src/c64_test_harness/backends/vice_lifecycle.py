@@ -739,6 +739,14 @@ class ViceConfig:
     #: Set True only to deliberately test config inheritance.
     load_user_config: bool = False
     extra_args: list[str] = field(default_factory=list)
+    #: Attach VICE's *joyport I/O simulation* device to both control ports
+    #: (``-controlport1device 37 -controlport2device 37``).  Required by
+    #: ``inject_joystick``: that command writes this device, and with the
+    #: default (a real joystick device) VICE accepts the write and delivers
+    #: it nowhere.  Off by default because it replaces the ports' joystick
+    #: device, so host keyboard-as-joystick input stops reaching them; the
+    #: transport refuses ``inject_joystick`` without it (#558).
+    joyport_io_simulation: bool = False
     disk_image: DiskImage | None = None
     drive_unit: int = 8
 
@@ -1347,6 +1355,9 @@ class ViceProcess:
             args += ["-soundrecarg", cfg.sound_record_file]
         if cfg.exit_screenshot is not None:
             args += ["-exitscreenshot", cfg.exit_screenshot]
+        if cfg.joyport_io_simulation:
+            # 37 = JOYPORT_ID_IO_SIMULATION (S joyport.h; enum order is frozen).
+            args += ["-controlport1device", "37", "-controlport2device", "37"]
         args += cfg.extra_args
 
         if cfg.ethernet:

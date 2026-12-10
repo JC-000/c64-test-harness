@@ -25,6 +25,31 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`inject_joystick` on VICE now works, and needs
+  `ViceConfig(joyport_io_simulation=True)`** (issue #558).
+  - *What changed:* on VICE 3.10 the call never reached the CIA: the binary
+    monitor's `JOYPORT_SET` takes a 0-based port (harness port 2 was refused
+    with error 0x01 and port 1 landed on port 2), writes a device that is not
+    attached by default, takes raw active-low lines, and refuses values
+    above 0xFF. `BinaryViceTransport.inject_joystick` now translates the
+    port, inverts bits 0-4 so the documented active-high contract holds
+    (port 2 is read at `$DC00`, port 1 at `$DC01`), refuses a value outside
+    `0..0xFF` with `ValueError` before sending, and raises the new
+    `ViceJoyportNotAttachedError` (a `TransportError`, in
+    `backends.vice_binary`, not a root export) when the port's
+    `JoyPortNDevice` resource is not the I/O-simulation device. The new
+    option attaches it to both control ports at launch
+    (`-controlport1device 37 -controlport2device 37`); it is off by default
+    and never attached behind the caller's back. `ViceInstanceManager`
+    releases both ports to idle after connecting (the device powers up with
+    every line low); a hand-launched `ViceProcess` must call
+    `inject_joystick(1, 0)` and `(2, 0)` itself.
+  - *Who is affected:* anyone calling `inject_joystick` on VICE (it was a
+    silent no-op or an error before; a u16 value such as `0xABCD` was
+    accepted and is now refused).
+  - *What to do:* launch with `joyport_io_simulation=True`. The option
+    replaces the ports' joystick device, so host-keyboard joystick emulation
+    stops reaching them.
 - **The device alias map is built with the normaliser each caller passes**
   (issue #602).
   - *What changed:* `configured_spellings`, `configured_unique_id` and

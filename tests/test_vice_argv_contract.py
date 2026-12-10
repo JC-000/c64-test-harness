@@ -230,6 +230,7 @@ CONFIG_SURFACE: dict[str, ViceConfig] = {
     "ambient-config": ViceConfig(port=6510, load_user_config=True),
     "limit-cycles": ViceConfig(port=6510, limit_cycles=1_000_000),
     "seed": ViceConfig(port=6510, seed=1234),
+    "joyport-io-simulation": ViceConfig(port=6510, joyport_io_simulation=True),
     "event-replay": ViceConfig(
         port=6510,
         event_snapshot_mode=2,
@@ -344,6 +345,7 @@ def test_a_fully_populated_config_launches(tmp_path):
         port=free_port(),
         text_monitor_port=free_port(),
         seed=99,
+        joyport_io_simulation=True,
         warp=True,
         console=True,
         sound=False,
