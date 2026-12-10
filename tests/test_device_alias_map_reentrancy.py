@@ -264,7 +264,7 @@ def test_a_racing_read_that_fails_after_publication_returns_the_published_map(
     t.start()
     try:
         assert inside.wait(BOUND)
-        published = da._alias_map(_upper_key)
+        published = da._alias_map(_lower_key)
         # The late reader is inside its parse; what it parses next is broken.
         monkeypatch.setenv("C64_DEVICE_ALIASES", "not-a-group")
     finally:
@@ -275,7 +275,7 @@ def test_a_racing_read_that_fails_after_publication_returns_the_published_map(
     assert result == [{ETH: UID, WIFI: UID}], result
 
 
-def _upper_key(h: str) -> str:
+def _lower_key(h: str) -> str:
     return h.strip().lower()
 
 
@@ -295,7 +295,7 @@ def test_racing_first_readers_all_end_up_on_the_first_published_sources(aliases,
     try:
         assert inside.wait(BOUND)  # it has read BENCH and is holding it
         path.write_text(f'[devices.{UID2}]\nhosts = ["{OTHER}"]\n')
-        first = da._alias_map(_upper_key)  # the main thread publishes the new file
+        first = da._alias_map(_lower_key)  # the main thread publishes the new file
     finally:
         go.set()
         t.join(BOUND * 2)

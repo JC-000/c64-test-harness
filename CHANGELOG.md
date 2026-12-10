@@ -34,10 +34,11 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     but each distinct normaliser now gets the map built from them with
     that normaliser (kept by the callable's identity, at most eight at a
     time, so an unhashable callable still works), so keys are never in
-    another caller's convention. A configuration that does not build is
-    not frozen: every call raises until the file is fixed. A
-    listing that conflicts only under one normaliser raises
-    `DeviceAliasConfigError` for that normaliser only.
+    another caller's convention. A configuration that fails to build on
+    the first read is not frozen, so a corrected file is picked up by the
+    next call. A listing that conflicts only under one normaliser raises
+    `DeviceAliasConfigError` for that normaliser only; a conflict that a
+    later caller's normaliser creates persists until a new process.
   - *Who is affected:* callers that pass a normaliser other than
     `normalize_device_host` or the spelling-only one (the in-repo callers
     all pass those two, which give identical maps). `bound_device_id` and
