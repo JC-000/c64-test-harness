@@ -924,6 +924,53 @@ _U64_POST_READY_SETTLE = 6.0
 
 _MISMATCH_CONTEXT_BYTES = 8
 
+#: Address ranges where the host's read-back sees ROM, not the RAM it wrote,
+#: in the default memory map (``$01`` = ``$37``, the state at ``READY.``).  A
+#: write there still lands in the RAM underneath, but a read cannot confirm it
+#: (issue #532).  ``(first, last, name)``, inclusive.
+_ROM_SHADOWED_RANGES = (
+    (0xA000, 0xBFFF, "BASIC ROM"),
+    (0xE000, 0xFFFF, "KERNAL ROM"),
+)
+
+#: The I/O window: at the default map a host write here reaches chip
+#: registers (VIC/SID/CIA/colour RAM), not RAM, so a PRG body there is refused.
+_IO_WINDOW = (0xD000, 0xDFFF)
+
+
+def _rom_shadow_plan(load_addr: int, length: int):
+    """Split a body at *load_addr* into ROM-shadowed spans.
+
+    Returns ``(io_overlap, skipped)``.  *io_overlap* is the ``(first, last)``
+    overlap with the I/O window or ``None``; *skipped* lists
+    ``(first, last, name)`` for each ROM-shadowed range the body touches,
+    clipped to the body.  Pure: no I/O.
+    """
+    if length <= 0:
+        return None, []
+    lo, hi = load_addr, min(load_addr + length - 1, 0xFFFF)
+    io = None
+    if lo <= _IO_WINDOW[1] and hi >= _IO_WINDOW[0]:
+        io = (max(lo, _IO_WINDOW[0]), min(hi, _IO_WINDOW[1]))
+    skipped = [
+        (max(lo, a), min(hi, b), name)
+        for a, b, name in _ROM_SHADOWED_RANGES
+        if lo <= b and hi >= a
+    ]
+    return io, skipped
+
+
+def _refuse_io_window_body(load_addr: int, length: int) -> None:
+    io, _ = _rom_shadow_plan(load_addr, length)
+    if io is not None:
+        raise ValueError(
+            f"PRG body at ${load_addr:04X}-${load_addr + length - 1:04X} "
+            f"reaches the I/O window (${io[0]:04X}-${io[1]:04X}): at the "
+            "default memory map a host write there hits chip registers, not "
+            "RAM, so run_prg_via_sys refuses it before writing anything "
+            "(issue #532)"
+        )
+
 
 def _body_mismatch_error(base: int, want: bytes, got: bytes) -> TransportError:
     """Build the refusal for a body read-back that differs from what was written.
@@ -1010,23 +1057,54 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     the no-reset trial was clean.
 
     Only the head is re-verified and re-written, because that is where
-    every observed clobber landed.  A final full read-back compare raises
-    on any other mismatch rather than retrying, since that would be a
+    every observed clobber landed.  A final read-back compare of every
+    span that can be read back raises on any other mismatch rather than
+    retrying, since that would be a
     different problem and a retry loop that swallowed it would look like
     it had checked.  That refusal reports the number of differing bytes
     and the first and last differing address (also as ``mismatch_count``,
     ``mismatch_first``, ``mismatch_last`` on the :class:`TransportError`),
     plus a few expected/got bytes at the first difference (see
     :func:`_body_mismatch_error` for the attributes).
+
+    Parts of the body under BASIC/KERNAL ROM are written but not read back
+    (the host's bank-0 read sees ROM there; on VICE a read of the monitor's
+    ``ram`` bank could verify them, which the transport does not do), and a
+    WARNING names them.  A body reaching the I/O window is refused with
+    ``ValueError`` before anything is written (issue #532).
     """
     from .memory import write_bytes
 
+    _refuse_io_window_body(load_addr, len(body))
+    _, skipped = _rom_shadow_plan(load_addr, len(body))
     write_bytes(transport, load_addr, body)
-    head = body[:_PRG_HEAD_VERIFY_BYTES]
+    # Offsets of the body that can be read back; the head is clipped at the
+    # first shadowed byte.
+    checked: list[tuple[int, int]] = []
+    pos = 0
+    for a, b, _name in skipped:
+        if a - load_addr > pos:
+            checked.append((pos, a - load_addr))
+        pos = b - load_addr + 1
+    if pos < len(body):
+        checked.append((pos, len(body)))
+    if skipped:
+        logger.warning(
+            "run_prg_via_sys: not verifying %s -- the host reads ROM there, "
+            "not the RAM just written (issue #532); %s",
+            ", ".join(f"${a:04X}-${b:04X} ({name})" for a, b, name in skipped),
+            "the rest of the body is still verified" if checked
+            else "nothing else in the body can be verified",
+        )
+    head_end = (
+        min(_PRG_HEAD_VERIFY_BYTES, checked[0][1])
+        if checked and checked[0][0] == 0 else 0
+    )
+    head = body[:head_end]
     quiet_after = ready_at + settle_after_ready
     give_up = max(quiet_after, time.monotonic()) + timeout
     rewrites = 0
-    while True:
+    while head:
         intact = transport.read_memory(load_addr, len(head)) == head
         now = time.monotonic()
         if intact and now >= quiet_after:
@@ -1049,12 +1127,14 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
             "run_prg_via_sys: program head at $%04X was clobbered after the "
             "reset and rewritten (%d time(s))", load_addr, rewrites,
         )
-    tail_from = len(head)
-    if len(body) > tail_from:
-        got = transport.read_memory(load_addr + tail_from, len(body) - tail_from)
-        want = body[tail_from:]
+    for seg_lo, seg_hi in checked:
+        seg_lo = max(seg_lo, len(head))
+        if seg_hi <= seg_lo:
+            continue
+        got = transport.read_memory(load_addr + seg_lo, seg_hi - seg_lo)
+        want = body[seg_lo:seg_hi]
         if got != want:
-            raise _body_mismatch_error(load_addr + tail_from, want, got)
+            raise _body_mismatch_error(load_addr + seg_lo, want, got)
 
 # The category/item names live with the other U64 config names (issue
 # #221); these aliases keep the re-PUT below reading as it did.
@@ -1176,7 +1256,8 @@ def run_prg_via_sys(
         to skip the config round-trip.
     :returns: The SYS address used.
     :raises ValueError: if *prg* is too short, or no entry point was given
-        and none could be parsed from the stub.
+        and none could be parsed from the stub, or the body reaches the I/O
+        window ``$D000-$DFFF`` (refused before any config, reset or write).
     :raises TimeoutError: if the machine never reaches ``READY.``.
     :raises TransportError: if the program never reads back intact, or if
         the body past the head read-back differs (carries ``mismatch_count``,
@@ -1184,6 +1265,12 @@ def run_prg_via_sys(
         ``mismatch_got``, ``mismatch_read_length``).  The byte total and
         ``mismatch_read_length`` cover the span after the 64-byte head, and
         bytes missing from a short read-back count as differing.
+
+    Parts of the body under ROM at the default map (BASIC ``$A000-$BFFF``,
+    KERNAL ``$E000-$FFFF``) are written but not read back: the host would
+    see ROM, not the RAM it wrote.  A WARNING names each skipped range; the
+    rest of the body keeps its full check (issue #532).  Verification
+    therefore ends before the ``SYS`` and never depends on the program.
     """
     from .keyboard import send_text
     from .memory import write_bytes
@@ -1194,6 +1281,9 @@ def run_prg_via_sys(
     refuse_bool_address(sys_addr, "run_prg_via_sys sys_addr")
     if len(prg) < 3:
         raise ValueError(f"PRG too short to contain a load address: {len(prg)} bytes")
+
+    # Before the config PUT, the reset and any write (#532).
+    _refuse_io_window_body(prg[0] | (prg[1] << 8), len(prg) - 2)
 
     transport = getattr(target, "transport", target)
 

@@ -25,6 +25,29 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`run_prg_via_sys` accepts a PRG body that reaches under ROM** (issue
+  #532).
+  - *What changed:* the parts of the body under BASIC ROM (`$A000-$BFFF`)
+    and KERNAL ROM (`$E000-$FFFF`) are written but no longer read back (a
+    bank-0 host read sees ROM there, so the check used to raise "program body mismatch
+    at $A000"). A WARNING names each skipped range; the rest of the body
+    keeps its full check, including a checked span above a skipped one
+    (`$9F00-$C100`). A body that touches the I/O window `$D000-$DFFF` is
+    refused with `ValueError` before any config PUT, reset or write. Bodies
+    entirely below `$A000` behave as before. The write path and chunking
+    are unchanged.
+  - *Who is affected:* callers whose PRG reaches `$A000` or above (they
+    used to get `TransportError`), and any that relied on a body in
+    `$D000-$DFFF` raising `TransportError` at read-back (now `ValueError`,
+    earlier).
+  - *Known limit on VICE:* the skip is a choice there, not a necessity: the
+    monitor has a `ram` bank that could verify the RAM under ROM, but the
+    transport reads bank 0 only and this is not implemented.
+  - *Not measured:* that the skipped bytes land in the RAM under ROM on a
+    device. `tests/test_run_prg_via_sys_rom_shadow_live.py` is the opt-in
+    run for that (BASIC and KERNAL legs, per-run random payload, and a
+    check that the host really reads ROM there); it has not been run.
+
 - **The device alias map is built with the normaliser each caller passes**
   (issue #602).
   - *What changed:* `configured_spellings`, `configured_unique_id` and

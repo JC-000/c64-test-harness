@@ -779,3 +779,166 @@ def test_body_long_read_counts_surplus_and_denominator_is_the_written_length() -
     assert (n["count"], n["total"]) == (3, tail_len)
     m = re.search(r"read back (\d+) of (\d+) bytes", str(e))
     assert m and (int(m[1]), int(m[2])) == (tail_len + 3, tail_len)
+
+
+# --- ROM-shadowed bodies (issue #532) --------------------------------------
+
+class _RomShadowTransport(MockTransport):
+    """Flat 64 KiB RAM; reads of BASIC/KERNAL ROM ranges and the I/O window
+    return what the CPU map shows there, never the RAM underneath."""
+
+    def __init__(self):
+        super().__init__(screen_codes=_ready_screen())
+        self.ram = bytearray(0x10000)
+        self.events: list[str] = []
+
+    def reset(self, *a, **k):
+        self.events.append("reset")
+        return super().reset(*a, **k)
+
+    def write_memory(self, addr, data, *, override=None):
+        self.events.append("write")
+        super().write_memory(addr, data, override=override)
+        self.ram[addr:addr + len(data)] = bytes(data)
+
+    def read_memory(self, addr, length):
+        out = bytearray(self.ram[addr:addr + length])
+        for i in range(len(out)):
+            a = addr + i
+            if 0xA000 <= a <= 0xBFFF or 0xE000 <= a <= 0xFFFF:
+                out[i] = 0xEE          # ROM, whatever was written
+            elif 0xD000 <= a <= 0xDFFF:
+                out[i] = 0xDD
+        return bytes(out)
+
+
+def _prg(load: int, n: int) -> bytes:
+    body = bytes((i * 7 + 1) & 0xFF for i in range(n))
+    return bytes([load & 0xFF, load >> 8]) + body
+
+
+def _sys(t, prg, **k):
+    return run_prg_via_sys(t, prg, sys_addr=2061, reset=False, **k)
+
+
+def test_body_below_a000_is_unchanged_and_fully_checked(caplog) -> None:
+    t = _RomShadowTransport()
+    with caplog.at_level("WARNING"):
+        _sys(t, _prg(0x0801, 0x2000))
+    assert bytes(t.ram[0x0801:0x2801]) == _prg(0x0801, 0x2000)[2:]
+    assert not [r for r in caplog.records if "not verifying" in r.message]
+    # a corrupted byte below $A000 is still refused
+    t2 = _RomShadowTransport()
+    orig = t2.read_memory
+    t2.read_memory = lambda a, n: bytes(
+        b ^ 1 if a + i == 0x1800 else b for i, b in enumerate(orig(a, n)))
+    with pytest.raises(TransportError, match="program body mismatch at \\$1800"):
+        _sys(t2, _prg(0x0801, 0x2000))
+
+
+def test_body_under_basic_rom_is_written_and_skipped_with_a_warning(caplog) -> None:
+    t = _RomShadowTransport()
+    prg = _prg(0x9F00, 0x0300)                    # $9F00-$A1FF
+    with caplog.at_level("WARNING"):
+        _sys(t, prg)
+    assert bytes(t.ram[0x9F00:0xA200]) == prg[2:], "bytes under ROM must be written"
+    msgs = [r.message for r in caplog.records if "not verifying" in r.message]
+    assert len(msgs) == 1 and "$A000-$A1FF (BASIC ROM)" in msgs[0]
+    assert "$9F00" not in msgs[0]
+
+
+def test_checked_spans_around_a_skipped_range_still_catch_corruption() -> None:
+    # $9F00-$C100: checked / skipped / checked ($C000-$C100 is RAM)
+    prg = _prg(0x9F00, 0x2201)
+    for bad in (0x9FF0, 0xC080):
+        t = _RomShadowTransport()
+        orig = t.read_memory
+        t.read_memory = lambda a, n, orig=orig, bad=bad: bytes(
+            b ^ 1 if a + i == bad else b for i, b in enumerate(orig(a, n)))
+        with pytest.raises(TransportError, match=f"mismatch at \\${bad:04X}"):
+            _sys(t, prg)
+    t = _RomShadowTransport()
+    _sys(t, prg)
+    assert bytes(t.ram[0x9F00:0xC101]) == prg[2:]
+
+
+def test_body_wholly_under_rom_and_ending_at_ffff(caplog) -> None:
+    t = _RomShadowTransport()
+    prg = _prg(0xE000, 0x2000)                    # $E000-$FFFF
+    with caplog.at_level("WARNING"):
+        _sys(t, prg)
+    assert bytes(t.ram[0xE000:0x10000]) == prg[2:]
+    msgs = [r.message for r in caplog.records if "not verifying" in r.message]
+    assert len(msgs) == 1 and "$E000-$FFFF (KERNAL ROM)" in msgs[0]
+
+
+def test_body_spanning_basic_rom_through_kernal_crosses_io_and_is_refused(caplog) -> None:
+    t = _RomShadowTransport()
+    with pytest.raises(ValueError, match="I/O window"):
+        _sys(t, _prg(0xA000, 0x6000))
+
+
+@pytest.mark.parametrize("load,n", [(0xCF00, 0x200), (0xD000, 1), (0xDFFF, 1),
+                                    (0xC000, 0x3000)])
+def test_body_touching_the_io_window_is_refused_before_anything_happens(
+        load, n) -> None:
+    t = _RomShadowTransport()
+    with pytest.raises(ValueError, match=r"I/O window"):
+        run_prg_via_sys(t, _prg(load, n), sys_addr=2061)   # reset=True
+    assert t.events == [], "no reset and no write before the refusal"
+    assert t.written_memory == [] and t.injected_keys == []
+
+
+def test_body_ending_just_below_the_io_window_is_accepted() -> None:
+    t = _RomShadowTransport()
+    _sys(t, _prg(0xC000, 0x1000))                  # $C000-$CFFF
+    assert bytes(t.ram[0xC000:0xD000]) == _prg(0xC000, 0x1000)[2:]
+
+
+def test_the_writer_itself_refuses_an_io_body_before_writing() -> None:
+    """Defence in depth: the verified writer is the one that writes, so it
+    must not rely on its caller having refused first."""
+    t = _RomShadowTransport()
+    with pytest.raises(ValueError, match="I/O window"):
+        _execute._write_prg_body_verified(
+            t, 0xCFF0, bytes(0x20), ready_at=time.monotonic(),
+            settle_after_ready=0.0)
+    assert t.events == []
+
+
+def test_io_window_refusal_precedes_the_cartridge_reselect_put(monkeypatch) -> None:
+    """'Before any config PUT': on a U64 the re-select GET/PUT is the first
+    thing run_prg_via_sys does, so the refusal must come first."""
+    calls: list = []
+    monkeypatch.setattr(_execute, "_is_u64_target", lambda _t: True)
+    monkeypatch.setattr(_execute, "_reselect_external_cartridge",
+                        lambda t: calls.append(t) or True)
+    t = _RomShadowTransport()
+    with pytest.raises(ValueError, match="I/O window"):
+        run_prg_via_sys(t, _prg(0xCF00, 0x200), sys_addr=2061)
+    assert calls == [] and t.events == []
+
+
+@pytest.mark.parametrize("load", [0x9FC1, 0x9FE0, 0x9FFF])
+def test_head_check_stops_at_the_first_rom_shadowed_byte(load) -> None:
+    """A load address within 64 bytes of $A000: the head must not include
+    ROM bytes, or it would rewrite and time out."""
+    t = _RomShadowTransport()
+    prg = _prg(load, 0x100)
+    run_prg_via_sys(t, prg, sys_addr=2061, reset=False, verify_timeout=0.3)
+    assert bytes(t.ram[load:0xA000]) == prg[2:2 + 0xA000 - load]
+    assert bytes(t.ram[0xA000:load + 0x100]) == prg[2 + 0xA000 - load:]
+
+
+def test_body_wholly_under_rom_says_nothing_else_is_verified(caplog) -> None:
+    t = _RomShadowTransport()
+    reads: list = []
+    orig = t.read_memory
+    t.read_memory = lambda a, n: reads.append((a, n)) or orig(a, n)
+    with caplog.at_level("WARNING"):
+        _sys(t, _prg(0xE000, 0x100))
+    msgs = [r.getMessage() for r in caplog.records if "not verifying" in r.getMessage()]
+    assert len(msgs) == 1
+    assert "nothing else in the body can be verified" in msgs[0]
+    assert "still verified" not in msgs[0]
+    assert reads == [], "a wholly shadowed body has nothing to read back"
