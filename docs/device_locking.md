@@ -155,8 +155,13 @@ spelling the holder used (`device_host`) and the folded key
   that fix this call hung on the first read in a process). What is frozen
   once per process is the configuration as written (file and
   environment); each normaliser passed gets the map built from it with
-  that normaliser, kept per normaliser (by the callable, so a fresh
-  lambda per call is rebuilt each time), and never sees another's
+  that normaliser, and never sees another's. The built maps are kept by
+  the callable's identity, at most eight at a time (oldest dropped and
+  rebuilt to the same result), so a fresh lambda per call is rebuilt on
+  each call and retains nothing past that bound. The configuration is
+  frozen only once it has built for the first caller: one that does not
+  build (a conflict, a `uid-` spelling) is not frozen, and every call
+  raises until the file is fixed
   ([#602](https://github.com/JC-000/c64-test-harness/issues/602)). A
   listing that is a conflict only under one normaliser (two spellings
   that fold together under it, listed for two devices) raises

@@ -55,6 +55,8 @@ import os
 import re
 import threading
 import time
+import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -226,9 +228,47 @@ _cache_lock = threading.Lock()
 #: The configured spellings as written, ``(file entries, env entries)``,
 #: read once per process.  Spelling normalisation is *not* part of it.
 _sources: tuple[list[_Entry], list[_Entry]] | None = None
-#: ``{normaliser: map}``: the frozen sources as seen through each normaliser
-#: a caller has passed, so no caller is handed a map built with another's.
-_maps: dict[Callable[[str], str], dict[str, str]] = {}
+#: ``{id(normaliser): (reference to it, map)}``: the frozen sources as seen
+#: through each normaliser a caller has passed, so no caller is handed a map
+#: built with another's.  Keyed by identity and checked with ``is`` (never
+#: by hash or ``==``: an unhashable callable works, and two callables that
+#: compare equal but fold differently stay apart).  Holds at most
+#: :data:`_MAPS_MAX` entries, oldest evicted; an evicted map is simply
+#: rebuilt from the frozen sources, to the same result.  The callable is
+#: held weakly where Python allows it, so a bound method's owner is not
+#: kept alive by this memo.
+_maps: OrderedDict[int, tuple[Callable[[], object], dict[str, str]]] = OrderedDict()
+_MAPS_MAX = 8
+
+
+def _ref(fn: Callable[[str], str]) -> Callable[[], object]:
+    """A callable returning *fn* while it lives (weak if it can be), else ``None``."""
+    try:
+        if hasattr(fn, "__self__") and hasattr(fn, "__func__"):
+            return weakref.WeakMethod(fn)  # type: ignore[arg-type]
+        return weakref.ref(fn)
+    except TypeError:  # not weak-referenceable (a builtin): held strongly, bounded
+        return lambda: fn
+
+
+def _memo_get(normalize: Callable[[str], str]) -> dict[str, str] | None:
+    entry = _maps.get(id(normalize))
+    if entry is not None and entry[0]() is normalize:
+        return entry[1]
+    return None
+
+
+def _memo_put(normalize: Callable[[str], str], built: dict[str, str]) -> dict[str, str]:
+    held = _memo_get(normalize)
+    if held is not None:
+        return held
+    _maps[id(normalize)] = (_ref(normalize), built)
+    _maps.move_to_end(id(normalize))
+    while len(_maps) > _MAPS_MAX:
+        _maps.popitem(last=False)
+    return built
+
+
 #: Bumped by :func:`_reset_alias_cache`, so a read that was already under
 #: way when the map was forgotten is thrown away instead of published.
 _cache_generation = 0
@@ -253,8 +293,13 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
     The returned map is the frozen sources normalised with the *caller's*
     *normalize* (#602): it is memoised per normaliser, so two callers that
     pass different normalisers each get keys in their own convention and
-    neither sees the other's.  Memoising by the callable means a fresh
-    lambda per call rebuilds each time (correct, only slower).
+    neither sees the other's.  The memo is keyed by the callable's identity
+    and holds at most :data:`_MAPS_MAX` maps (oldest evicted, rebuilt to
+    the same result when asked for again), so a fresh lambda per call
+    costs a rebuild per call and retains nothing beyond that bound.  The
+    sources are published only after the first caller's build succeeds: a
+    configuration that does not build is not frozen, and every call raises
+    until it is fixed.
 
     The sources are read and *normalize* is called with ``_cache_lock``
     **not** held; the lock covers only the publication (#557).  Two
@@ -277,11 +322,12 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
         return {}
     while True:
         with _cache_lock:
-            ready = _maps.get(normalize)
+            ready = _memo_get(normalize)
             if ready is not None:
                 return ready
             sources = _sources
             generation = _cache_generation
+        fresh = None
         _reading.active = True
         try:
             if sources is None:
@@ -296,12 +342,7 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
                     if sources is None:
                         raise
                 else:
-                    with _cache_lock:
-                        if generation != _cache_generation:
-                            continue  # forgotten (tests only) mid-read: again
-                        if _sources is None:
-                            _sources = fresh
-                        sources = _sources
+                    sources = fresh
             file_entries, env_entries = sources
             merged = _build(file_entries, normalize)
             # The environment wins: a lane can re-point one spelling for a run.
@@ -310,8 +351,14 @@ def _alias_map(normalize: Callable[[str], str]) -> dict[str, str]:
             _reading.active = False
         with _cache_lock:
             if generation != _cache_generation:
-                continue  # forgotten (tests only) while built: build again
-            return _maps.setdefault(normalize, merged)
+                continue  # forgotten (tests only) while read: read again
+            if fresh is not None:
+                if _sources is not None:
+                    continue  # another thread published first: use its sources
+                # Published only once the configuration has built, so a
+                # configuration that does not build is never frozen.
+                _sources = fresh
+            return _memo_put(normalize, merged)
 
 
 def _reset_alias_cache() -> None:

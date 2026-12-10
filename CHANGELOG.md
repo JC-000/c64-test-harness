@@ -32,7 +32,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     per process with the first caller's `normalize` and ignore every later
     caller's. The file and environment are still read once per process,
     but each distinct normaliser now gets the map built from them with
-    that normaliser, so keys are never in another caller's convention. A
+    that normaliser (kept by the callable's identity, at most eight at a
+    time, so an unhashable callable still works), so keys are never in
+    another caller's convention. A configuration that does not build is
+    not frozen: every call raises until the file is fixed. A
     listing that conflicts only under one normaliser raises
     `DeviceAliasConfigError` for that normaliser only.
   - *Who is affected:* callers that pass a normaliser other than

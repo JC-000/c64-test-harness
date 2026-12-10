@@ -758,3 +758,98 @@ def test_a_conflict_only_one_normaliser_creates_raises_only_for_it(tmp_path, mon
         assert da._alias_map(str.strip) == {"Host.lan": "abc123", "host.lan": "def456"}
     finally:
         da._reset_alias_cache()
+
+
+def test_a_configuration_that_does_not_build_is_not_frozen(tmp_path, monkeypatch):
+    f = _point_at(
+        tmp_path, monkeypatch,
+        '[devices.abc123]\nhosts = ["Host.lan"]\n[devices.def456]\nhosts = ["host.lan"]\n',
+    )
+    try:
+        for _ in range(2):  # every call raises, none is served a frozen map
+            with pytest.raises(DeviceAliasConfigError):
+                da._alias_map(dl._normalize_spelling)
+        f.write_text('[devices.abc123]\nhosts = ["Host.lan"]\n')
+        assert dl.normalize_device_host("host.lan") == "uid-abc123"
+    finally:
+        da._reset_alias_cache()
+
+
+def test_an_unhashable_normaliser_still_works(tmp_path, monkeypatch):
+    class Unhashable:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __call__(self, h: str) -> str:
+            return h.strip().upper()
+
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["192.0.2.81", "a.lan"]\n')
+    try:
+        assert da.fold_alias("A.LAN", Unhashable()) == "uid-abc123"
+    finally:
+        da._reset_alias_cache()
+
+
+def test_equal_but_different_normalisers_get_separate_maps(tmp_path, monkeypatch):
+    class Eq:
+        def __init__(self, upper: bool) -> None:
+            self.upper = upper
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Eq)
+
+        def __hash__(self) -> int:
+            return 1
+
+        def __call__(self, h: str) -> str:
+            return h.strip().upper() if self.upper else h.strip()
+
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["a.lan"]\n')
+    try:
+        assert da._alias_map(Eq(True)) == {"A.LAN": "abc123"}
+        assert da._alias_map(Eq(False)) == {"a.lan": "abc123"}
+    finally:
+        da._reset_alias_cache()
+
+
+def test_the_normaliser_memo_is_bounded_and_rebuilds_to_the_same_map(tmp_path, monkeypatch):
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["a.lan"]\n')
+    try:
+        keep = [lambda h: h.strip().upper() for _ in range(3 * da._MAPS_MAX)]
+        for fn in keep:
+            assert da._alias_map(fn) == {"A.LAN": "abc123"}
+        assert len(da._maps) <= da._MAPS_MAX
+        assert da._alias_map(keep[0]) == {"A.LAN": "abc123"}  # evicted, rebuilt
+    finally:
+        da._reset_alias_cache()
+
+
+def test_the_memo_does_not_keep_a_bound_methods_owner_alive(tmp_path, monkeypatch):
+    import gc
+    import weakref
+
+    class Owner:
+        def norm(self, h: str) -> str:
+            return h.strip().upper()
+
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["a.lan"]\n')
+    try:
+        owner = Owner()
+        probe = weakref.ref(owner)
+        assert da._alias_map(owner.norm) == {"A.LAN": "abc123"}
+        del owner
+        gc.collect()
+        assert probe() is None
+    finally:
+        da._reset_alias_cache()
+
+
+def test_a_stale_memo_entry_for_a_reused_id_is_not_served(tmp_path, monkeypatch):
+    _point_at(tmp_path, monkeypatch, '[devices.abc123]\nhosts = ["a.lan"]\n')
+    try:
+        fn = _upper
+        # What a recycled id() looks like: an entry under fn's id that belongs
+        # to another (now dead) callable.
+        da._maps[id(fn)] = (lambda: None, {"STALE": "zzz999"})
+        assert da._alias_map(fn) == {"A.LAN": "abc123"}
+    finally:
+        da._reset_alias_cache()
