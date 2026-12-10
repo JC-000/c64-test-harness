@@ -904,3 +904,41 @@ def test_the_writer_itself_refuses_an_io_body_before_writing() -> None:
             t, 0xCFF0, bytes(0x20), ready_at=time.monotonic(),
             settle_after_ready=0.0)
     assert t.events == []
+
+
+def test_io_window_refusal_precedes_the_cartridge_reselect_put(monkeypatch) -> None:
+    """'Before any config PUT': on a U64 the re-select GET/PUT is the first
+    thing run_prg_via_sys does, so the refusal must come first."""
+    calls: list = []
+    monkeypatch.setattr(_execute, "_is_u64_target", lambda _t: True)
+    monkeypatch.setattr(_execute, "_reselect_external_cartridge",
+                        lambda t: calls.append(t) or True)
+    t = _RomShadowTransport()
+    with pytest.raises(ValueError, match="I/O window"):
+        run_prg_via_sys(t, _prg(0xCF00, 0x200), sys_addr=2061)
+    assert calls == [] and t.events == []
+
+
+@pytest.mark.parametrize("load", [0x9FC1, 0x9FE0, 0x9FFF])
+def test_head_check_stops_at_the_first_rom_shadowed_byte(load) -> None:
+    """A load address within 64 bytes of $A000: the head must not include
+    ROM bytes, or it would rewrite and time out."""
+    t = _RomShadowTransport()
+    prg = _prg(load, 0x100)
+    run_prg_via_sys(t, prg, sys_addr=2061, reset=False, verify_timeout=0.3)
+    assert bytes(t.ram[load:0xA000]) == prg[2:2 + 0xA000 - load]
+    assert bytes(t.ram[0xA000:load + 0x100]) == prg[2 + 0xA000 - load:]
+
+
+def test_body_wholly_under_rom_says_nothing_else_is_verified(caplog) -> None:
+    t = _RomShadowTransport()
+    reads: list = []
+    orig = t.read_memory
+    t.read_memory = lambda a, n: reads.append((a, n)) or orig(a, n)
+    with caplog.at_level("WARNING"):
+        _sys(t, _prg(0xE000, 0x100))
+    msgs = [r.getMessage() for r in caplog.records if "not verifying" in r.getMessage()]
+    assert len(msgs) == 1
+    assert "nothing else in the body can be verified" in msgs[0]
+    assert "still verified" not in msgs[0]
+    assert reads == [], "a wholly shadowed body has nothing to read back"

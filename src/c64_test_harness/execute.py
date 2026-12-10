@@ -1057,27 +1057,27 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     the no-reset trial was clean.
 
     Only the head is re-verified and re-written, because that is where
-    every observed clobber landed.  A final full read-back compare raises
-    on any other mismatch rather than retrying, since that would be a
+    every observed clobber landed.  A final read-back compare of every
+    span that can be read back raises on any other mismatch rather than
+    retrying, since that would be a
     different problem and a retry loop that swallowed it would look like
     it had checked.  That refusal reports the number of differing bytes
     and the first and last differing address (also as ``mismatch_count``,
     ``mismatch_first``, ``mismatch_last`` on the :class:`TransportError`),
     plus a few expected/got bytes at the first difference (see
     :func:`_body_mismatch_error` for the attributes).
+
+    Parts of the body under BASIC/KERNAL ROM are written but not read back
+    (the host's bank-0 read sees ROM there; on VICE a read of the monitor's
+    ``ram`` bank could verify them, which the transport does not do), and a
+    WARNING names them.  A body reaching the I/O window is refused with
+    ``ValueError`` before anything is written (issue #532).
     """
     from .memory import write_bytes
 
     _refuse_io_window_body(load_addr, len(body))
     _, skipped = _rom_shadow_plan(load_addr, len(body))
     write_bytes(transport, load_addr, body)
-    if skipped:
-        logger.warning(
-            "run_prg_via_sys: not verifying %s -- the host reads ROM there, "
-            "not the RAM just written (issue #532); the rest of the body is "
-            "still verified",
-            ", ".join(f"${a:04X}-${b:04X} ({name})" for a, b, name in skipped),
-        )
     # Offsets of the body that can be read back; the head is clipped at the
     # first shadowed byte.
     checked: list[tuple[int, int]] = []
@@ -1088,6 +1088,14 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
         pos = b - load_addr + 1
     if pos < len(body):
         checked.append((pos, len(body)))
+    if skipped:
+        logger.warning(
+            "run_prg_via_sys: not verifying %s -- the host reads ROM there, "
+            "not the RAM just written (issue #532); %s",
+            ", ".join(f"${a:04X}-${b:04X} ({name})" for a, b, name in skipped),
+            "the rest of the body is still verified" if checked
+            else "nothing else in the body can be verified",
+        )
     head_end = (
         min(_PRG_HEAD_VERIFY_BYTES, checked[0][1])
         if checked and checked[0][0] == 0 else 0

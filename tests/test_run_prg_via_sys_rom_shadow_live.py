@@ -1,27 +1,39 @@
-"""Live U64: a PRG body that reaches under BASIC ROM arrives intact (issue #532).
+"""Live U64: PRG bodies that reach under BASIC and KERNAL ROM arrive intact (#532).
 
 ``run_prg_via_sys`` writes the whole body but cannot read back the part under
-ROM (the host sees ROM there), so it skips that range with a WARNING.  This
-module proves the skipped bytes actually landed in RAM: the PRG's own code
-banks BASIC out (``$01 = $35``), copies ``$A000-$A0FF`` -- the RAM under
-BASIC -- to ``$C200-$C2FF``, restores ``$01`` and returns to BASIC, and the
-host then reads the copy from plain RAM.
+ROM (a host read at the default map returns ROM there -- asserted below, not
+assumed), so it skips that range with a WARNING.  This module proves the
+skipped bytes actually landed in RAM: the PRG's own 6510 code banks the ROM
+out, copies the RAM underneath to plain RAM, restores ``$01`` and returns to
+BASIC, and the host reads the copy.
 
-The PRG loads at ``$9F00`` (code first, then a patterned fill running to
-``$A0FF``), so the body straddles ``$A000``: a checked span below and a
-skipped span above.  Entry is explicit (``sys_addr=0x9F00``, no BASIC stub).
+Two legs, one run each:
+
+* BASIC leg: PRG at ``$9F00`` (code, fixed filler to ``$9FFF``, then 256
+  random bytes at ``$A000-$A0FF``).  ``$01 = $36`` (BASIC out, KERNAL and I/O
+  in) so no interrupt or NMI vector goes through uninitialised RAM.
+* KERNAL leg: a second PRG of 256 random bytes at ``$E000-$E0FF``, started
+  with ``reset=False`` at the first PRG's second routine, which does SEI,
+  ``$01 = $35`` (KERNAL out), copy, ``$01 = $37``, CLI.
+
+The under-ROM bytes come from ``os.urandom`` per run: RAM under ROM is not
+cleared by a reset, so a fixed payload from an earlier run could be copied
+back and pass without this run's writes landing.
 
 Gates (all unset -> the module skips cleanly):
 
 * ``ROMSHADOW_LIVE=1`` -- master switch.
 * ``U64_HOST``         -- the device (no IPs are committed).
 
-No configuration item is written (``reselect_cartridge=False``); the machine
-is reset and RAM is written, which ``U64_HOST`` alone permits (#333).  The
-``DeviceLock`` is held by the autouse conftest guard and ``create_manager``.
+The test writes no configuration item (``reselect_cartridge=False``); the
+manager's entry baseline may reset config items to their defaults when it
+acquires the device.  The machine is reset and RAM is written, which
+``U64_HOST`` alone permits (#333).  The ``DeviceLock`` is held by the autouse
+conftest guard and ``create_manager``.
 Never: ``poweroff``, ``reboot``, ``save_config_to_flash``.
 
-Run on a U64E (not run when this was written)::
+Run on a U64E (NOT run when this was written; the 6502 bytes below are
+hand-assembled)::
 
     ROMSHADOW_LIVE=1 U64_HOST=<u64e address> \\
         ~/.local/share/c64-test-harness/venv/bin/pytest \\
@@ -48,34 +60,56 @@ pytestmark = [
 ]
 
 LOAD = 0x9F00
-END = 0x0A100                     # exclusive: body covers $9F00-$A0FF
-COPY_DST = 0xC200
-DONE = 0xC1F0                     # run counter, bumped when the copy finished
+ENTRY_BASIC = 0x9F00
+ENTRY_KERNAL = 0x9F80
+DONE_BASIC = 0xC1F0              # bumped when a leg's copy finished
+DONE_KERNAL = 0xC1F1
+DST_BASIC = 0xC200
+DST_KERNAL = 0xC300
 
-CODE = bytes([
-    0x78,                         # SEI
-    0xA9, 0x35, 0x85, 0x01,       # LDA #$35 / STA $01   (BASIC + KERNAL out)
-    0xA2, 0x00,                   # LDX #0
-    0xBD, 0x00, 0xA0,             # loop: LDA $A000,X
-    0x9D, COPY_DST & 0xFF, COPY_DST >> 8,   # STA $C200,X
-    0xE8,                         # INX
-    0xD0, 0xF7,                   # BNE loop (-9)
-    0xA9, 0x37, 0x85, 0x01,       # LDA #$37 / STA $01
-    0xEE, DONE & 0xFF, DONE >> 8,  # INC DONE
-    0x58,                         # CLI
-    0x60,                         # RTS
+CODE_BASIC = bytes([
+    0xA9, 0x36,                   # 9F00 LDA #$36   BASIC out, KERNAL/IO in
+    0x85, 0x01,                   # 9F02 STA $01
+    0xA2, 0x00,                   # 9F04 LDX #$00
+    0xBD, 0x00, 0xA0,             # 9F06 loop: LDA $A000,X
+    0x9D, 0x00, 0xC2,             # 9F09 STA $C200,X
+    0xE8,                         # 9F0C INX
+    0xD0, 0xF7,                   # 9F0D BNE loop   (-9 -> 9F06)
+    0xA9, 0x37,                   # 9F0F LDA #$37
+    0x85, 0x01,                   # 9F11 STA $01
+    0xEE, 0xF0, 0xC1,             # 9F13 INC $C1F0
+    0x60,                         # 9F16 RTS (back to BASIC's SYS)
+])
+
+CODE_KERNAL = bytes([
+    0x78,                         # 9F80 SEI        before KERNAL goes out
+    0xA9, 0x35,                   # 9F81 LDA #$35   BASIC + KERNAL out, I/O in
+    0x85, 0x01,                   # 9F83 STA $01
+    0xA2, 0x00,                   # 9F85 LDX #$00
+    0xBD, 0x00, 0xE0,             # 9F87 loop: LDA $E000,X
+    0x9D, 0x00, 0xC3,             # 9F8A STA $C300,X
+    0xE8,                         # 9F8D INX
+    0xD0, 0xF7,                   # 9F8E BNE loop   (-9 -> 9F87)
+    0xA9, 0x37,                   # 9F90 LDA #$37
+    0x85, 0x01,                   # 9F92 STA $01
+    0xEE, 0xF1, 0xC1,             # 9F94 INC $C1F1
+    0x58,                         # 9F97 CLI
+    0x60,                         # 9F98 RTS
 ])
 
 
-def _body() -> bytes:
-    out = bytearray(CODE)
-    out += bytes(0x40 - len(out))                     # pad code to $9F40
-    out += bytes((i * 13 + 5) & 0xFF for i in range(END - LOAD - len(out)))
-    return bytes(out)
+def _prg_basic(nonce: bytes) -> bytes:
+    """$9F00-$A0FF: both routines, fixed filler to $9FFF, nonce at $A000."""
+    out = bytearray(0x100)
+    out[0:len(CODE_BASIC)] = CODE_BASIC
+    out[0x80:0x80 + len(CODE_KERNAL)] = CODE_KERNAL
+    for i in range(0x90, 0x100):
+        out[i] = (i * 13 + 5) & 0xFF
+    return bytes([LOAD & 0xFF, LOAD >> 8]) + bytes(out) + nonce
 
 
-BODY = _body()
-PRG = bytes([LOAD & 0xFF, LOAD >> 8]) + BODY
+def _prg_kernal(nonce: bytes) -> bytes:
+    return bytes([0x00, 0xE0]) + nonce
 
 
 @pytest.fixture(scope="module")
@@ -85,26 +119,56 @@ def target():
             yield tgt
 
 
-def test_bytes_under_basic_rom_arrive_in_ram(target, caplog):
-    t = target.transport
-    assert len(BODY) == 0x200 and len(CODE) < 0x40
-    write_bytes(t, DONE, b"\x00")
-    with caplog.at_level(logging.WARNING):
-        run_prg_via_sys(target, PRG, sys_addr=LOAD, reselect_cartridge=False)
-    assert any("$A000-$A0FF (BASIC ROM)" in r.getMessage()
-               for r in caplog.records), "the skipped range must be logged"
-
+def _wait_done(t, addr: int) -> None:
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
-        if read_bytes(t, DONE, 1)[0] != 0:
-            break
+        if read_bytes(t, addr, 1)[0] != 0:
+            return
         time.sleep(0.25)
-    else:
-        pytest.fail("the PRG never finished its copy ($C1F0 stayed 0)")
+    pytest.fail(f"the PRG never finished its copy (${addr:04X} stayed 0)")
 
-    copied = read_bytes(t, COPY_DST, 0x100)
-    want = BODY[0xA000 - LOAD:]
-    assert copied == want, (
+
+def _first_diff(a: bytes, b: bytes) -> int:
+    return next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), -1)
+
+
+def test_bytes_under_basic_and_kernal_rom_arrive_in_ram(target, caplog):
+    t = target.transport
+    nonce_a = os.urandom(0x100)
+    nonce_e = os.urandom(0x100)
+    write_bytes(t, DONE_BASIC, b"\x00\x00")
+    write_bytes(t, DST_BASIC, bytes(0x100))
+    write_bytes(t, DST_KERNAL, bytes(0x100))
+
+    # BASIC leg (resets first)
+    with caplog.at_level(logging.WARNING):
+        run_prg_via_sys(target, _prg_basic(nonce_a), sys_addr=ENTRY_BASIC,
+                        reselect_cartridge=False)
+    assert any("$A000-$A0FF (BASIC ROM)" in r.getMessage()
+               for r in caplog.records), "the skipped range must be logged"
+    _wait_done(t, DONE_BASIC)
+    # The premise: a bodyless host read at the default map sees ROM, not the
+    # nonce that was just written there.
+    host_a = read_bytes(t, 0xA000, 0x100)
+    assert host_a != nonce_a, "host read of $A000 returned the payload: no ROM shadow"
+    copied = read_bytes(t, DST_BASIC, 0x100)
+    assert copied == nonce_a, (
         "bytes written under BASIC ROM did not arrive in RAM: first "
-        f"difference at offset {next(i for i in range(256) if copied[i] != want[i])}"
+        f"difference at offset {_first_diff(copied, nonce_a)}"
+    )
+
+    # KERNAL leg: new body at $E000, started in the first PRG's second routine
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        run_prg_via_sys(target, _prg_kernal(nonce_e), sys_addr=ENTRY_KERNAL,
+                        reset=False, reselect_cartridge=False)
+    assert any("$E000-$E0FF (KERNAL ROM)" in r.getMessage()
+               for r in caplog.records)
+    _wait_done(t, DONE_KERNAL)
+    host_e = read_bytes(t, 0xE000, 0x100)
+    assert host_e != nonce_e, "host read of $E000 returned the payload: no ROM shadow"
+    copied = read_bytes(t, DST_KERNAL, 0x100)
+    assert copied == nonce_e, (
+        "bytes written under KERNAL ROM did not arrive in RAM: first "
+        f"difference at offset {_first_diff(copied, nonce_e)}"
     )
