@@ -1,0 +1,91 @@
+"""Live check of the runtime time-zone helpers (#631). Not run by default.
+
+Sets ``Network Settings`` / ``TimeZone`` to the recommended UTC+0 zone,
+reads it back, and puts the previous value back. Memory-only: it never
+saves to flash and never restarts anything (the guarded flash save needs a
+bench restart step and has no live test here).
+
+Gates (everything unset -> skips cleanly):
+
+* ``TIME_ZONE_LIVE=1``   -- master switch.
+* ``U64_HOST``           -- device host.
+* ``U64_PASSWORD``       -- optional.
+* ``U64_ALLOW_MUTATE=1`` -- required: it writes a config item.
+* ``TIME_ZONE_UCI_LIVE=1`` -- additionally, for the UCI clock read: it needs
+  the Command Interface already enabled and the machine at a BASIC prompt
+  (nothing here enables or resets anything).
+
+Applying the zone restarts SNTP only (``NetworkConfig::effectuate_settings``,
+source-read); it does not touch the network link.
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from c64_test_harness.backends.device_lock import DeviceLock, DeviceLockTimeout
+from c64_test_harness.backends.ultimate64_client import Ultimate64Client
+from c64_test_harness.backends.ultimate64_time import (
+    RECOMMENDED_UTC_TIME_ZONE,
+    TIME_ZONE_CATEGORY,
+    TIME_ZONE_ITEM,
+    get_time_zone,
+    time_zone,
+    uci_get_device_time,
+)
+from live_fixture_teardown import raise_teardown_failures, teardown_then_release
+
+_LIVE = os.environ.get("TIME_ZONE_LIVE")
+_HOST = os.environ.get("U64_HOST")
+_PW = os.environ.get("U64_PASSWORD")
+_ALLOW_MUTATE = os.environ.get("U64_ALLOW_MUTATE")
+
+pytestmark = [
+    pytest.mark.skipif(not _LIVE, reason="TIME_ZONE_LIVE not set"),
+    pytest.mark.skipif(not _HOST, reason="U64_HOST not set"),
+    pytest.mark.skipif(not _ALLOW_MUTATE, reason="U64_ALLOW_MUTATE not set"),
+]
+
+
+@pytest.fixture(scope="module")
+def client() -> Ultimate64Client:
+    assert _HOST is not None
+    lock = DeviceLock(_HOST, allow_nested=True)
+    try:
+        lock.acquire_or_raise(timeout=120.0, progress_window=60.0)
+    except DeviceLockTimeout as exc:
+        pytest.skip(str(exc))
+    c = None
+    try:
+        c = Ultimate64Client(host=_HOST, password=_PW, timeout=10.0)
+        yield c
+    finally:
+        steps = [] if c is None else [("client.close()", c.close)]
+        failures = teardown_then_release(steps, lock.release)
+    raise_teardown_failures("client teardown", failures)
+
+
+def test_set_read_back_and_restore(client: Ultimate64Client) -> None:
+    before = get_time_zone(client)
+    values = client.get_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM)["values"]
+    # A target different from the one found, so the test proves a change.
+    target = (RECOMMENDED_UTC_TIME_ZONE if before != RECOMMENDED_UTC_TIME_ZONE
+              else next(v for v in values if v != before))
+    with time_zone(client, target) as stored:
+        assert stored == target
+        assert get_time_zone(client) == target != before
+    assert get_time_zone(client) == before
+
+
+@pytest.mark.skipif(not os.environ.get("TIME_ZONE_UCI_LIVE"),
+                    reason="TIME_ZONE_UCI_LIVE not set")
+def test_uci_clock_read_is_plausible(client: Ultimate64Client) -> None:
+    from c64_test_harness.backends.ultimate64 import Ultimate64Transport
+
+    t = Ultimate64Transport(host=_HOST, password=_PW, timeout=10.0)
+    try:
+        now = uci_get_device_time(t)
+    finally:
+        t.close()
+    assert 2020 <= now.year <= 2100  # parses and is not an unset RTC's 1980

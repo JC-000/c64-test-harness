@@ -11,6 +11,7 @@ to hold the device's `DeviceLock` for the whole call, and cost zero
 | `Ultimate64RemoteMenu.flash_esp` (#575) | `backends/ultimate64_remote_menu.py`, CLI `tools/flash_esp.py` | The ESP32 WiFi module's own flash, from a `.esp` image you supply. U64E only. |
 | `flash_firmware` (#561) | `backends/ultimate64_firmware_flash.py` | The firmware, from an update image you supply, and optionally ROMs in `/Flash/roms`. |
 | `save_config_item_to_flash` (#559) | `backends/ultimate64_flash.py` | One config key, and only when it is the only RAM-vs-flash difference. Contract in the c64-test skill's `REFERENCE.md`. |
+| `save_time_zone_to_flash` (#631) | `backends/ultimate64_time.py` | `Network Settings > TimeZone` only, via a caller-supplied restart-from-flash before and after. Contract in the module docstring. |
 
 The API contract (every parameter and error) is in
 `.claude/skills/c64-test/REFERENCE.md`. The short worked patterns are in
@@ -419,9 +420,10 @@ Not yet run live: the U64E, prompting (`dev`) and `official` images, the
 ## Saving one config key to flash
 
 `save_config_item_to_flash(client, category, item, value, *, dry_run=False)`
-is the only sanctioned config save in the harness.
+is the only sanctioned arbitrary-key config save in the harness; the time zone has its own (`save_time_zone_to_flash`, below).
 (`Ultimate64Client.save_config_to_flash` is public, but it saves every
-dirty store, and nothing in the harness calls it except this function.)
+dirty store, and the harness calls it only from this function and from
+`save_time_zone_to_flash`.)
 Its job is to
 put back a key that a run persisted. It refuses unless that key is the only
 RAM-vs-flash difference among the stores it can compare. Reading flash means
@@ -938,3 +940,50 @@ dark box); a restore that loads nothing because the U64 already reports
 the baseline; `baseline_first`; a failed load with the restore that follows
 it; an interrupt; and a lock-shell parent. Those rest on the stand-in
 tests.
+
+## Time zone save (#631)
+
+`save_time_zone_to_flash(client, zone, *, restart_from_flash, dry_run=False)`
+exists because `save_config_item_to_flash` refuses `Network Settings`
+(comparing it needs a load from flash, which a differing Network Password
+can turn into a lock-out). It never loads. The caller's restart reloads RAM
+from flash, and **the harness proves each restart happened**: it writes a
+marker zone into RAM first and requires the reload to have removed it (a
+no-op or merely issued restart is refused with
+`TimeZoneRestartNotObservedError`, nothing saved; after the save, a restart
+that did not happen is an error that says the save was issued). It reads
+`unique_id` before the first restart and requires the same id after every
+wait. From the first wait until the save, it uses only bodyless config
+requests through a restricted client view (this guards the function's own
+calls only). It reports items that differ from default, sets the zone, saves
+that category only, restarts and reads the zone back. Every failure after the
+save verb was sent says so (`save_issued=True`, with `flash` and `ram`
+fields). A bench script calls it under the `DeviceLock`:
+
+```python
+with DeviceLock(host):
+    client = Ultimate64Client(host)
+    result = save_time_zone_to_flash(
+        client, RECOMMENDED_UTC_TIME_ZONE,
+        restart_from_flash=my_power_cycle_and_wait_for_boot,
+        dry_run=True)   # then again with dry_run=False
+```
+
+The harness has no restart of its own and no public helper for a menu
+"Power Cycle" action (`Ultimate64RemoteMenu.run_task` opens only the
+categories in `TASK_CATEGORIES`), so the step is the caller's: whatever power-cycles
+the device (a switched outlet, the device's own menu action driven by the
+caller) and returns once it has gone down and reloaded. `reboot()` does not
+reload configuration.
+
+Limits: the restricted view does not stop another thread of the same
+process, which also counts as holding the lock, from sending an
+attachment-creating request mid-sequence; on a leak-prone grade that can
+trigger the hygiene's FTP enable, a `Network Settings` write that the save
+would then persist. Run nothing else against the device during the call. The
+restarts discard every unsaved RAM change in every category.
+
+Firmware facts were read at upstream master (December 2026); the time zone
+table was rewritten upstream in October 2026, so on older builds the UTC+0
+entry's rule differs and its behaviour is not established. Not run on a
+device.

@@ -221,178 +221,25 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
-- `.claude/skills/c64-test/EXPORTS.md`: a generated list of every root export
-  (name in `c64_test_harness.__all__`: kind, defining module, one-line
-  summary), written by `scripts/gen_exports_table.py --write` (`--check`
-  reports a stale file; a test fails when its list of names differs from
-  `__all__`). No behaviour change.
-- `run_prg_via_sys`'s body read-back refusal now reports how much differs (issue
-  #540, diagnostic half): the number of differing bytes, the first and last
-  differing address and a few expected/got bytes at the first difference,
-  also as `mismatch_count`, `mismatch_first`, `mismatch_last`,
-  `mismatch_expected`, `mismatch_got` and `mismatch_read_length` on the
-  `TransportError`; a short read says "read back X of Y bytes". Type and
-  the leading message text are unchanged.
-- `bound_device_id(host, *, normalize=None)` (package root and
-  `backends.device_lock`; issue #592): the upper-case `unique_id` the
-  offline alias map binds a host to, or `None` for an unlisted host. No
-  device traffic. The bench scripts (`jtag_load`, `ram_run_u64`,
-  `blaster_load_u64`, `volatile_load`, `power_outlet`) now resolve a host
-  through it instead of six separate copies (`scripts/_u64_host.py` keeps
-  one fallback for a harness tree from before #592, pinned to the helper by
-  a test); their errors are unchanged, except that the empty spelling
-  `uid-` is now unbound (`None`; it returned `''`), so `volatile_restore`
-  on it reports stage `binding` where it reported `baseline`. A spelling
-  already of the form `uid-<id>` passes through whether or not the map
-  lists it. A script run with `C64_HARNESS_SRC` naming a harness tree from
-  before this helper (v0.15.0 included) still imports and computes the same
-  answer itself (`scripts/_u64_host.py`).
-- The REU to and from a file on an Ultimate's storage, through the UCI
-  control target's `LOAD_REU` / `SAVE_REU` (issue #607): `build_reu_load`,
-  `build_reu_save`, `uci_reu_load`, `uci_reu_save` (`UCIReuReply`,
-  `UCIReuError`, `CTRL_CMD_LOAD_REU`, `CTRL_CMD_SAVE_REU`), and
-  `reu_save_to_file` / `reu_load_from_file` (`Ultimate64ReuFileError`,
-  `reu_backup_path`, `REU_IMAGE_PATH_MAX`), which point the firmware's
-  `REU Preload Image` config item at the file for the call and move the
-  file with `storage_*`. Built from the firmware source. Live module
-  `tests/test_uci_reu_file_live.py` (`UCI_REU_FILE_LIVE=1`,
-  `UCI_REU_FILE_DIR`, `U64_ALLOW_MUTATE=1`): run on an Ultimate 64 Elite
-  running upstream GideonZ/1541ultimate master 9709c50b2 unmodified (it
-  reports 3.15a), 2026-11-30, n=2 runs, all passed and none skipped, with a
-  128 KB REU. Not run on a C64 Ultimate, on a released firmware build, at
-  another REU size or with a non-zero `REU Preload Offset`.
-  `extract_reu_contents` and `Snapshot` are unchanged. See
-  `docs/uci_networking.md` § "The REU to and from a file".
-- The firmware input route, `GET` / `POST /v1/machine:input` (PR #608, issue #605;
-  upstream GideonZ/1541ultimate#698), on `Ultimate64Client`:
-  `get_input_state`, `send_input_events`, `joystick_press` /
-  `joystick_release` / `joystick_tap` (ports 1 and 2; up, down, left, right,
-  fire, fire2, fire3), `keyboard_press` / `keyboard_release` /
-  `keyboard_tap` (named matrix keys and `restore`) and `input_release_all`.
-  By source, keyboard events go to the Ultimate menu while it is open, not
-  to the C64.
-  Batches are validated locally (`ValueError`, nothing sent). A firmware
-  build without the route raises `Ultimate64RouteUnavailableError` (the
-  #606 error, by the same test: a 404 without the API's JSON envelope; on
-  the POST it is confirmed with one bodyless GET, so a degraded POST path
-  is not called a missing route). Hardware without the block that drives
-  the lines (HTTP 501) raises the new `Ultimate64InputUnavailableError`,
-  which is not a subclass of it. `Ultimate64RouteUnavailableError` now
-  survives pickling. New module
-  `c64_test_harness.backends.ultimate64_input` with the vocabulary, event
-  builders, `input_session` (a context manager that sends `release_all` on
-  entry and exit, because a press persists on the device until released),
-  `input_release_all_or_reset` (release, or reset the machine when the
-  release is refused: for teardown, and only while this process holds the
-  device's `DeviceLock`),
-  and the read-backs `read_joystick_cia` (`$DC00`/`$DC01`) and
-  `read_joystick_pots` (SID POT X/Y per port) with `decode_pot_buttons`.
-  Package-root exports: `Ultimate64InputUnavailableError`, `input_session`,
-  `read_joystick_cia`, `read_joystick_pots`, `JoystickCiaRead`. The POST is
-  counted as a `/Temp` attachment, so on leak-prone firmware it needs the
-  `DeviceLock` like every body-carrying call. Mouse events are refused
-  locally for now. Live module `tests/test_input_route_live.py`
-  (`INPUT_ROUTE_LIVE=1`): run on an Ultimate 64 Elite running upstream
-  GideonZ/1541ultimate master 9709c50b2 unmodified (it reports 3.15a),
-  2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64
-  Ultimate, on a released firmware build, with swapped ports, or against
-  a build without the route. `inject_joystick` is unchanged.
-- `Ultimate64Client.get_menu_screen()` and `get_heap_stats()` (PR #609,
-  landed through #608; issue #606): `GET /v1/machine:menu_screen` as a `MenuScreen` (the Ultimate
-  menu's 40 by 25 character and colour cells, with decoded text rows), or
-  `None` while the firmware has no menu screen to return, and
-  `GET /v1/machine:heap` as `HeapStats(free, min_ever_free, total)`. Both
-  are bodyless GETs and cost no `/Temp` attachment. A build without the
-  route raises the new `Ultimate64RouteUnavailableError` (an
-  `Ultimate64Error`), told apart from the menu route's own 404 by the
-  response body. All three names are package-root exports. Both routes are
-  in firmware v3.15 (upstream GideonZ/1541ultimate #703 and #766), so the
-  error means older firmware. `HeapStats.free` does not reflect `/Temp`
-  occupancy. Response shapes are read from upstream firmware source; the
-  live module
-  `tests/test_menu_screen_heap_live.py` (`MENU_HEAP_LIVE=1`) ran on an
-  Ultimate 64 Elite running upstream master 9709c50b2 unmodified,
-  2026-11-30, n=2 runs, all passed and none skipped (heap figures ordered;
-  the menu screen followed the menu button with Interface Type Freeze).
-  Not run on a C64 Ultimate, a released firmware build, the Overlay
-  interface type, or a build without the routes.
-- `scripts/blaster_load_u64.py`: a volatile (no flash write) reload of a
-  U64-line application over JTAG through a USB-Blaster-compatible adapter
-  (PR #586).
-- `scripts/volatile_load.py`: one volatile firmware load for both Ultimate
-  products, with `volatile_load`, `volatile_restore` and `volatile_session`
-  (PR #588).
-- Examples, docs and test fixtures use documentation addresses or
-  `<device>` / `<host>` placeholders (PR #581).
-- Tape on an Ultimate, driven through the Telnet Remote Menu (PR #589,
-  issue #584): `tape_require_supported`, `tape_status`,
-  `tape_capture` (a context manager, `TapeCaptureSession`: it records the
-  cassette write line to a named `.tap`, starting on entry and finishing on
-  exit on one Remote Menu session that stays open in between, because of
-  GideonZ/1541ultimate#1166, and is closed only once nothing records
-  behind it; a session that is gone raises `TapeCaptureSessionLostError`,
-  one the driver cannot drive further is left open and raises
-  `TapeCaptureSessionStuckError`, and no other session finishes for either
-  (`tape_capture_in_progress(host)` returns a capture this process still
-  holds; two recovery calls live in `c64_test_harness.backends.ultimate64_tape`
-  only and are not package-root exports: `tape_abandon_left_open(host)` and
-  the driver method `Ultimate64TapeMenu.finish_orphaned_capture()`); the
-  recorder's "Error during tape capture." popup is answered and raised as
-  `TapeCaptureFailedError`), `tape_play` / `tape_stop`, and
-  `tape_load_and_verify` (type `LOAD`, start the tape, wait the load out,
-  check the program), with `Ultimate64TapeMenu`, the result types
-  `TapeStatus`, `TapeCaptureResult`, `TapePlayResult` and
-  `TapeLoadResult`, and the errors `TapeUnsupportedError`,
-  `TapeCaptureNotOfferedError`, `TapeCaptureNotStoppedError` and
-  `TapeMenuRejectedError`. Every one needs the caller to hold the
-  `DeviceLock`, and a capture never targets `/Temp` or `/Flash`. TAP file
-  helpers and a cassette-port stimulus that need no device: `build_tap`,
-  `build_tap_from_prg`, `parse_tap`, `decode_tap_blocks`, `TapFile`,
-  `TapeBlock`, `tape_test_program`, `build_tape_pulse_stimulus`,
-  `run_tape_stimulus`, `start_tape_stimulus` / `TapeStimulusRun` (start a
-  stimulus built with `lead_in_units` before a capture, so that no memory
-  write falls inside it, and read its result after), `TapeStimulus`,
-  `CASSETTE_BUFFER` and `cassette_buffer_reserved`. No existing behaviour
-  changes. Evidence grade: menu names and recorder behaviour are read from
-  firmware source. The live module (`TAPE_LIVE=1`, `U64_HOST`, and
-  `TAPE_LIVE_DIR`, the device directory it may create its own subdirectory
-  in) ran on an Ultimate 64 Elite on 2026-11-30, n=2: 5 passed each time,
-  on a work-in-progress firmware build carrying the fix from
-  GideonZ/1541ultimate#1167, loaded into RAM; a capture was started and
-  finished on one session and a played `.tap` loaded. It also ran,
-  unchanged, on a C64 Ultimate on 2026-11-30, n=2: 5 passed each time, on
-  the head of GideonZ/1541ultimate#1167 (commit `2e9ef87fb`), unmodified
-  and loaded into RAM, which is a development build and not released C64
-  Ultimate firmware. Not run on any released firmware (the C64 Ultimate's
-  1.1.0 included) or on any firmware without #1167. See `docs/tape.md`.
-- `tape_capture_cancel(host, directory)`: opens Tape > "Capture save to
-  TAP", cancels at the name prompt, and then requires from a fresh
-  connection that no capture is running and that the directory holds no
-  new name (`TapeCancelResult`, `TapeCancelVerifyError`). Nothing is typed
-  and nothing is recorded (PR #596, issue #594). Run once on a device
-  (2026-11-29, n=1, Ultimate 64 Elite), and since by the live module's
-  cancel test in the runs above. See `docs/tape.md`.
-- `uci_control_command(transport, cmd, params=b"")`: sends one command to
-  the UCI control target and returns its status string and reply data
-  (`UCIControlReply`). It needs the `DeviceLock` and an Ultimate transport
-  (`UCILockError`). Only the target's identify command
-  (`CTRL_CMD_IDENTIFY`) is named and sent by default; any other needs
-  `allow_unlisted=True` and is the caller's responsibility. A reply longer
-  than 255 bytes raises `UCIError`. `build_uci_command` gains a
-  keyword-only `count_reply_overflow`, off by default, so the routines it
-  built before are byte for byte the same (PR #596, issue #594). Run once
-  on a device (2026-11-29, n=1, Ultimate 64 Elite). On firmware without
-  GideonZ/1541ultimate#1167, a control-target command that acts on the tape
-  recorder must not follow a capture or cancel made over a Remote Menu
-  session that has closed (GideonZ/1541ultimate#1166). See
-  `docs/uci_networking.md`.
-
-## 0.15.0 (tag `v0.15.0`, 2026-11-21)
-
-Compared with `v0.14.0`.
-
-### Behaviour changes
-
+- **Device time zone helpers and a guarded flash save of the zone** (issue
+  #631, `backends/ultimate64_time.py`, 14 root exports). `get_time_zone`,
+  `set_time_zone` (validated against the device's own list) and the
+  `time_zone(client, zone)` context manager (restores what it found, never
+  masks the body's exception) are bodyless per-item config calls.
+  `RECOMMENDED_UTC_TIME_ZONE` is `"Iceland"` (UTC+0 with no daylight saving
+  at upstream master, December 2026; there is no `UTC` entry; the zone table
+  was rewritten upstream in October 2026, so older builds are not
+  established). `uci_get_device_time(transport)` reads the clock through UCI
+  DOS `GET_TIME` (source-read, unmeasured). `save_time_zone_to_flash(client,
+  zone, *, restart_from_flash, dry_run=False)` is a second, narrow exception
+  to "nothing saves to flash": the caller supplies the restart (the harness
+  has none); each restart is proven with a marker zone, the device's
+  `unique_id` is checked after every wait, only bodyless config requests are
+  sent, the `Network Settings` category alone is saved, and the zone is read
+  back after a second observed restart. Failures after the save verb was
+  sent carry `save_issued=True`. `save_config_item_to_flash` is unchanged.
+  Not run on any device: a device run per generation is needed before the
+  save is called supported.
 - **`flash_firmware()` and `operator_instruction()` require
   `reformat_flash_disk`** (PR #569, 0a1fb69).
   - *What changed:* both gained a keyword-only `reformat_flash_disk`
