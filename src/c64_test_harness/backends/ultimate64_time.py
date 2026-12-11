@@ -460,7 +460,7 @@ def save_time_zone_to_flash(
                         TimeZoneSaveError,
                         f"the device answers HTTP {getattr(e, 'status', '401/403')} after "
                         "the restart: flash probably holds a different Network "
-                        "Password than this client's. Nothing further was sent",
+                        "Password than this client's",
                     ) from e
                 last = e
             except OSError as e:
@@ -479,7 +479,7 @@ def save_time_zone_to_flash(
                 raise fail(
                     TimeZoneSaveError,
                     f"the device did not answer within {restart_timeout} s after the "
-                    f"restart (last error: {last!r}); nothing further was sent",
+                    f"restart (last error: {last!r})",
                 ) from last
             time.sleep(poll_interval)
 
@@ -507,6 +507,7 @@ def save_time_zone_to_flash(
         restart()
         previous = get_time_zone(c)  # type: ignore[arg-type]
         if previous == m1:  # ambiguous: flash may hold the marker
+            read1 = previous
             m2 = _marker(values, m1, found) or _marker(values, m1)
             if m2 is None:
                 raise fail(TimeZoneRestartNotObservedError,
@@ -517,20 +518,21 @@ def save_time_zone_to_flash(
             if previous == m2:
                 raise fail(
                     TimeZoneRestartNotObservedError,
-                    "restart step did not reload configuration from flash: two "
-                    f"different marker zones ({m1!r}, {m2!r}) both survived it. "
-                    "Nothing was saved",
+                    "restart step did not reload configuration from flash: after the "
+                    f"first marker {m1!r} the zone read {read1!r}, after the second "
+                    f"marker {m2!r} it read {previous!r}. Nothing was saved",
                 )
     except TimeZoneDeviceChangedError:
         raise
-    except TimeZoneRestartNotObservedError as e:
+    except TimeZoneSaveError as e:
         e.ram = best_effort_put_back(found)
         raise
-    except TimeZoneSaveError:
-        raise
     except Ultimate64Error as e:
-        raise fail(TimeZoneSaveRefusedError,
-                   f"a request before the save failed ({e}); nothing was saved") from e
+        note = best_effort_put_back(found)
+        err = fail(TimeZoneSaveRefusedError,
+                   f"a request before the save failed ({e}); nothing was saved; {note}",
+                   ram=note)
+        raise err from e
 
     result = TimeZoneSaveResult(
         previous=previous, new=new, dry_run=dry_run,
@@ -596,11 +598,13 @@ def save_time_zone_to_flash(
     except Exception as e:
         raise fail(TimeZoneSaveError, f"the check after the save failed ({e!r})") from e
     if marker is not None and actual == marker:
-        raise fail(
+        err = fail(
             TimeZoneRestartNotObservedError,
             f"the second restart did not happen (marker zone {marker!r} still in "
             "RAM); the read-back proves nothing",
         )
+        err.ram = best_effort_put_back(new)
+        raise err
     if actual != new:
         raise fail(
             TimeZoneSaveVerifyError,

@@ -59,10 +59,10 @@ def _resp(obj):
     return R()
 
 
-def _initial() -> dict:
+def _initial(zones=None) -> dict:
     return {
         NET: {
-            TZ: {"values": ZONES, "default": "Western Europe", "current": "Western Europe"},
+            TZ: {"values": list(zones or ZONES), "default": "Western Europe", "current": "Western Europe"},
             "FTP File Service": {"values": EN_DIS, "default": "Enabled", "current": "Enabled"},
             "Network Password": {"default": "", "current": ""},
         },
@@ -91,8 +91,9 @@ class _FakeDevice:
 
     def __init__(self, *, flash_overrides=None, tz_rewrite=None, reject_put_values=(),
                  save_noop=False, save_raises=False, save_written=None, down_from=None,
-                 uid_change_from=None, auth_from=None, uid="ID1") -> None:
-        self.items = _initial()
+                 uid_change_from=None, auth_from=None, uid="ID1", zones=None, info_500=0) -> None:
+        self.items = _initial(zones)
+        self.info_500 = info_500
         self.flash = {c: {i: m["current"] for i, m in it.items()}
                       for c, it in self.items.items()}
         for (c, i), v in (flash_overrides or {}).items():
@@ -140,6 +141,9 @@ class _FakeDevice:
         if path == "/v1/info":
             if self._down():
                 raise urllib.error.URLError("down")
+            if self.info_500 > 0 and self.restarts >= 1:
+                self.info_500 -= 1
+                raise urllib.error.HTTPError(req.full_url, 500, "Oops", {}, None)
             if self.auth_from is not None and self.restarts >= self.auth_from:
                 raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
             info = {"product": "fake", "errors": []}
@@ -419,6 +423,50 @@ def test_first_restart_raising_is_a_save_error_with_nothing_issued(locked):
     assert _no_save_verb(dev)
 
 
+def test_first_restart_raising_puts_the_found_zone_back_and_says_so(locked):
+    dev = _FakeDevice()
+
+    def boom():
+        raise RuntimeError("jtag gone")
+
+    with pytest.raises(TimeZoneSaveError) as e:
+        _save(dev, restart_from_flash=boom)
+    assert dev.ram()[NET][TZ] == "Western Europe"  # marker 1 is not left behind
+    assert "put back" in e.value.ram and "could not" not in e.value.ram
+
+
+def test_first_restart_putback_failure_is_reported_truthfully(locked):
+    dev = _FakeDevice(reject_put_values={"Western Europe"})
+
+    def boom():
+        raise RuntimeError("jtag gone")
+
+    with pytest.raises(TimeZoneSaveError) as e:
+        _save(dev, restart_from_flash=boom)
+    assert "could not be put back" in e.value.ram
+
+
+def test_marker_write_that_lands_but_fails_verify_puts_the_found_zone_back(locked):
+    dev = _FakeDevice(tz_rewrite={"Hawaii": "UK"})  # Hawaii is the first marker
+    with pytest.raises(TimeZoneSaveRefusedError) as e:
+        _save(dev)
+    assert dev.ram()[NET][TZ] == "Western Europe" and "put back" in e.value.ram
+    assert dev.restarts == 0 and _no_save_verb(dev)
+
+
+def test_non_auth_http_error_during_the_wait_keeps_waiting(locked):
+    dev = _FakeDevice(info_500=3)
+    r = _save(dev, restart_timeout=5.0)
+    assert r.saved and r.verified
+
+
+def test_too_few_zones_for_the_marker_protocol_refuses_before_any_write(locked):
+    dev = _FakeDevice(zones=["Iceland"], flash_overrides={(NET, TZ): "Iceland"})
+    with pytest.raises(TimeZoneSaveRefusedError):
+        _save(dev)
+    assert dev.writes() == [] and dev.restarts == 0
+
+
 def test_save_refused_when_another_device_answers_after_the_first_restart(locked):
     dev = _FakeDevice(uid_change_from=1)
     with pytest.raises(TimeZoneDeviceChangedError) as e:
@@ -438,6 +486,7 @@ def test_noop_restart_is_refused_and_ram_drift_is_not_persisted(locked):
     with pytest.raises(TimeZoneRestartNotObservedError) as e:
         _save(dev, restart_from_flash=lambda: None)
     assert "did not reload configuration from flash" in str(e.value)
+    assert "the zone read 'Hawaii'" in str(e.value) and "it read 'Iceland'" in str(e.value)
     assert not e.value.save_issued
     assert dev.flash == flash_before and _no_save_verb(dev)
     assert dev.ram()[NET][TZ] == "Western Europe"  # the zone found was put back
@@ -484,6 +533,7 @@ def test_second_restart_that_did_not_happen_is_an_error_stating_the_save_was_iss
         _save(dev, restart_from_flash=once_then_noop)
     assert e.value.save_issued and "WAS sent" in str(e.value)
     assert dev.flash[NET][TZ] == "Iceland"  # the save did land
+    assert dev.ram()[NET][TZ] == "Iceland" and "put back" in e.value.ram  # RAM matches flash
 
 
 def test_order_and_no_body_anywhere(locked):
@@ -529,7 +579,7 @@ def test_dry_run_putback_failure_says_ram_is_left_on_the_new_zone(locked):
     assert dev.ram()[NET][TZ] == "Iceland" and _no_save_verb(dev)
 
 
-def test_failed_set_puts_the_found_zone_back_and_refuses(locked):
+def test_failed_set_puts_the_previous_zone_back_and_refuses(locked):
     dev = _japan(tz_rewrite={"Iceland": "UK"})  # the PUT lands, the read-back differs
     with pytest.raises(TimeZoneSaveRefusedError):
         _save(dev)
