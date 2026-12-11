@@ -221,6 +221,22 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- **Device time zone helpers and a guarded flash save of the zone** (issue
+  #631, `backends/ultimate64_time.py`, root exports). `get_time_zone`,
+  `set_time_zone` (validated against the device's own list; `ValueError`
+  naming the valid values) and the `time_zone(client, zone)` context
+  manager (restores the previous zone, never masks the body's exception) are
+  bodyless per-item config calls, zero `/Temp` attachments.
+  `RECOMMENDED_UTC_TIME_ZONE` is `"Iceland"` (UTC+0, no daylight saving;
+  there is no `UTC` entry). `uci_get_device_time(transport)` reads the
+  clock through UCI DOS `GET_TIME` (source-read, not run on a device).
+  `save_time_zone_to_flash(client, zone, *, restart_from_flash, dry_run=False)`
+  is a second, narrow exception to "nothing saves to flash": the caller
+  supplies the restart, the harness sends only bodyless config requests from
+  the restart until the save, saves the `Network Settings` category only,
+  restarts again and reads the zone back. `save_config_item_to_flash` is
+  unchanged. Not run on any device: a device run per generation is needed
+  before the save is called supported.
 - `.claude/skills/c64-test/EXPORTS.md`: a generated list of every root export
   (name in `c64_test_harness.__all__`: kind, defining module, one-line
   summary), written by `scripts/gen_exports_table.py --write` (`--check`

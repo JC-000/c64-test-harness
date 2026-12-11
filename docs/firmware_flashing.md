@@ -11,6 +11,7 @@ to hold the device's `DeviceLock` for the whole call, and cost zero
 | `Ultimate64RemoteMenu.flash_esp` (#575) | `backends/ultimate64_remote_menu.py`, CLI `tools/flash_esp.py` | The ESP32 WiFi module's own flash, from a `.esp` image you supply. U64E only. |
 | `flash_firmware` (#561) | `backends/ultimate64_firmware_flash.py` | The firmware, from an update image you supply, and optionally ROMs in `/Flash/roms`. |
 | `save_config_item_to_flash` (#559) | `backends/ultimate64_flash.py` | One config key, and only when it is the only RAM-vs-flash difference. Contract in the c64-test skill's `REFERENCE.md`. |
+| `save_time_zone_to_flash` (#631) | `backends/ultimate64_time.py` | `Network Settings > TimeZone` only, via a caller-supplied restart-from-flash before and after. Contract in the module docstring. |
 
 The API contract (every parameter and error) is in
 `.claude/skills/c64-test/REFERENCE.md`. The short worked patterns are in
@@ -419,7 +420,7 @@ Not yet run live: the U64E, prompting (`dev`) and `official` images, the
 ## Saving one config key to flash
 
 `save_config_item_to_flash(client, category, item, value, *, dry_run=False)`
-is the only sanctioned config save in the harness.
+is the only sanctioned arbitrary-key config save in the harness; the time zone has its own (`save_time_zone_to_flash`, below).
 (`Ultimate64Client.save_config_to_flash` is public, but it saves every
 dirty store, and nothing in the harness calls it except this function.)
 Its job is to
@@ -938,3 +939,28 @@ dark box); a restore that loads nothing because the U64 already reports
 the baseline; `baseline_first`; a failed load with the restore that follows
 it; an interrupt; and a lock-shell parent. Those rest on the stand-in
 tests.
+
+## Time zone save (#631)
+
+`save_time_zone_to_flash(client, zone, *, restart_from_flash, dry_run=False)`
+exists because `save_config_item_to_flash` refuses `Network Settings`
+(comparing it needs a load from flash, which a differing Network Password
+can turn into a lock-out). It never loads. The caller's restart reloads RAM
+from flash; from then until the save only bodyless config requests go out
+(the function holds a client view that cannot send anything else); it
+reports items that differ from default, sets the zone, saves that category
+only, restarts and reads the zone back. A bench script calls it under the
+`DeviceLock`:
+
+```python
+with DeviceLock(host):
+    client = Ultimate64Client(host)
+    result = save_time_zone_to_flash(
+        client, RECOMMENDED_UTC_TIME_ZONE,
+        restart_from_flash=my_power_cycle_and_wait_for_boot,
+        dry_run=True)   # then again with dry_run=False
+```
+
+The first restart discards every unsaved RAM change in every category.
+Source-read facts and the C64 Ultimate DST caveat for setting the time are
+in the module docstring. Not run on a device.
