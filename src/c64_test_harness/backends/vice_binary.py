@@ -803,8 +803,9 @@ class BinaryViceTransport:
           (``joyport_io_sim_set_out_lines``, S ``monitor.c:1445``), which is
           not attached by default -- a value sent without it reaches
           nothing.  The device is attached at launch by
-          ``ViceConfig(joyport_io_simulation=True)``; this method refuses
-          with :class:`ViceJoyportNotAttachedError` when the port does not
+          ``ViceConfig(joyport_io_simulation=(2,))`` (the listed ports); this
+          method refuses with :class:`ViceJoyportNotAttachedError` when the
+          port does not
           have it, and never attaches it behind the caller's back.
         * The simulated lines are raw CIA levels, **active-low**
           (``joyport_io_sim_read`` returns the stored byte), so the value is

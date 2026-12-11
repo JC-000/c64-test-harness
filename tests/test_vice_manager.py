@@ -392,7 +392,8 @@ class TestJoyportIoSimulation:
             config=ViceConfig(joyport_io_simulation=value),
         )
         mgr.release(mgr.acquire())
-        assert MockProc.call_args[0][0].joyport_io_simulation == value
+        assert MockProc.call_args[0][0].joyport_io_simulation == ViceConfig(
+            joyport_io_simulation=value).joyport_io_simulation
         tr = MockTrans.return_value
         assert [c.args for c in tr.inject_joystick.call_args_list] == [
             (p, 0) for p in released

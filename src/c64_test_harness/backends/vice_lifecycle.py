@@ -681,7 +681,7 @@ def joyport_io_simulation_ports(value: object) -> tuple[int, ...]:
         )
     ports = list(value)  # type: ignore[call-overload]
     for p in ports:
-        if isinstance(p, bool) or p not in (1, 2):
+        if isinstance(p, bool) or not isinstance(p, int) or p not in (1, 2):
             raise ValueError(
                 f"joyport_io_simulation ports must be 1 or 2, got {p!r}"
             )
@@ -783,7 +783,7 @@ class ViceConfig:
     #: charset toggled, ``$D018`` ``$15`` -> ``$17``).  ``send_text`` still
     #: works, because it fills the keyboard buffer.  Port 2 alone is clean.
     #: Also lost on an attached port: host keyboard-as-joystick input.
-    joyport_io_simulation: "bool | Iterable[int]" = False
+    joyport_io_simulation: "bool | Iterable[int]" = False  # stored as tuple
     disk_image: DiskImage | None = None
     drive_unit: int = 8
 
@@ -888,8 +888,12 @@ class ViceConfig:
     run_as_root: bool | None = None
 
     def __post_init__(self) -> None:
-        # Refuse a bad ``joyport_io_simulation`` at config time.
-        joyport_io_simulation_ports(self.joyport_io_simulation)
+        # Validate and normalise ``joyport_io_simulation``.
+        # Stored as a sorted tuple (``True`` -> ``(1, 2)``, ``False`` ->
+        # ``()``) so a one-shot iterable is consumed exactly once.
+        self.joyport_io_simulation = joyport_io_simulation_ports(
+            self.joyport_io_simulation
+        )
 
 
 # --------------------------------------------------------------------------- #

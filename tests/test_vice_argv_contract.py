@@ -523,7 +523,20 @@ def test_joyport_io_simulation_argv_is_per_port(value, flags):
     assert got == flags
 
 
-@pytest.mark.parametrize("bad", [(3,), (0,), ("2",), (True,), "2", 2, None, (1, 4)])
+@pytest.mark.parametrize("bad", [(3,), (0,), ("2",), (True,), "2", b"\x02", 2, None, (1, 4), (2.0,)])
 def test_joyport_io_simulation_bad_value_refused_at_config_time(bad):
     with pytest.raises(ValueError, match="joyport_io_simulation"):
         ViceConfig(joyport_io_simulation=bad)
+
+
+def test_joyport_io_simulation_generator_is_normalised_and_attached():
+    cfg = ViceConfig(port=free_port(), joyport_io_simulation=(p for p in (2,)))
+    assert cfg.joyport_io_simulation == (2,)
+    argv = emitted_argv(cfg)
+    assert "-controlport2device" in argv and "-controlport1device" not in argv
+
+
+def test_joyport_io_simulation_is_stored_as_a_sorted_tuple():
+    assert ViceConfig(joyport_io_simulation=True).joyport_io_simulation == (1, 2)
+    assert ViceConfig(joyport_io_simulation=False).joyport_io_simulation == ()
+    assert ViceConfig(joyport_io_simulation={2, 1}).joyport_io_simulation == (1, 2)
