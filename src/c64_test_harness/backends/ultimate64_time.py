@@ -1,39 +1,47 @@
 """Device time zone: runtime set/restore, a UCI clock read, guarded flash save (#631).
 
-Everything here is source-read at upstream GideonZ/1541ultimate master
-(``software/network/network_config.cc``, ``software/io/rtc/timezones.cc``,
-``software/network/sntp_time.cc``, ``software/api/route_configs.cc``,
-``software/filemanager/dos.cc``). Nothing was measured on a device by this
-module.
+**Scope of the firmware facts.** Everything below was read from upstream
+GideonZ/1541ultimate at ``master`` as of December 2026 (``software/network/
+network_config.cc``, ``software/io/rtc/timezones.cc``, ``software/network/
+sntp_time.cc``, ``software/api/route_configs.cc``, ``software/filemanager/
+dos.cc``). Nothing was measured on a device by this module. The zone table
+was rewritten upstream in October 2026 ("Correct the SNTP time zone rules
+against tzdb"): on older builds the UTC+0 entry's rule string differs (it
+was ``GMT`` without an offset) and its behaviour is not established; the
+item name, the entry names and the default's index did not change. Neither
+bench build has been checked for the current table, and the 1.1.0 C64 Ultimate
+route sources are not public, so whether that build has this item at all is
+unread.
 
 **Where the zone lives.** Category ``Network Settings``, item ``TimeZone``
 (:data:`TIME_ZONE_CATEGORY`, :data:`TIME_ZONE_ITEM`), an enum whose values
 are location names such as ``"Iceland"`` and ``"Western Europe"``. There is
-no entry called ``UTC``. ``"Iceland"`` is ``UTC 0`` with the POSIX rule
-``GMT0``, so it has no daylight saving: the clock a test reads is UTC all
-year (:data:`RECOMMENDED_UTC_TIME_ZONE`). ``"UK"`` and ``"Ireland, Portugal"``
-are UTC+0 in winter only. The firmware default is ``"Western Europe"``.
+no entry called ``UTC``. At master ``"Iceland"`` is ``UTC 0`` with the POSIX
+rule ``GMT0``, so it has no daylight saving: the clock a test reads would be
+UTC all year (:data:`RECOMMENDED_UTC_TIME_ZONE`). ``"UK"`` and ``"Ireland,
+Portugal"`` are UTC+0 in winter only. The default is ``"Western Europe"``.
 
-**What applying it does.** ``NetworkConfig::effectuate_settings`` only calls
-``start_sntp()``, which stops SNTP and, when ``SNTP Enable`` is on, sets the
-``TZ`` environment variable and restarts SNTP. It does not touch the network
-link. With ``SNTP Enable`` off ``start_sntp()`` returns before setting ``TZ``,
-so the zone is stored but not applied until SNTP is enabled. The RTC holds
-local time in the configured zone (``Rtc::set_time_utc`` goes through
-``localtime_r``), so after SNTP delivers a time the device clock reads
-UTC when the zone is ``"Iceland"``. The C64 Ultimate has no ``Clock
-Settings`` store; the Ultimate line has one (never touched here).
+**What applying it does (at master).** ``NetworkConfig::effectuate_settings``
+only calls ``start_sntp()``, which stops SNTP and, when ``SNTP Enable`` is on,
+sets the ``TZ`` environment variable and restarts SNTP. It does not touch the
+network link. With ``SNTP Enable`` off ``start_sntp()`` returns before
+setting ``TZ``, so the zone is stored but not applied until SNTP is enabled.
+The RTC holds local time in the configured zone (``Rtc::set_time_utc`` goes
+through ``localtime_r``). The C64 Ultimate has no ``Clock Settings`` store;
+the Ultimate line has one (never touched here).
 
 **Reading the time.** There is no REST route for it. The UCI DOS target
 answers ``GET_TIME`` (command ``$26``, ``dos.cc``) with ``YYYY/MM/DD
 HH:MM:SS`` in the RTC's (local) time: :func:`uci_get_device_time`. Not run
 on a device.
 
-**Setting the time** is deliberately not offered here. A peer measurement on
-a C64 Ultimate (its dummy RTC driver): the UCI DOS ``SET_TIME`` stores a
-winter time one hour early when the zone has daylight saving; it is exact in
-a no-DST zone such as ``"Iceland"``. Set time by SNTP, or use
-:data:`RECOMMENDED_UTC_TIME_ZONE` when writing it.
+**Setting the time** is deliberately not offered here. The firmware lane
+reported a bench measurement, on a development build, not made by this
+repository: on a C64 Ultimate (its dummy RTC driver), in a zone with daylight
+saving, a UCI DOS ``SET_TIME`` of a winter date is stored one hour early (set
+12:00:00, reads 11:00:00); in a no-DST zone such as ``"Iceland"`` it is exact,
+and a U64 Elite is exact everywhere. A fix is pending upstream. Set time by
+SNTP, or use :data:`RECOMMENDED_UTC_TIME_ZONE` when writing it.
 
 Runtime calls (:func:`get_time_zone`, :func:`set_time_zone`,
 :func:`time_zone`) are bodyless per-item config requests: zero ``/Temp``
@@ -45,21 +53,53 @@ refuses ``Network Settings`` because proving "this key is the only RAM/flash
 difference" means loading the store from flash, and a differing flash
 Network Password would lock the client out before RAM could be put back. This
 function never loads. The caller supplies a restart that reloads flash into
-RAM (a power-on; ``machine:reboot`` does not), so RAM equals flash by
-construction. Then, using only bodyless config verbs (enforced by
-:class:`_BodylessVerbs`, which exposes nothing else), it reports every item
+RAM (a power-on; ``machine:reboot`` does not; the harness has no restart of
+its own, and no public helper for a menu "Power Cycle" action), so RAM equals
+flash by construction. **The harness does not trust that the restart
+happened.** Before each restart it writes a marker zone into RAM that a
+reload must undo, and after it requires the marker gone:
+
+* first restart: RAM is set to a marker ``M1`` different from the zone found;
+  after the restart the zone must not read ``M1``. If it does, that is
+  ambiguous (flash may hold ``M1``), so a second marker is tried; if the
+  second also survives, the save is refused with
+  :class:`TimeZoneRestartNotObservedError` and nothing is saved;
+* second restart (after the save): RAM is set to a marker different from the
+  saved zone; after the restart the zone must read the saved zone. A marker
+  that survives means the restart did not happen and flash is unverified.
+
+Identity: the ``unique_id`` from ``GET /v1/info`` is read before the first
+restart and required to be the same after every wait, before anything else
+is sent (a power-on can move a DHCP address); a missing or different id
+refuses (:class:`TimeZoneDeviceChangedError`), and nothing is put back,
+because the answering device is not the locked one. A wait that gets HTTP
+401/403 says the flash Network Password may differ from this client's.
+
+Then, using only the verbs of :class:`_BodylessVerbs`, it reports every item
 that differs from its default, sets the zone, saves only this category with
 ``PUT /v1/configs/Network Settings:save_to_flash`` (``route_configs.cc``
 matches the category by pattern and writes only stale stores; the store has
 its own flash page, ``0x4E455400``), restarts again and reads the zone back.
 The firmware lets a store write every item of its own page, so any item in
-RAM that flash did not hold would be persisted too; the restart before the
-set is what makes that empty, and a RAM-only drift made *before* the call is
-discarded by it.
+RAM that flash did not hold would be persisted too; a verified restart
+before the set is what makes that empty.
 
-Side effects: the first restart discards every unsaved RAM change on the
-device, in every category, and the restarts interrupt whatever the device
-was running. The call needs the caller's ``DeviceLock``.
+Every failure after the save verb was sent raises a
+:class:`TimeZoneSaveError` with ``save_issued=True`` and the known and
+unknown state of flash and RAM in ``flash`` and ``ram``.
+
+Limits: :class:`_BodylessVerbs` guards this function's own calls only
+(``c._client`` is reachable; it is not a security boundary). Another thread
+of the same process, which also counts as holding the lock, can still send
+an attachment-creating request mid-sequence; on a leak-prone grade that can
+trigger the ``/Temp`` hygiene's FTP enable, a ``Network Settings`` write
+that the save would then persist. Another process can send bodyless config
+writes at any time. The caller must run nothing else against the device
+during the save.
+
+Side effects: the restarts discard every unsaved RAM change on the device, in
+every category, and interrupt whatever the device was running. The call needs
+the caller's ``DeviceLock``.
 """
 
 from __future__ import annotations
@@ -73,6 +113,7 @@ from datetime import datetime
 from typing import Any, Callable, Iterator
 
 from .ultimate64_client import (
+    Ultimate64AuthError,
     Ultimate64Client,
     Ultimate64Error,
     Ultimate64ProtocolError,
@@ -85,6 +126,8 @@ __all__ = [
     "RECOMMENDED_UTC_TIME_ZONE",
     "TIME_ZONE_CATEGORY",
     "TIME_ZONE_ITEM",
+    "TimeZoneDeviceChangedError",
+    "TimeZoneRestartNotObservedError",
     "TimeZoneSaveError",
     "TimeZoneSaveRefusedError",
     "TimeZoneSaveResult",
@@ -198,33 +241,65 @@ def uci_get_device_time(transport: Any, *, timeout: float = 5.0,
     reply = u._run_control_routine(transport, _DOS_CMD_GET_TIME, code, timeout)
     if not reply.ok:
         raise u.UCIError(f"UCI GET_TIME failed: status {reply.status!r}")
-    m = _TIME_RE.search(reply.data)
+    m = _TIME_RE.fullmatch(reply.data.rstrip(b"\x00 \r\n"))
     if m is None:
         raise u.UCIError(f"UCI GET_TIME reply is not a date and time: {reply.data!r}")
-    return datetime(*(int(g) for g in m.groups()))
+    try:
+        return datetime(*(int(g) for g in m.groups()))
+    except ValueError as e:  # an unset RTC reads 1980/00/00
+        raise u.UCIError(
+            f"UCI GET_TIME reply is not a valid date and time (RTC unset?): {reply.data!r}"
+        ) from e
 
 
 # --------------------------------------------------------------------------
 # Guarded save
 # --------------------------------------------------------------------------
 
+
 class TimeZoneSaveError(Ultimate64Error):
-    """Base of the errors of :func:`save_time_zone_to_flash`."""
+    """Base of the errors of :func:`save_time_zone_to_flash`.
+
+    :ivar save_issued: ``True`` if the ``save_to_flash`` verb had been sent
+        when this was raised. ``False`` means nothing was written to flash.
+    :ivar flash: what is known about flash (``"unchanged"``, ``"holds
+        <zone>, unverified"``, ``"unknown"``).
+    :ivar ram: what is known about RAM's zone and store.
+    """
+
+    def __init__(self, message: str, *, save_issued: bool = False,
+                 flash: str = "unchanged", ram: str = "unknown") -> None:
+        super().__init__(message)
+        self.save_issued = save_issued
+        self.flash = flash
+        self.ram = ram
 
 
 class TimeZoneSaveRefusedError(TimeZoneSaveError):
     """Refused or failed before anything reached flash."""
 
 
+class TimeZoneRestartNotObservedError(TimeZoneSaveError):
+    """The restart step did not reload configuration from flash.
+
+    A marker zone written into RAM before the restart was still there after
+    it (or, for the second restart, the saved zone was not read back).
+    """
+
+
+class TimeZoneDeviceChangedError(TimeZoneSaveError):
+    """The address now answers as another device (or reports no ``unique_id``)."""
+
+
 class TimeZoneSaveVerifyError(TimeZoneSaveError):
-    """The save ran but the zone read back after the restart is not the one saved.
+    """The save ran but the zone read after the restart is not the one saved.
 
     :ivar expected: the zone that was saved.
     :ivar actual: what the device read back.
     """
 
-    def __init__(self, message: str, expected: str, actual: str | None) -> None:
-        super().__init__(message)
+    def __init__(self, message: str, expected: str, actual: str | None, **kw: Any) -> None:
+        super().__init__(message, **kw)
         self.expected = expected
         self.actual = actual
 
@@ -233,7 +308,7 @@ class TimeZoneSaveVerifyError(TimeZoneSaveError):
 class TimeZoneSaveResult:
     """What :func:`save_time_zone_to_flash` did.
 
-    :ivar previous: the zone in RAM and flash after the first restart.
+    :ivar previous: the zone flash held after the first (observed) restart.
     :ivar new: the zone requested (canonical spelling).
     :ivar differing_from_default: ``{item: (current, default)}`` for every
         ``Network Settings`` item whose value differs from its default after
@@ -241,8 +316,8 @@ class TimeZoneSaveResult:
         ``"<set>"``.
     :ivar dry_run: stopped before the save; the previous zone was put back.
     :ivar saved: the save verb ran.
-    :ivar verified: the zone read back after the second restart equals *new*
-        (``True`` also when flash already held it and nothing was saved).
+    :ivar verified: the zone read after the second, observed restart equals
+        *new* (``True`` also when flash already held it and nothing was saved).
     :ivar written: the save verb's ``written`` list.
     """
 
@@ -256,11 +331,11 @@ class TimeZoneSaveResult:
 
 
 class _BodylessVerbs:
-    """The only client verbs the save may use between its restart and the save.
+    """The only client verbs the save uses between its restart and the save.
 
     Each is a GET or a bodyless PUT; none can create a ``/Temp`` attachment.
-    Anything else raises :class:`AttributeError`, so a later edit cannot send
-    a body-carrying request from this sequence without changing this list.
+    Anything else raises :class:`AttributeError`. This guards this module's
+    own calls; it is not a security boundary.
     """
 
     _ALLOWED = frozenset({
@@ -275,23 +350,6 @@ class _BodylessVerbs:
         if name not in _BodylessVerbs._ALLOWED:
             raise AttributeError(f"{name!r} is not a bodyless verb allowed here")
         return getattr(self._client, name)
-
-
-def _wait_for_device(c: _BodylessVerbs, timeout: float, poll_interval: float) -> None:
-    deadline = time.monotonic() + timeout
-    last: BaseException | None = None
-    while True:
-        try:
-            c.get_info()
-            return
-        except (Ultimate64Error, OSError) as e:
-            last = e
-        if time.monotonic() >= deadline:
-            raise TimeZoneSaveError(
-                f"the device did not answer within {timeout} s after the restart "
-                f"(last error: {last!r}); nothing further was sent"
-            ) from last
-        time.sleep(poll_interval)
 
 
 def _is_secret(name: str) -> bool:
@@ -316,6 +374,18 @@ def _differing_from_default(c: _BodylessVerbs) -> dict[str, tuple[Any, Any]]:
     return out
 
 
+def _unique_id(info: Any) -> str | None:
+    uid = info.get("unique_id") if isinstance(info, dict) else None
+    return str(uid) if uid else None
+
+
+def _marker(values: list[str], *exclude: str) -> str | None:
+    for v in values:
+        if v not in exclude:
+            return v
+    return None
+
+
 def save_time_zone_to_flash(
     client: Ultimate64Client,
     zone: str,
@@ -327,26 +397,22 @@ def save_time_zone_to_flash(
 ) -> TimeZoneSaveResult:
     """Persist the time zone to flash; see the module docstring for the design.
 
-    Sequence: validate *zone* (GETs) -> ``restart_from_flash()`` -> wait until
-    the device answers -> read the store and report what differs from default
-    -> set the zone -> (dry run: put the previous zone back, stop) -> save
-    ``Network Settings`` only -> ``restart_from_flash()`` -> wait -> read the
-    zone back. From the first wait until the save, only bodyless config
-    requests are sent.
-
     :param restart_from_flash: required; a callable that restarts the device
-        so that RAM is reloaded from flash (a power-on; ``reboot()`` is not
-        enough) and returns when it has been started. The harness has none.
+        and returns after the device has gone down and reloaded its
+        configuration from flash (a power-on; ``reboot()`` is not enough).
+        The harness proves each restart with a marker zone and refuses when
+        the marker survives.
     :param restart_timeout: seconds to wait for the device after each restart.
     :raises TimeZoneSaveRefusedError: no ``DeviceLock``, no restart callable,
-        or a failed set (RAM put back). Raised before any request for the
-        first two.
+        no ``unique_id``, too few zones to build markers, or a failed set
+        (RAM put back). Raised before any write for the first three.
     :raises ValueError: *zone* not in the device's list, before any restart.
-    :raises TimeZoneSaveError: the device did not come back, a restart raised,
-        or the save answered something other than the one category (flash
-        state then unknown).
-    :raises TimeZoneSaveVerifyError: the read-back after the second restart
-        differs.
+    :raises TimeZoneRestartNotObservedError: the restart did not reload.
+    :raises TimeZoneDeviceChangedError: another device answers.
+    :raises TimeZoneSaveError: the device did not come back, authentication
+        failed, a restart raised, or (``save_issued=True``) anything after
+        the save verb was sent.
+    :raises TimeZoneSaveVerifyError: the read-back differs.
     """
     if not client._temp_lock_held():
         raise TimeZoneSaveRefusedError(
@@ -362,16 +428,110 @@ def save_time_zone_to_flash(
     c = _BodylessVerbs(client)
     _, values = _zone_values(c)  # type: ignore[arg-type]
     new = _resolve_zone(values, zone)
+    uid = _unique_id(c.get_info())
+    if uid is None:
+        raise TimeZoneSaveRefusedError(
+            "the device reports no unique_id in GET /v1/info, so it cannot be "
+            "confirmed to be the same device after a restart; nothing was sent"
+        )
+    found = get_time_zone(c)  # type: ignore[arg-type]
+    m1 = _marker(values, found)
+    if m1 is None:
+        raise TimeZoneSaveRefusedError(
+            "the device lists a single time zone, so a restart cannot be proven")
+
+    state = {"issued": False, "flash": "unchanged"}
+
+    def fail(cls: type[TimeZoneSaveError], msg: str, ram: str = "unknown",
+             **kw: Any) -> TimeZoneSaveError:
+        if state["issued"]:
+            msg = f"the save_to_flash verb WAS sent (flash: {state['flash']}); " + msg
+        return cls(msg, save_issued=state["issued"], flash=state["flash"], ram=ram, **kw)
+
+    def wait() -> None:
+        deadline = time.monotonic() + restart_timeout
+        last: BaseException | None = None
+        while True:
+            try:
+                info = c.get_info()
+            except Ultimate64Error as e:
+                if isinstance(e, Ultimate64AuthError) or getattr(e, "status", None) in (401, 403):
+                    raise fail(
+                        TimeZoneSaveError,
+                        f"the device answers HTTP {getattr(e, 'status', '401/403')} after "
+                        "the restart: flash probably holds a different Network "
+                        "Password than this client's. Nothing further was sent",
+                    ) from e
+                last = e
+            except OSError as e:
+                last = e
+            else:
+                got = _unique_id(info)
+                if got != uid:
+                    raise fail(
+                        TimeZoneDeviceChangedError,
+                        f"{client.host} now answers as another device (unique_id "
+                        f"{got!r}, expected {uid!r}) or reports none. Nothing "
+                        "further was sent to it",
+                    )
+                return
+            if time.monotonic() >= deadline:
+                raise fail(
+                    TimeZoneSaveError,
+                    f"the device did not answer within {restart_timeout} s after the "
+                    f"restart (last error: {last!r}); nothing further was sent",
+                ) from last
+            time.sleep(poll_interval)
 
     def restart() -> None:
         try:
             restart_from_flash()  # type: ignore[misc]
         except Exception as e:
-            raise TimeZoneSaveError(f"the restart step failed: {e!r}") from e
-        _wait_for_device(c, restart_timeout, poll_interval)
+            raise fail(TimeZoneSaveError, f"the restart step failed: {e!r}") from e
+        wait()
 
-    restart()
-    previous = get_time_zone(c)  # type: ignore[arg-type]
+    def put_back(to: str) -> None:
+        c.set_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM, to, verify=True)
+
+    def best_effort_put_back(to: str) -> str:
+        try:
+            put_back(to)
+            return f"RAM zone put back to {to!r}"
+        except Exception as e:  # noqa: BLE001
+            _log.warning("could not put the time zone back to %r", to, exc_info=True)
+            return f"RAM zone could not be put back to {to!r} ({e!r}); it may hold a marker"
+
+    # ---- phase 1: an observed restart gives RAM == flash.
+    try:
+        c.set_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM, m1, verify=True)
+        restart()
+        previous = get_time_zone(c)  # type: ignore[arg-type]
+        if previous == m1:  # ambiguous: flash may hold the marker
+            m2 = _marker(values, m1, found) or _marker(values, m1)
+            if m2 is None:
+                raise fail(TimeZoneRestartNotObservedError,
+                           "the first marker survived the restart and no second marker exists")
+            c.set_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM, m2, verify=True)
+            restart()
+            previous = get_time_zone(c)  # type: ignore[arg-type]
+            if previous == m2:
+                raise fail(
+                    TimeZoneRestartNotObservedError,
+                    "restart step did not reload configuration from flash: two "
+                    f"different marker zones ({m1!r}, {m2!r}) both survived it. "
+                    "Nothing was saved",
+                )
+    except TimeZoneDeviceChangedError:
+        raise
+    except TimeZoneRestartNotObservedError as e:
+        e.ram = best_effort_put_back(found)
+        raise
+    except TimeZoneSaveError:
+        raise
+    except Ultimate64Error as e:
+        raise fail(TimeZoneSaveRefusedError,
+                   f"a request before the save failed ({e}); nothing was saved") from e
+
     result = TimeZoneSaveResult(
         previous=previous, new=new, dry_run=dry_run,
         differing_from_default=_differing_from_default(c),
@@ -380,52 +540,72 @@ def save_time_zone_to_flash(
         result.verified = True
         return result
 
-    def put_back() -> None:
-        c.set_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM, previous, verify=True)
-
+    # ---- phase 2: set, then (not dry run) save.
     try:
         c.set_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM, new, verify=True)
     except Ultimate64Error as e:
-        try:
-            put_back()
-        except Ultimate64Error as e2:
-            raise TimeZoneSaveRefusedError(
-                f"setting the zone failed ({e}) and putting {previous!r} back "
-                f"failed too ({e2}); nothing was saved"
-            ) from e2
-        raise TimeZoneSaveRefusedError(
-            f"setting the zone failed ({e}); RAM was put back"
+        raise fail(
+            TimeZoneSaveRefusedError,
+            f"setting the zone failed ({e}); nothing was saved; "
+            + best_effort_put_back(previous),
         ) from e
 
     if dry_run:
-        put_back()
+        try:
+            put_back(previous)
+        except Exception as e:
+            raise fail(
+                TimeZoneSaveError,
+                f"dry run: putting {previous!r} back failed ({e!r}); RAM still holds "
+                f"{new!r} with the store marked dirty, flash is untouched. Set "
+                f"{previous!r} again or power-cycle; a later global save would write it",
+                ram=f"holds {new!r}, unsaved, store dirty",
+            ) from e
         return result
 
+    state["issued"] = True
+    state["flash"] = "unknown, the write may have landed"
     try:
         written = c.save_config_to_flash(TIME_ZONE_CATEGORY)
-    except BaseException:
-        try:
-            put_back()
-        except Exception:
-            _log.warning("could not put the time zone back after a failed save",
-                         exc_info=True)
-        raise
+    except BaseException as e:
+        note = best_effort_put_back(previous)
+        if not isinstance(e, Exception):
+            raise
+        raise fail(TimeZoneSaveError, f"the save request failed ({e!r}); {note}",
+                   ram=note) from e
     result.written = list(written)
     result.saved = True
     if written != [TIME_ZONE_CATEGORY]:
-        raise TimeZoneSaveError(
+        raise fail(
+            TimeZoneSaveError,
             f"save_to_flash answered written={written!r}, not "
-            f"[{TIME_ZONE_CATEGORY!r}]; flash may hold more or less than intended"
+            f"[{TIME_ZONE_CATEGORY!r}]; flash may hold more or less than intended",
         )
+    state["flash"] = f"holds {new!r}, unverified"
     _log.warning("saved time zone %r to flash on %s (#631)", new, client.host)
 
-    restart()
-    actual = get_time_zone(c)  # type: ignore[arg-type]
+    # ---- phase 3: an observed restart, then the read-back.
+    marker = _marker(values, new)
+    try:
+        if marker is not None:
+            c.set_config_item(TIME_ZONE_CATEGORY, TIME_ZONE_ITEM, marker, verify=True)
+        restart()
+        actual = get_time_zone(c)  # type: ignore[arg-type]
+    except TimeZoneSaveError:
+        raise
+    except Exception as e:
+        raise fail(TimeZoneSaveError, f"the check after the save failed ({e!r})") from e
+    if marker is not None and actual == marker:
+        raise fail(
+            TimeZoneRestartNotObservedError,
+            f"the second restart did not happen (marker zone {marker!r} still in "
+            "RAM); the read-back proves nothing",
+        )
     if actual != new:
-        raise TimeZoneSaveVerifyError(
-            f"after the save and a restart the time zone reads {actual!r}, "
-            f"not {new!r}",
-            new, actual,
+        raise fail(
+            TimeZoneSaveVerifyError,
+            f"after the restart the time zone reads {actual!r}, not {new!r}",
+            expected=new, actual=actual,
         )
     result.verified = True
     return result
