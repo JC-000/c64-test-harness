@@ -11,6 +11,7 @@ from c64_test_harness.backends.vice_manager import (
     ViceInstance,
     ViceInstanceManager,
 )
+from c64_test_harness.backends.vice_binary import ViceJoyportNotAttachedError
 from c64_test_harness.backends.vice_lifecycle import ViceConfig
 
 
@@ -375,3 +376,45 @@ class TestPortReservationHandover:
             )
         finally:
             mgr.release(inst)
+
+
+class TestJoyportIoSimulation:
+    """The manager forwards the per-port option and releases only the
+    attached ports, then resumes (#558)."""
+
+    @pytest.mark.parametrize("value,released", [
+        (True, [1, 2]), ((2,), [2]), ((1,), [1]), ((1, 2), [1, 2]), (False, []),
+    ])
+    def test_forwarded_and_released_per_port(self, _mock_vice, value, released):
+        MockProc, MockTrans = _mock_vice
+        mgr = ViceInstanceManager(
+            port_range_start=18300, port_range_end=18305,
+            config=ViceConfig(joyport_io_simulation=value),
+        )
+        mgr.release(mgr.acquire())
+        assert MockProc.call_args[0][0].joyport_io_simulation == ViceConfig(
+            joyport_io_simulation=value).joyport_io_simulation
+        tr = MockTrans.return_value
+        assert [c.args for c in tr.inject_joystick.call_args_list] == [
+            (p, 0) for p in released
+        ]
+        names = [c[0] for c in tr.method_calls if c[0] in ("inject_joystick", "resume")]
+        if released:
+            # every release first, then exactly one resume, last
+            assert names == ["inject_joystick"] * len(released) + ["resume"]
+        else:
+            assert names == []
+
+    def test_missing_device_is_not_retried(self, _mock_vice):
+        MockProc, MockTrans = _mock_vice
+        MockTrans.return_value.inject_joystick.side_effect = (
+            ViceJoyportNotAttachedError("no device")
+        )
+        mgr = ViceInstanceManager(
+            port_range_start=18310, port_range_end=18315, max_retries=3,
+            config=ViceConfig(joyport_io_simulation=(2,)),
+        )
+        with pytest.raises(ViceJoyportNotAttachedError):
+            mgr.acquire()
+        assert MockProc.return_value.start.call_count == 1
+        MockProc.return_value.stop.assert_called()

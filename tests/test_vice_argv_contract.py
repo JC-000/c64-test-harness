@@ -230,6 +230,8 @@ CONFIG_SURFACE: dict[str, ViceConfig] = {
     "ambient-config": ViceConfig(port=6510, load_user_config=True),
     "limit-cycles": ViceConfig(port=6510, limit_cycles=1_000_000),
     "seed": ViceConfig(port=6510, seed=1234),
+    "joyport-io-simulation": ViceConfig(port=6510, joyport_io_simulation=True),
+    "joyport-io-simulation-port2": ViceConfig(port=6510, joyport_io_simulation=(2,)),
     "event-replay": ViceConfig(
         port=6510,
         event_snapshot_mode=2,
@@ -344,6 +346,7 @@ def test_a_fully_populated_config_launches(tmp_path):
         port=free_port(),
         text_monitor_port=free_port(),
         seed=99,
+        joyport_io_simulation=True,
         warp=True,
         console=True,
         sound=False,
@@ -504,3 +507,36 @@ def test_early_scan_flags_precede_every_other_flag(name):
         f"recognise, so these are parsed too late to do anything: "
         + "; ".join(f"{f} {EARLY_SCAN_FLAGS[f]}" for f in offenders)
     )
+
+
+@pytest.mark.parametrize("value,flags", [
+    (False, []),
+    (True, ["-controlport1device", "37", "-controlport2device", "37"]),
+    ((2,), ["-controlport2device", "37"]),
+    ((1,), ["-controlport1device", "37"]),
+    ((2, 1), ["-controlport1device", "37", "-controlport2device", "37"]),
+])
+def test_joyport_io_simulation_argv_is_per_port(value, flags):
+    argv = emitted_argv(ViceConfig(port=free_port(), joyport_io_simulation=value))
+    got = [a for i, a in enumerate(argv)
+           if a.startswith("-controlport") or (i and argv[i - 1].startswith("-controlport"))]
+    assert got == flags
+
+
+@pytest.mark.parametrize("bad", [(3,), (0,), ("2",), (True,), "2", b"\x02", 2, None, (1, 4), (2.0,)])
+def test_joyport_io_simulation_bad_value_refused_at_config_time(bad):
+    with pytest.raises(ValueError, match="joyport_io_simulation"):
+        ViceConfig(joyport_io_simulation=bad)
+
+
+def test_joyport_io_simulation_generator_is_normalised_and_attached():
+    cfg = ViceConfig(port=free_port(), joyport_io_simulation=(p for p in (2,)))
+    assert cfg.joyport_io_simulation == (2,)
+    argv = emitted_argv(cfg)
+    assert "-controlport2device" in argv and "-controlport1device" not in argv
+
+
+def test_joyport_io_simulation_is_stored_as_a_sorted_tuple():
+    assert ViceConfig(joyport_io_simulation=True).joyport_io_simulation == (1, 2)
+    assert ViceConfig(joyport_io_simulation=False).joyport_io_simulation == ()
+    assert ViceConfig(joyport_io_simulation={2, 1}).joyport_io_simulation == (1, 2)

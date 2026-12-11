@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from c64_test_harness.backends.vice_elevation import (
     ViceElevationRequiredError,
@@ -664,6 +664,30 @@ def build_ethernet_rc(cfg: ViceConfig) -> str:
     return "\n".join(rc_lines)
 
 
+def joyport_io_simulation_ports(value: object) -> tuple[int, ...]:
+    """Ports selected by ``ViceConfig.joyport_io_simulation``, sorted.
+
+    ``False`` -> ``()``, ``True`` -> ``(1, 2)``, a collection of 1 and/or 2
+    -> those.  Anything else raises ``ValueError``.
+    """
+    if value is False:
+        return ()
+    if value is True:
+        return (1, 2)
+    if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+        raise ValueError(
+            f"joyport_io_simulation must be a bool or a collection of "
+            f"control ports (1, 2), got {value!r}"
+        )
+    ports = list(value)  # type: ignore[call-overload]
+    for p in ports:
+        if isinstance(p, bool) or not isinstance(p, int) or p not in (1, 2):
+            raise ValueError(
+                f"joyport_io_simulation ports must be 1 or 2, got {p!r}"
+            )
+    return tuple(sorted(set(ports)))
+
+
 @dataclass
 class ViceConfig:
     """Configuration for launching a VICE instance."""
@@ -739,6 +763,27 @@ class ViceConfig:
     #: Set True only to deliberately test config inheritance.
     load_user_config: bool = False
     extra_args: list[str] = field(default_factory=list)
+    #: Attach VICE's *joyport I/O simulation* device to control ports
+    #: (``-controlport<N>device 37``).  ``inject_joystick`` needs it: that
+    #: command writes this device, and with the default (a real joystick
+    #: device) VICE accepts the write and delivers it nowhere.
+    #:
+    #: ``False`` (default): nothing attached, argv unchanged.  A collection
+    #: of ports, ``(2,)`` or ``(1, 2)``: only those ports.  ``True``: both.
+    #: Anything else, or a port other than 1 or 2, raises ``ValueError``.
+    #: Only the listed ports can be injected (the transport raises
+    #: ``ViceJoyportNotAttachedError`` for another one), and
+    #: :class:`ViceInstanceManager` releases only those to idle after
+    #: connecting (the device powers up with every line low).
+    #:
+    #: **Prefer ``(2,)`` unless port 1 is needed.**  VICE ANDs the device's
+    #: byte (bits 5-7 always 0) into every ``$DC01`` read, so with port 1
+    #: attached the guest's keyboard matrix scan sees keys held (measured,
+    #: VICE 3.10: ``$CB=$3F`` RUN/STOP, ``$028D=$03`` SHIFT and C=,
+    #: charset toggled, ``$D018`` ``$15`` -> ``$17``).  ``send_text`` still
+    #: works, because it fills the keyboard buffer.  Port 2 alone is clean.
+    #: Also lost on an attached port: host keyboard-as-joystick input.
+    joyport_io_simulation: "bool | Iterable[int]" = False  # stored as tuple
     disk_image: DiskImage | None = None
     drive_unit: int = 8
 
@@ -841,6 +886,14 @@ class ViceConfig:
     # fires, and it must name the *exact* x64sc path being launched (see
     # docs/development.md -> macOS -> Passwordless sudo).
     run_as_root: bool | None = None
+
+    def __post_init__(self) -> None:
+        # Validate and normalise ``joyport_io_simulation``.
+        # Stored as a sorted tuple (``True`` -> ``(1, 2)``, ``False`` ->
+        # ``()``) so a one-shot iterable is consumed exactly once.
+        self.joyport_io_simulation = joyport_io_simulation_ports(
+            self.joyport_io_simulation
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -1347,6 +1400,9 @@ class ViceProcess:
             args += ["-soundrecarg", cfg.sound_record_file]
         if cfg.exit_screenshot is not None:
             args += ["-exitscreenshot", cfg.exit_screenshot]
+        for jp in joyport_io_simulation_ports(cfg.joyport_io_simulation):
+            # 37 = JOYPORT_ID_IO_SIMULATION (S joyport.h; enum order is frozen).
+            args += [f"-controlport{jp}device", "37"]
         args += cfg.extra_args
 
         if cfg.ethernet:

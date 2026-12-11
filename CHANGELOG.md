@@ -25,6 +25,39 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`inject_joystick` on VICE now works, and needs
+  `ViceConfig(joyport_io_simulation=...)`** (issue #558).
+  - *What changed:* on VICE 3.10 the call never reached the CIA: the binary
+    monitor's `JOYPORT_SET` takes a 0-based port (harness port 2 was refused
+    with error 0x01 and port 1 landed on port 2), writes a device that is not
+    attached by default, takes raw active-low lines, and refuses values
+    above 0xFF. `BinaryViceTransport.inject_joystick` now translates the
+    port, inverts bits 0-4 so the documented active-high contract holds
+    (port 2 is read at `$DC00`, port 1 at `$DC01`), refuses a value outside
+    `0..0xFF` with `ValueError` before sending, and raises the new
+    `ViceJoyportNotAttachedError` (a `TransportError`, in
+    `backends.vice_binary`, not a root export) when the port's
+    `JoyPortNDevice` resource is not the I/O-simulation device. The new
+    option takes `False` (default, argv unchanged), a collection of ports
+    such as `(2,)` or `(1, 2)`, or `True` (both); only those ports get
+    `-controlport<N>device 37`, and an unlisted port raises. A bad value
+    raises `ValueError` at config time. It is never attached behind the
+    caller's back. `ViceInstanceManager` releases the attached ports to idle
+    and resumes the machine after connecting (the device powers up with
+    every line low); a hand-launched `ViceProcess` must call
+    `inject_joystick(N, 0)` for each attached port itself. The manager does
+    not retry a missing-device error (it is deterministic: `extra_args` or
+    a user config re-set the device).
+  - *Who is affected:* anyone calling `inject_joystick` on VICE (it was a
+    silent no-op or an error before; a u16 value such as `0xABCD` was
+    accepted and is now refused).
+  - *What to do:* launch with `joyport_io_simulation=(2,)` unless port 1 is
+    needed. Attaching port 1 makes the guest's keyboard matrix scan see keys
+    held (VICE ANDs the device's zero bits 5-7 into every `$DC01` read;
+    measured on VICE 3.10: `$CB=$3F`, `$028D=$03`, charset toggled;
+    `send_text` still works because it uses the keyboard buffer). Port 2
+    alone is clean. An attached port also stops host keyboard-as-joystick
+    input. Bits 5-7 of `value` are dropped on VICE and written on the U64.
 - **The device alias map is built with the normaliser each caller passes**
   (issue #602).
   - *What changed:* `configured_spellings`, `configured_unique_id` and
