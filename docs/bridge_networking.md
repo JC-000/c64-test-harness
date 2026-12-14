@@ -96,8 +96,8 @@ cleanup there leaves `/tmp` alone; `ViceProcess.stop()` removes its own rc file.
   cleanly. The cleanup script is only for the "my session crashed"
   case.
 - **Setup and teardown are symmetric.** On macOS the scope is `bridge10`
-  + `feth0` / `feth1` + `/tmp/vice_eth_*.rc` (the temporary vicerc files
-  `ViceProcess` writes); no pf state is involved. On Linux it is the
+  + `/tmp/vice_eth_*.rc` (stale temporary vicerc files from older launches;
+  `ViceProcess` now writes its own under `$TMPDIR` and deletes it in `stop()`); no pf state is involved. On Linux it is the
   `br-c64` bridge, the `tap-c64-0` / `tap-c64-1` TAP devices, their
   iptables FORWARD rules, and `/tmp/vice_eth_*.rc`; `/proc/sys/net/ipv4/ip_forward`
   is never touched.
@@ -116,7 +116,7 @@ Both platforms ship a standalone sudo cleanup script
 (`scripts/cleanup-bridge-feth-macos.sh`, `scripts/cleanup-bridge-networking.sh`)
 that calls `scripts/cleanup_vice_ports.py --range 6511:6531,6560:6580`
 for the scoped VICE-kill step, then removes interfaces and stale
-`/tmp/vice_eth_*.rc` files.
+stale `/tmp/vice_eth_*.rc` files (the harness's own live under `$TMPDIR`).
 
 `scripts/cleanup_vice_ports.py` is the port-range-scoped VICE killer:
 
@@ -153,7 +153,7 @@ The scoping is verified live by
 
       feth0 <----- peer -----> feth1        (the L2 link)
         |                        |
-      VICE A                   VICE B       (root; pcap driver on fethN)
+      VICE A                   VICE B       (pcap on fethN; root for stock VICE)
 ```
 
 Lifecycle — call the scripts; do not inline the `ifconfig` steps in agent
@@ -264,21 +264,21 @@ are discarded, so stray traffic can neither fail nor pass the test)
 arrives, and `run_rx_scenario` raises on a failed host send or a C64 poll
 timeout. `tests/test_ethernet_capture_wiring.py` proves both with fakes.
 
-Remedy after a reboot or when the pool is short (no sudoers change; or
-install Wireshark's ChmodBPF for a persistent grant, docs/development.md
-step 7):
+Remedy after a reboot or when the pool is short: install Wireshark's
+ChmodBPF, which makes every node group-writable at boot (docs/development.md
+step 7), or, with no installation and no sudoers change, the one-shot form:
 
 ```bash
 sudo chmod o+rw /dev/bpf*
 ```
 
-Order matters after a reboot: devfs exposes only `bpf0-3` until a root
-process opens more, and macOS creates `bpf4+` on demand *for root only*.
-A `chmod` run before that widens nothing beyond the nodes that exist, so
-either launch VICE (and the rigs) first and `chmod` afterwards, or accept
-that only the nodes they did not take are open to the harness. With two
-dnsmasq rigs up, `bpf0-3` alone cannot serve a root VICE plus the harness
-capture.
+The one-shot form has an ordering catch after a reboot: devfs exposes only
+`bpf0-3` until a root process opens more, and macOS creates `bpf4+` on
+demand *for root only*. A `chmod` run before that widens nothing beyond the
+nodes that exist, so either launch VICE (and the rigs) first and `chmod`
+afterwards, or accept that only the nodes they did not take are open to the
+harness. With two dnsmasq rigs up, `bpf0-3` alone cannot serve a root
+(stock) VICE plus the harness capture.
 
 The tests open the capture *after* the module's VICE fixture has taken
 its nodes, so the one `open_capture()` call reflects the pool this
@@ -290,9 +290,9 @@ when the path exists but is broken — all writable nodes `EBUSY` while
 VICE is live (pool eaten), `BIOCSETIF` failing on the interface the
 platform helper just found, a non-ethernet DLT, a Linux bind failure, an
 unclassified errno — **and** every node root-only while a root VICE is up
-(`vice_live=True`): that is this bench's state after every reboot, and
-with an elevated ethernet VICE already running it is a misconfigured
-bench, not a missing capability. No `tcpdump` NOPASSWD rule exists or is
+(`vice_live=True`): that was this bench's state after every reboot before
+ChmodBPF, and with an elevated ethernet VICE already running it is a
+misconfigured bench, not a missing capability. No `tcpdump` NOPASSWD rule exists or is
 needed.
 
 **Direction assumption and the peer knob.** A frame VICE injects on
@@ -573,8 +573,8 @@ config_b = ViceConfig(
     ethernet_driver=ETHERNET_DRIVER,
 )
 
-vice_a = ViceProcess(config_a)   # on macOS start() elevates via sudo -n,
-vice_b = ViceProcess(config_b)   # or raises ViceElevationRequiredError
+vice_a = ViceProcess(config_a)   # on macOS start() uses a usable patched build, else elevates
+vice_b = ViceProcess(config_b)   # stock VICE via sudo -n, or raises ViceElevationRequiredError
 vice_a.start()
 vice_b.start()
 transport_a = connect_binary_transport(port_a, proc=vice_a)

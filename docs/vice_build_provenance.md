@@ -103,8 +103,8 @@ is omitted above. Nothing had to be installed on this machine to build the tree.
 
 ## Reference binary
 
-**The harness targets `/opt/homebrew/bin/x64sc`** (→
-`/opt/homebrew/Cellar/vice/3.10/bin/x64sc`).
+**The harness's reference stock binary is `/opt/homebrew/bin/x64sc`** (→
+`/opt/homebrew/Cellar/vice/3.10/bin/x64sc`); an ethernet launch on macOS prefers the patched build when it is usable (see below).
 
 The audit established that the Homebrew bottle is fully ethernet-capable, so
 there is nothing for a private build to add to its ethernet capability. (The harness's patched build, `scripts/build-vice-eth.sh`, adds only the unelevated `/dev/bpf*` check; see `docs/development.md` § "VICE ethernet without root".) Evidence (T), read off the bottle
@@ -129,8 +129,8 @@ env var) is an **override, not a requirement — normally leave it unset.**
 There is no `HarnessConfig` field or TOML key for it: `HarnessConfig._from_dict`
 silently drops an unknown `[vice] ethernet_executable`.
 
-**Only `/opt/homebrew/bin/x64sc` carries a NOPASSWD sudoers rule (T)**, so it can
-be launched elevated unattended and any other path cannot. `sudo -n -l` lists the
+**On 2026-09-28 only `/opt/homebrew/bin/x64sc` carried a NOPASSWD sudoers rule (T)**, so it could
+be launched elevated unattended and any other path could not. `sudo -n -l` lists the
 invoking user's rules and needs no root:
 
 ```
