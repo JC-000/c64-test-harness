@@ -24,8 +24,7 @@ Three legs, one run each:
   host-read against ``CODE_BASIC`` before the SYS, and copies the same 256
   bytes to ``$C200``.  The done flag (``$C1F0``) and buffer (``$C200``) live
   above the ``$0000-$03FF`` area a reset clears, so they are zeroed on the
-  host before the call and stay zero until the routine runs.  Added after the
-  last fix; the device run on the final head is owed.
+  host before the call and stay zero until the routine runs.
 
 The under-ROM bytes come from ``os.urandom`` per run: RAM under ROM is not
 cleared by a reset, so a fixed payload from an earlier run could be copied
@@ -47,8 +46,11 @@ acquires the device.  The machine is reset and RAM is written, which
 conftest guard and ``create_manager``.
 Never: ``poweroff``, ``reboot``, ``save_config_to_flash``.
 
-Run on a U64E (NOT run when this was written; the 6502 bytes below are
-hand-assembled)::
+Device record: on a U64 Elite (3.15a development build, 2026-12-14) the
+module failed once at an early head (the byte at ``$A000`` read ``$55``),
+passed 3 of 3 at the next head, and passed 3 of 3 on the final head with the
+reset leg.  Unpaired (#633).  Not run on C64 Ultimate hardware.  Run on a
+U64E (the 6502 bytes below are hand-assembled)::
 
     ROMSHADOW_LIVE=1 U64_HOST=<u64e address> \\
         ~/.local/share/c64-test-harness/venv/bin/pytest \\

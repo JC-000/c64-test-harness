@@ -37,7 +37,7 @@ brew install vice python
 ./scripts/install-skill.sh
 ```
 
-The Homebrew bottle already carries ethernet support, so you do not need a source build of VICE. The ethernet/bridge tests need three more steps. All are optional, and [docs/development.md § macOS (Homebrew)](docs/development.md#macos-homebrew) has them in full:
+The Homebrew bottle already carries ethernet support, so you do not need a source build of VICE. The ethernet/bridge tests need four more steps. All are optional, and [docs/development.md § macOS (Homebrew)](docs/development.md#macos-homebrew) has them in full:
 
 - `sudo ./scripts/setup-bridge-feth-macos.sh` creates `bridge10` + `feth0`/`feth1`, the macOS counterpart of Linux's `br-c64` + `tap-c64-{0,1}`. See [docs/bridge_networking.md](docs/bridge_networking.md).
 - BPF node access for host-side capture: Wireshark's ChmodBPF (`brew install --cask wireshark-chmodbpf`, then join the `access_bpf` group), which persists across reboots, or `sudo chmod o+rw /dev/bpf*`, which is lost on reboot and must also cover `bpf4` and up on a machine where other rigs hold BPF nodes.
@@ -110,7 +110,7 @@ with create_manager() as mgr:
         wait_for_text(target.transport, " 4", timeout=10)
 ```
 
-When the U64 backend is selected, the manager holds the device's cross-process `DeviceLock` for as long as you hold the target. On a U64E it also resets the covered config categories to the factory defaults on entry ([Unified Backend Manager](#unified-backend-manager)). A U64-only setup does not need VICE: the package imports and drives hardware without `x64sc` or `c1541` installed.
+When the U64 backend is selected, the manager holds the device's cross-process `DeviceLock` for as long as you hold the target. On Ultimate-line (3.x) firmware it also resets the covered config categories to the factory defaults on entry ([Unified Backend Manager](#unified-backend-manager)). A U64-only setup does not need VICE: the package imports and drives hardware without `x64sc` or `c1541` installed.
 
 Hardware reading, in order:
 
@@ -134,9 +134,9 @@ Hardware reading, in order:
 - **Test runner framework:** scenario-based testing with error recovery.
 - **Parallel test execution:** `run_parallel()` distributes tests across a pool of VICE instances or Ultimate devices.
 - **Cross-backend `run_subroutine()`:** one primitive for short routines. On VICE it uses `jsr()` (a binary-monitor checkpoint). On a U64 it uses a sentinel trampoline and a host poll (`poll_cadence` knob for sub-ms targets).
-- **`run_prg_via_sys(target, prg)`:** loads a PRG with `write_memory` and starts it with a typed `SYS`, then resumes. The entry address comes from the BASIC stub (`parse_basic_sys_address`) or from `sys_addr=`. Body bytes under BASIC/KERNAL ROM (`$A000-$BFFF`, `$E000-$FFFF`) are written but not read back (logged as a WARNING; the host's bank-0 read sees ROM there, and VICE's `ram` bank could verify it but the transport does not use it); a body reaching `$D000-$DFFF` is refused (#532). On the U64 this is the load path that keeps an external cartridge on the bus. The firmware's runner load (`run_prg` / `load_prg`) deselects it, stickily across resets, until `Cartridge Preference` is re-PUT, and this helper does that re-PUT (#211, #217).
+- **`run_prg_via_sys(target, prg)`:** loads a PRG with `write_memory` and starts it with a typed `SYS`, then resumes. The entry address comes from the BASIC stub (`parse_basic_sys_address`) or from `sys_addr=`. Body bytes under BASIC/KERNAL ROM (`$A000-$BFFF`, `$E000-$FFFF`) are written but not read back (logged as a WARNING; the host's bank-0 read sees ROM there, and VICE's `ram` bank could verify it but the transport does not use it); the bytes under ROM are written a second time after the settle window; a body reaching `$D000-$DFFF` is refused (#532). On the U64 this is the load path that keeps an external cartridge on the bus. The firmware's runner load (`run_prg` / `load_prg`) deselects it, stickily across resets, until `Cartridge Preference` is re-PUT, and this helper does that re-PUT (#211, #217).
 - **SID playback:** `play_sid()` dispatches to VICE (IRQ stub) or the Ultimate's native `sidplay` runner. Includes a PSID/RSID parser.
-- **Input simulation & display capture:** `inject_joystick` works on both backends (active-high: bit set = pressed; each backend inverts internally for its active-low lines). On VICE launch with `ViceConfig(joyport_io_simulation=(2,))` (attaches the I/O-simulation joyport device to the listed control ports, `True` = both; `ViceInstanceManager` releases them to idle). Prefer port 2: with port 1 attached VICE ANDs the device's zero bits 5-7 into every `$DC01` read and the guest's keyboard scan sees keys held (`$CB=$3F`, `$028D=$03`; `send_text` still works). An unattached port raises `ViceJoyportNotAttachedError`. On an Ultimate whose firmware has the input route (`/v1/machine:input`, upstream GideonZ/1541ultimate#698), `Ultimate64Client.joystick_press` / `joystick_release` / `joystick_tap` and `keyboard_press` / `keyboard_release` / `keyboard_tap` drive the real joystick lines and keyboard matrix through the firmware and hold them until released (use `with input_session(client):`); `read_joystick_cia` and `read_joystick_pots` read back what the C64 sees. See the `c64-test` skill REFERENCE, "Input route". `inject_userport` is VICE-only. `read_framebuffer` + `read_palette` give raw VIC capture.
+- **Input simulation & display capture:** `inject_joystick` works on both backends (active-high: bit set = pressed; each backend inverts internally for its active-low lines). On the U64 it is a one-shot DMA write to CIA1 `$DC00`/`$DC01` that the KERNAL keyboard scan overwrites at about 60 Hz, so rewrite it periodically or pause the C64 first, or use the firmware input route below to hold a line; VICE holds the state until changed. On VICE launch with `ViceConfig(joyport_io_simulation=(2,))` (attaches the I/O-simulation joyport device to the listed control ports, `True` = both; `ViceInstanceManager` releases them to idle). Prefer port 2: with port 1 attached VICE ANDs the device's zero bits 5-7 into every `$DC01` read and the guest's keyboard scan sees keys held (`$CB=$3F`, `$028D=$03`; `send_text` still works). An unattached port raises `ViceJoyportNotAttachedError`. On an Ultimate whose firmware has the input route (`/v1/machine:input`, upstream GideonZ/1541ultimate#698), `Ultimate64Client.joystick_press` / `joystick_release` / `joystick_tap` and `keyboard_press` / `keyboard_release` / `keyboard_tap` drive the real joystick lines and keyboard matrix through the firmware and hold them until released (use `with input_session(client):`); `read_joystick_cia` and `read_joystick_pots` read back what the C64 sees. See the `c64-test` skill REFERENCE, "Input route". `inject_userport` is VICE-only. `read_framebuffer` + `read_palette` give raw VIC capture.
 - **Cross-backend snapshots:** `extract_snapshot` / `restore_snapshot` move RAM (plus optional REU contents) between VICE and U64 through VICE's native `.vsf` format. Restore skips the live I/O window `$D000-$DFFF`, except color RAM. **The round trip has not been verified in both directions.** VICE-side extract was broken for the life of the feature: `read_memory(0x0000, 65536)` always raised, because VICE returns the MEM_GET payload length through a `uint16` and 65536 truncates to 0, so VICE had never actually produced a snapshot. That is fixed and covered by `tests/test_vice_binary.py::TestFullAddressSpaceRead`. The U64 extract side has no such live coverage yet, so treat U64→VICE as the direction this suite actually demonstrates. See [docs/snapshot_interop.md](docs/snapshot_interop.md).
 - **Flexible configuration:** `HarnessConfig` with TOML file and environment variable support.
 
@@ -165,10 +165,10 @@ Hardware reading, in order:
 
 - **REST transport:** `Ultimate64Transport` provides memory, screen, keyboard and reset over HTTP. `Ultimate64InstanceManager` pools several devices and works with `run_parallel()`.
 - **Queue-aware device locking:** `DeviceLock` serializes access to a shared device across processes. It heartbeats while held, so a waiter queued behind a live, progressing holder keeps waiting instead of timing out. A chain of holders handing the lock on is capped (`_MAX_HOLDER_HANDOFFS`). `acquire_or_raise()` raises `DeviceLockTimeout`, whose message says whether you are queued, the holder looks wedged, or the lock is stale. `U64_DEVICE_LOCK_TIMEOUT` is a wait budget, not a gate. A device's ethernet and WiFi addresses, or a name and its IP, share one lock once they are listed in the offline alias map (`devices.toml`, #519). The optional `c64-test-harness[notify]` extra adds `watchdog`-based wakeups. Full contract in [docs/device_locking.md](docs/device_locking.md).
-- **Known state on entry:** `apply_factory_baseline()` resets the covered config categories to the firmware's defaults and asserts `current == default`. The manager runs it at `acquire()` on a U64E ([below](#unified-backend-manager)).
-- **Automatic `/Temp` hygiene on leak-prone firmware** (C64 Ultimate 1.1.0; any Ultimate-line < 3.15):
+- **Known state on entry:** `apply_factory_baseline()` resets the covered config categories to the firmware's defaults and asserts `current == default`. The manager runs it at `acquire()` on Ultimate-line (3.x) firmware ([below](#unified-backend-manager)).
+- **Automatic `/Temp` hygiene on leak-prone firmware** (every C64 Ultimate 1.x release until `_CBM_WRITEMEM_FIXED_FROM` is set, 1.1.0 included; any Ultimate-line < 3.15; firmware the probe could not identify):
   - The client sweeps `/Temp` over FTP before the first upload after this process takes the device's `DeviceLock` (or its first upload ever), and before every further upload once one attachment is pending (budget 1, keep 1, mounted images kept; #511). It also sweeps on `DeviceLock` release, and on `close()` while this process still holds the lock.
-  - If FTP is off at that first sweep it enables FTP File Service once per process and retries. It refuses body-carrying calls, before sending anything, if the sweep still cannot run, or if this process does not hold the device's `DeviceLock`.
+  - If FTP is off at that first sweep it enables FTP File Service once per process and retries. It refuses body-carrying calls, before sending anything, raising `Ultimate64TempHygieneError` (from `backends.ultimate64_client`; catch `Ultimate64Error` at the root), if the sweep still cannot run, or if this process does not hold the device's `DeviceLock`.
   - To turn FTP on yourself (for the `storage_*` helpers, say), call `enable_ftp_service(client)` while holding the `DeviceLock`. It writes only when FTP is off, verifies the write by read-back, logs a WARNING, and never saves to flash, so the setting lasts until power-on.
   - The pass is prevention only. Once the firmware has crashed, FTP is gone too, and only a physical power-cycle recovers the device.
   - It stays disarmed on firmware that collects its own attachments (Ultimate-line ≥ 3.15).
@@ -181,7 +181,7 @@ Hardware reading, in order:
 - **Device storage, flash and firmware** (each needs the caller to hold the `DeviceLock`, and none costs a `/Temp` attachment):
   - `storage_*` read, write and rename files on the device's own volumes over FTP. `storage_put_rom` / `storage_delete_rom` are the only writes under `/Flash`, one ROM image in `/Flash/roms`, size- and signature-checked.
   - `save_config_item_to_flash()` saves one config key, and refuses unless it is the only RAM-vs-flash difference. It is the only sanctioned save of an arbitrary key (the time zone has its own, `save_time_zone_to_flash`, below); the public `Ultimate64Client.save_config_to_flash` saves every dirty store, and the harness calls it only from this function and from `save_time_zone_to_flash`.
-  - Device time zone (#631): `get_time_zone()`, `set_time_zone()` and the `time_zone()` context manager read, set and restore `Network Settings > TimeZone` (bodyless, memory-only). `RECOMMENDED_UTC_TIME_ZONE` is `"Iceland"`: at upstream master (December 2026) UTC+0 with no daylight saving; there is no `UTC` entry, and the zone table was rewritten upstream in October 2026, so older builds are not established. `uci_get_device_time()` reads the clock over UCI (passed on a U64 Elite and timed out once on C64 Ultimate hardware, cause open; both 3.15a development builds, 2026-12-14, n=1 each). `save_time_zone_to_flash(client, zone, *, restart_from_flash=...)` persists the zone: the caller supplies a restart that reloads flash (the harness has no restart and no public power-cycle helper), the harness proves each restart with a marker zone, checks the device's `unique_id`, sends only bodyless requests, saves that one category and verifies after a second restart. Setting the device time is not offered: the firmware lane reported (bench measurement on a development build, not made here; fix pending upstream) that on a C64 Ultimate, in a zone with daylight saving, a UCI `SET_TIME` of a winter date is stored one hour early; exact in a no-DST zone, and exact on a U64 Elite. Measured 2026-12-14 on 3.15a development builds only, n=1 per device: the zone helpers and the guarded save ran on a U64 Elite and on C64 Ultimate hardware (which reported product "Ultimate 64-II" on that build, so it graded as the Ultimate line). Official 1.x firmware is not measured. The save ran on both (dry run, then real, verified by read-back after the final restart).
+  - Device time zone (#631): `get_time_zone()`, `set_time_zone()` and the `time_zone()` context manager read, set and restore `Network Settings > TimeZone` (bodyless, memory-only). `RECOMMENDED_UTC_TIME_ZONE` is `"Iceland"`: at upstream master (December 2026) UTC+0 with no daylight saving; there is no `UTC` entry, and the zone table was rewritten upstream in October 2026, so older builds are not established. `uci_get_device_time()` reads the clock over UCI (2026-12-14, 3.15a development builds on a U64 Elite and on C64 Ultimate hardware: on the C64 Ultimate hardware it timed out once at an early head, then passed on both hardware models once the live test enabled the Command Interface, reset to BASIC and settled first (which of the two open causes it was is not established)). `save_time_zone_to_flash(client, zone, *, restart_from_flash=...)` persists the zone: the caller supplies a restart that reloads flash (the harness has no restart and no public power-cycle helper), the harness proves each restart with a marker zone, checks the device's `unique_id`, sends only bodyless requests, saves that one category and verifies after a second restart. Setting the device time is not offered: the firmware lane reported (bench measurement on a development build, not made here; fix pending upstream) that on a C64 Ultimate, in a zone with daylight saving, a UCI `SET_TIME` of a winter date is stored one hour early; exact in a no-DST zone, and exact on a U64 Elite. Measured 2026-12-14 on 3.15a development builds only, two hardware models, one firmware generation: the zone helpers and the guarded save ran on a U64 Elite and on C64 Ultimate hardware (which reported product "Ultimate 64-II" on that build, so it graded as the Ultimate line). Official 1.x firmware is not measured. The save ran on both (dry run, then real, verified by read-back after the final restart).
   - `Ultimate64RemoteMenu` drives the firmware's telnet Remote Menu: read the screen and the WiFi row, toggle WiFi, run a printer task (`run_task`), start Run Update. On a U64E, WiFi Disable/Enable writes the WiFi config store to flash. It sends one state-changing key per call and never answers telnet negotiation.
   - `read_wifi_ident()` reads the WiFi module's IDENT, cycling WiFi only when it is on, and waits for it to come back (a module found at Link Down may come back at Link Up).
   - Tape: `with tape_capture(host, directory, name) as cap:` records the cassette write line to a `.tap` through the Remote Menu, on one session that starts the capture on entry and finishes it on exit (GideonZ/1541ultimate#1166), `tape_play` / `tape_stop` / `tape_load_and_verify` play one and check the load, and `build_tape_pulse_stimulus` gives a capture something to record. The recorder and player are FPGA options, so check the device with `tape_require_supported` (`TapeUnsupportedError` if it offers neither); which products are known to have them is in the doc. `tape_capture_cancel` opens the capture's name prompt and cancels it, recording nothing. Menu names and recorder behaviour are read from firmware source; a capture and a playback have run on two devices (an Ultimate 64 Elite and a C64 Ultimate, 2026-11-30, n=2 each, on development firmware builds carrying the fix from GideonZ/1541ultimate#1167, not on released firmware). See [docs/tape.md](docs/tape.md).
@@ -640,7 +640,7 @@ When the U64 backend is selected, `UnifiedManager` automatically wraps device ac
 - **Drift versus failure.** Drift found before the reset is logged at INFO. A mismatch after the reset raises `U64BaselineError`.
 - **Memory only.** The reset leaves flash untouched.
 - **What it never touches.** It never sends the global `configs:reset_to_default` route, and never touches a `BASELINE_NEVER_TOUCH` store: `Ethernet Settings`, `Network Settings`, the WiFi store, `SID Sockets Configuration`, `Clock Settings`. Each is refused with its reason before any request goes out. A PUT restoring detected SID-socket values would also apply socket voltage on a 6581 bench without the human 12 V approval (`u64_config.cc:698-705`).
-- **When it runs.** This is resolved at `acquire()` from the device's generation (`BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION`): on for the U64E, off for the C64U (WiFi device-loss risk, not `/Temp`), and off for an unreadable generation. `U64_BASELINE_ON_ENTRY=1`/`=0` overrides it either way, and an explicit `baseline_on_entry=` beats both. `HarnessConfig.u64_baseline_on_entry` is tri-state, with `None` meaning "nobody asked".
+- **When it runs.** This is resolved at `acquire()` from the device's generation (`BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION`): on for the Ultimate line (3.x firmware), off for the C64 Ultimate's 1.x firmware (WiFi device-loss risk, not `/Temp`), and off for an unreadable generation. `U64_BASELINE_ON_ENTRY=1`/`=0` overrides it either way, and an explicit `baseline_on_entry=` beats both. `HarnessConfig.u64_baseline_on_entry` is tri-state, with `None` meaning "nobody asked".
 - **Previewing and exempting.** `apply_factory_baseline(client, dry_run=True)` returns the `BaselineReport` without writing. `exempt=[(category, item)]` skips a detection-derived item.
 
 The reasons for each never-touch store, the precedence rules and the live coverage (`U64_BASELINE_LIVE`, `FLASH_BASELINE_LIVE`) are in [docs/development.md § Live tests reconcile at entry](docs/development.md#live-tests-reconcile-at-entry-they-do-not-rely-on-the-last-runs-teardown). `snapshot_state`/`restore_state` remain the courtesy on exit.
@@ -734,23 +734,27 @@ Ergonomic wrappers over the firmware config API — turbo speed, REU size, SID s
 
 ```python
 from c64_test_harness import (
-    set_turbo_mhz, set_reu, set_sid_socket,
+    create_manager, set_turbo_mhz, set_reu, set_sid_socket,
     mount_disk_file, unmount, run_prg_file, load_prg_file,
     snapshot_state, restore_state,
 )
 
-client = transport.client                # the helpers take the Ultimate64Client, not the transport
+# The manager holds the device's DeviceLock for as long as you hold the target.
+with create_manager(backend="u64", u64_hosts="<device>") as mgr, mgr.instance() as target:
+    client = target.client               # the helpers take the Ultimate64Client, not the transport
 
-snap = snapshot_state(client)            # capture turbo/REU/SID config
+    snap = snapshot_state(client)            # capture turbo/REU/SID config
 
-set_turbo_mhz(client, 4)                 # superset: 1-6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64
-set_reu(client, True, size=16)           # MB int, or the enum string "16 MB"
-mount_disk_file(client, "a", "build/disk.d64")   # drive, then path
-run_prg_file(client, "build/app.prg")
+    set_turbo_mhz(client, 4)                 # superset: 1-6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64
+    set_reu(client, True, size=16)           # MB int, or the enum string "16 MB"
+    mount_disk_file(client, "a", "build/disk.d64")   # drive, then path
+    run_prg_file(client, "build/app.prg")
 
-# ... run tests ...
-restore_state(client, snap)              # put device back as you found it
+    # ... run tests ...
+    restore_state(client, snap)              # put device back as you found it
 ```
+
+Take the `DeviceLock` before any of this: a client in a process that holds none is refused on a body-carrying call (`mount_disk_file`, `run_prg_file`) on leak-prone firmware, and breaks the [shared-device contract](#shared-device-contract-devicelock) everywhere else.
 
 `mount_disk_file` and `run_prg_file` upload a body. On leak-prone firmware (the C64 Ultimate on 1.1.0) each such call leaves a `/Temp` attachment that the harness's hygiene pass has to collect. `run_prg_via_sys` loads a PRG with query-string PUTs instead, which leave no attachment.
 
@@ -944,11 +948,12 @@ print(f"Wrote {result.wav_path} ({result.duration_seconds:.1f}s)")
 Capture SID audio from a U64 via its UDP audio stream:
 
 ```python
-from c64_test_harness import capture_sid_u64, SidFile, Ultimate64Client
+from c64_test_harness import capture_sid_u64, create_manager, SidFile
 
-client = Ultimate64Client(host="<device>")
 sid = SidFile.load("tune.sid")
-result = capture_sid_u64(client, sid, out_wav="/tmp/u64_audio.wav", duration_seconds=10.0)
+# sidplay is a body-carrying upload, so hold the device's DeviceLock: the manager does.
+with create_manager(backend="u64", u64_hosts="<device>") as mgr, mgr.instance() as target:
+    result = capture_sid_u64(target.client, sid, out_wav="/tmp/u64_audio.wav", duration_seconds=10.0)
 print(f"{result.packets_received} packets, {result.packets_dropped} dropped")
 ```
 
@@ -1033,7 +1038,7 @@ from c64_test_harness import (
 )
 
 config = get_data_streams_config(client)   # all stream destinations + mode
-set_stream_destination(client, "debug", "10.0.0.5:11002")
+set_stream_destination(client, "debug", "192.0.2.5:11002")
 set_debug_stream_mode(client, DEBUG_MODE_6510_VIC)
 ```
 

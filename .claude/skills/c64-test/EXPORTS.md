@@ -8,8 +8,9 @@ is out of date, and summaries are refreshed only by `--write`. Grouped by
 defining module; the summary is the first sentence of the docstring.
 
 Not in this list: names importable only from `c64_test_harness.backends.*`
-(e.g. `Ultimate64TempHygieneError`, `ShortReadError`, `max_cpu_speed_mhz`,
-the `CS8900A_*` constants), methods of the exported classes (read the
+(e.g. `Ultimate64TempHygieneError`, `max_cpu_speed_mhz`), other names importable only
+from a submodule (e.g. `ShortReadError` in `c64_test_harness.memory`, the
+`CS8900A_*` constants in `c64_test_harness.bridge_ping`), methods of the exported classes (read the
 class's docstring and `REFERENCE.md`; e.g. the joystick methods of
 `Ultimate64Client`), and helpers under `scripts/` (e.g.
 `scripts/_u64_host.py` `hold_device_lock`).

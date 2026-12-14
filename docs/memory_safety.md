@@ -282,7 +282,8 @@ pass a policy whose `safe_regions` name their own window.  Pass
 allocation over the policy alone — appropriate when the caller *is*
 the harness, or has relocated every scratch address via the kwargs in
 the table.  Transient entries (the REU staging window, the liveness
-probe payload, the `probe_u64` write check) are not withheld either way; `arbiter.reserve(...)`
+probe payload, the `probe_u64` write check, the VICE REU park at
+`$03C0-$03C2`) are not withheld either way; `arbiter.reserve(...)`
 them if a test needs that.
 
 The arbiter is **not** the safety mechanism — the policy on the

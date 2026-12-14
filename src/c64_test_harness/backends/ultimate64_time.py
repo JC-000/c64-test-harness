@@ -4,7 +4,7 @@
 GideonZ/1541ultimate at ``master`` as of December 2026 (``software/network/
 network_config.cc``, ``software/io/rtc/timezones.cc``, ``software/network/
 sntp_time.cc``, ``software/api/route_configs.cc``, ``software/filemanager/
-dos.cc``). Nothing was measured on a device by this module. The zone table
+dos.cc``). Device measurements are noted per function below. The zone table
 was rewritten upstream in October 2026 ("Correct the SNTP time zone rules
 against tzdb"): on older builds the UTC+0 entry's rule string differs (it
 was ``GMT`` without an offset) and its behaviour is not established; the
@@ -33,9 +33,11 @@ the Ultimate line has one (never touched here).
 **Reading the time.** There is no REST route for it. The UCI DOS target
 answers ``GET_TIME`` (command ``$26``, ``dos.cc``) with ``YYYY/MM/DD
 HH:MM:SS`` in the RTC's (local) time: :func:`uci_get_device_time`. Measured
-2026-12-14 on 3.15a development builds only, n=1 per device: it passed on a
-U64 Elite and timed out once on C64 Ultimate hardware (cause open); official
-1.x firmware is not measured.
+2026-12-14 on 3.15a development builds only: it passed on a U64 Elite; on C64
+Ultimate hardware it timed out once at an early head, then passed on both
+hardware models once the live test enabled the Command Interface, reset to
+BASIC and settled first (which of the two open causes it was is not
+established); official 1.x firmware is not measured.
 
 **Setting the time** is deliberately not offered here. The firmware lane
 reported a bench measurement, on a development build, not made by this
@@ -231,11 +233,12 @@ def uci_get_device_time(transport: Any, *, timeout: float = 5.0,
     :func:`~c64_test_harness.uci_network.uci_control_command` apply: the
     caller holds the ``DeviceLock``, the Command Interface is enabled, the
     machine is at a BASIC prompt. Zero ``/Temp`` attachments on leak-prone
-    firmware. Measured 2026-12-14 on 3.15a development builds only, n=1 per
-    device: it passed on a U64 Elite and timed out once on C64 Ultimate
-    hardware ("sentinel never set"; cause open: the machine may not have been
-    at a BASIC prompt, or the Command Interface had just been enabled).
-    Official 1.x firmware is not measured.
+    firmware. Measured 2026-12-14 on 3.15a development builds only: it passed on a
+    U64 Elite; on C64 Ultimate hardware it timed out once at an early head
+    ("sentinel never set"; cause open: the machine may not have been at a BASIC
+    prompt, or the Command Interface had just been enabled), then passed on both
+    hardware models once the live test enabled the Command Interface, reset to
+    BASIC and settled first. Official 1.x firmware is not measured.
     """
     from .. import uci_network as u
 

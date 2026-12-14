@@ -52,10 +52,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *Known limit on VICE:* the skip is a choice there, not a necessity: the
     monitor has a `ram` bank that could verify the RAM under ROM, but the
     transport reads bank 0 only and this is not implemented.
-  - *Not measured:* that the skipped bytes land in the RAM under ROM on a
-    device. `tests/test_run_prg_via_sys_rom_shadow_live.py` is the opt-in
-    run for that (BASIC and KERNAL legs, per-run random payload, and a
-    check that the host really reads ROM there); it has not been run.
+  - *Device record:* `tests/test_run_prg_via_sys_rom_shadow_live.py` is the
+    opt-in run that the skipped bytes land in the RAM under ROM (BASIC,
+    KERNAL and reset legs, per-run random payload, and a check that the host
+    really reads ROM there). On a U64 Elite (3.15a development build,
+    2026-12-14) it failed once at an early head (the byte at `$A000` read
+    `$55`), passed 3 of 3 at the next head, and passed 3 of 3 on the final
+    head including the leg for a body starting at `$A000` with a reset.
+    Unpaired, so the mechanism stays inferred; the paired measurement is
+    #633. Not run on C64 Ultimate hardware.
 
 - **`inject_joystick` on VICE now works, and needs
   `ViceConfig(joyport_io_simulation=...)`** (issue #558).
@@ -295,7 +300,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   at upstream master, December 2026; there is no `UTC` entry; the zone table
   was rewritten upstream in October 2026, so older builds are not
   established). `uci_get_device_time(transport)` reads the clock through UCI
-  DOS `GET_TIME` (2026-12-14, 3.15a development builds, n=1 per device: passed on a U64 Elite, timed out once on C64 Ultimate hardware, cause open). `save_time_zone_to_flash(client,
+  DOS `GET_TIME` (2026-12-14, 3.15a development builds: passed on a U64 Elite; on C64 Ultimate hardware it timed out once at an early head, then passed on both hardware models once the live test enabled the Command Interface, reset to BASIC and settled first (which of the two open causes it was is not established)). `save_time_zone_to_flash(client,
   zone, *, restart_from_flash, dry_run=False)` is a second, narrow exception
   to "nothing saves to flash": the caller supplies the restart (the harness
   has none); each restart is proven with a marker zone, the device's
@@ -303,8 +308,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   sent, the `Network Settings` category alone is saved, and the zone is read
   back after a second observed restart. Failures after the save verb was
   sent carry `save_issued=True`. `save_config_item_to_flash` is unchanged.
-  Measured 2026-12-14 on 3.15a development builds only, n=1 per device (a U64
-  Elite and C64 Ultimate hardware, which reported product "Ultimate 64-II"
+  Measured 2026-12-14 on 3.15a development builds only, two hardware models,
+  one firmware generation (a U64 Elite and C64 Ultimate hardware, which reported product "Ultimate 64-II"
   on that build): the zone helpers and the save (dry run, then real, three
   restarts each, read back and `unique_id` unchanged) passed on both. Official
   1.x firmware is not measured.
