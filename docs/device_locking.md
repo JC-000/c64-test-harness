@@ -477,8 +477,10 @@ before the release is still drained: the ledger sweeps the device itself.
 
 Two consequences for a lane author: a release may take FTP round trips
 on a leak-prone device (it never raises out of `release()`, but it is not
-infallible: a failed drain blocks every later attachment-creating request to
-that device until a sweep succeeds, and a release that did not drain
+infallible: a failed drain of attachments this process leaked blocks later
+attachment-creating requests to that device until a sweep succeeds
+(`U64_TEMP_GC_REQUIRED=0` downgrades that refusal to a WARNING), while a failed
+inherited drain by a lane that leaked nothing only warns, and a release that did not drain
 anything does not prove a clean device), and it is *why* handing the device to the next
 lane clean is automatic rather than something each lane remembers to do.
 The mechanism, the handover sweep, the budget and the failure modes are in

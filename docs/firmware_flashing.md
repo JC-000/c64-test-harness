@@ -454,10 +454,11 @@ check the ident or the chip, and it does not check that the file was read
 whole: a truncated upload still ends in "Success!". Firmware that carries
 #1122 does check the image and shows a failure popup instead ("File is
 empty.", "File is truncated.", "Could not read file.", "Could not read
-segment."; read from the PR's diff, not run here). **The driver does not know
-those popups yet**: its list is the exact strings above, so on firmware with
+segment."; read from the PR's diff, not run here), and after writing it
+compares the flash's MD5 with the image ("Flashing Error -7" for no answer,
+"-8" for a mismatch). **The driver does not know those six popups yet**: its list is the exact strings above, so on firmware with
 #1122 a rejected image raises `RemoteMenuUnexpectedScreenError` ("unexpected
-popup", `enter_sent=True`, no key sent, popup left unanswered) rather than
+popup", `enter_sent=True`, no key sent to the popup, popup left unanswered) rather than
 `EspFlashFailedError`. Neither the ident nor the chip is checked in either
 case, and an image identical to the one running looks exactly like nothing
 written. So:
@@ -999,4 +1000,4 @@ restarts discard every unsaved RAM change in every category.
 
 Firmware facts were read at upstream master (December 2026); the time zone
 table was rewritten upstream in October 2026, so on older builds the UTC+0
-entry's rule differs and its behaviour is not established. Measured 2026-12-14 on 3.15a development builds only, n=1 per device: the zone helpers and the guarded save ran on a U64 Elite and on C64 Ultimate hardware (which reported product "Ultimate 64-II" on that build, so it graded as the Ultimate line). Official 1.x firmware is not measured. The save ran dry (saved=False, nothing written) and then for real (saved=True, verified, `Network Settings` written, zone read back after the final restart, `unique_id` unchanged, three restarts per device, none refused) on each; the restart was a JTAG FPGA reconfiguration on the U64 Elite and the Remote Menu "C64 Machine > Power Cycle" action on the C64 Ultimate hardware.
+entry's rule differs and its behaviour is not established. Measured 2026-12-14 on 3.15a development builds only, two hardware models, one firmware generation: the zone helpers and the guarded save ran on a U64 Elite and on C64 Ultimate hardware (which reported product "Ultimate 64-II" on that build, so it graded as the Ultimate line). Official 1.x firmware is not measured. The save ran dry (saved=False, nothing written) and then for real (saved=True, verified, `Network Settings` written, zone read back after the final restart, `unique_id` unchanged, three restarts per device, none refused) on each; the restart was a JTAG FPGA reconfiguration on the U64 Elite and the Remote Menu "C64 Machine > Power Cycle" action on the C64 Ultimate hardware.

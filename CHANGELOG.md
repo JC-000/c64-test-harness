@@ -300,7 +300,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   at upstream master, December 2026; there is no `UTC` entry; the zone table
   was rewritten upstream in October 2026, so older builds are not
   established). `uci_get_device_time(transport)` reads the clock through UCI
-  DOS `GET_TIME` (2026-12-14, 3.15a development builds: passed on a U64 Elite; on C64 Ultimate hardware it timed out once, then passed once the live test reset to BASIC first, so which of the two open causes it was is not established). `save_time_zone_to_flash(client,
+  DOS `GET_TIME` (2026-12-14, 3.15a development builds: passed on a U64 Elite; on C64 Ultimate hardware it timed out once at an early head, then passed on both hardware models once the live test enabled the Command Interface, reset to BASIC and settled first (which of the two open causes it was is not established)). `save_time_zone_to_flash(client,
   zone, *, restart_from_flash, dry_run=False)` is a second, narrow exception
   to "nothing saves to flash": the caller supplies the restart (the harness
   has none); each restart is proven with a marker zone, the device's
@@ -308,8 +308,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   sent, the `Network Settings` category alone is saved, and the zone is read
   back after a second observed restart. Failures after the save verb was
   sent carry `save_issued=True`. `save_config_item_to_flash` is unchanged.
-  Measured 2026-12-14 on 3.15a development builds only, n=1 per device (a U64
-  Elite and C64 Ultimate hardware, which reported product "Ultimate 64-II"
+  Measured 2026-12-14 on 3.15a development builds only, two hardware models,
+  one firmware generation (a U64 Elite and C64 Ultimate hardware, which reported product "Ultimate 64-II"
   on that build): the zone helpers and the save (dry run, then real, three
   restarts each, read back and `unique_id` unchanged) passed on both. Official
   1.x firmware is not measured.

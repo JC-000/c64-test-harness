@@ -3,8 +3,9 @@
 Sets ``Network Settings`` / ``TimeZone`` to the recommended UTC+0 zone,
 reads it back, and puts the previous value back. Memory-only: it never
 saves to flash and never restarts anything (the guarded flash save needs a
-bench restart step and has no live test here; it was run on the bench on both
-device generations on 2026-12-14).
+bench restart step and has no live test here; it was run on the bench on a U64 Elite and
+on C64 Ultimate hardware (both 3.15a development builds, one firmware
+generation; 1.x firmware not measured) on 2026-12-14).
 
 Gates (everything unset -> skips cleanly):
 

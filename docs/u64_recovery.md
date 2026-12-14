@@ -53,8 +53,8 @@ off (`U64_AUTO_TEMP_GC` unset), a top-level `/Temp` listing held zero managed
 attachments before and after fifteen `run_prg` uploads, but that listing
 could not have seen the files. On #686 firmware uploads go to
 `/Temp/cache/<kind>/` (the subfolder is on by default; `software/filemanager/filemanager.cc`
-at `v3.15`, root chosen at line 152), the cleaner caps that folder at
-`kManagedTempMaxFiles = 10`, and `gc_temp_folder` lists only `/Temp`
+at `v3.15`), the cleaner caps the managed files under `/Temp/cache/` at
+`kManagedTempMaxFiles = 10` in total, and `gc_temp_folder` lists only `/Temp`
 itself. `u64_capabilities` encodes the same
 fact (`writemem_post_safe=True` for Ultimate-line ≥ 3.15, POST cutoff 48
 bytes). **The C64 Ultimate on 1.1.0 is not fixed** (`_CBM_WRITEMEM_FIXED_FROM`
@@ -765,7 +765,9 @@ with DeviceLock(host):
             # then re-probe before declaring recovered
             ...
 
-        # 3. UCI state -- catches Tier 3 (observation only, no attachment).
+        # 3. UCI state -- catches Tier 3. Runs a short 6510 routine four times
+        # through a typed SYS: needs READY., the Command Interface enabled and
+        # Cartridge Preference Auto; no /Temp attachment on leak-prone grades.
         transport = Ultimate64Transport(host, password=password, port=port,
                                         client=client)
         probe = uci_wedge_probe(transport)

@@ -643,8 +643,9 @@ def create_manager(
         ``vice_config``, ``vice_kwargs``, ``u64_hosts``, ``u64_password``,
         ``baseline_on_entry`` (U64 reset-on-entry to factory default,
         issue #227; ``None`` reads ``U64_BASELINE_ON_ENTRY`` and, with
-        neither switch set, defers to the device's generation — on for the
-        U64E, off for the C64U, off for unknown, #266.  Pass ``True``, or
-        set ``U64_BASELINE_ON_ENTRY=1``, to opt a C64U in).
+        neither switch set, defers to the device's generation — on for
+        Ultimate-line (3.x) firmware, off for the C64 Ultimate's 1.x firmware,
+        off for unknown, #266.  Pass ``True``, or set
+        ``U64_BASELINE_ON_ENTRY=1``, to opt a 1.x unit in).
     """
     return UnifiedManager(backend=backend, lock_timeout=lock_timeout, **kwargs)

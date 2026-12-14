@@ -152,7 +152,7 @@ class HarnessConfig:
     # ``false`` is an explicit off.  Unset everywhere defers to the
     # device's generation at acquire time since #266
     # (``ultimate64_baseline.BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION``): on
-    # for the U64E, off for the C64U (decided while it was reached over a
+    # for Ultimate-line (3.x) firmware, off for the C64 Ultimate's 1.x (decided while it was reached over a
     # WiFi link whose reconnection is known unreliable; #533) and off for an
     # unreadable grade.
     # ``false`` here, or ``U64_BASELINE_ON_ENTRY=0``, is the opt-out and
