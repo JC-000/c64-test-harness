@@ -204,8 +204,8 @@ bytes at its own position, so sample index stays a clock across loss.
   `filled_frame_ranges` (`(start_frame, frame_count)`) say how much and
   where. Bound the fraction, or skip the ranges, before analysing.
 - `time_base_intact` means every drop was filled at a trusted length: no
-  unfilled drop, no sequence resync, and no datagram of another size
-  (`nonstandard_payloads`). It does not mean nothing was lost;
+  unfilled drop, no sequence resync, and, if anything was filled, no
+  datagram of another size (`nonstandard_payloads`). It does not mean nothing was lost;
   `packets_dropped == 0` does.
 - A late packet overwrites its own fill and a duplicate is discarded (#430).
 - **Discarded payloads are lost stream time, and no fill field shows it

@@ -1,7 +1,7 @@
 # Firmware flashing and the Telnet Remote Menu
 
-Four harness APIs can change what an Ultimate device keeps across a
-power cycle. All four are reached from the package root, need the caller
+Five harness APIs can change what an Ultimate device keeps across a
+power cycle. All are reached from the package root, need the caller
 to hold the device's `DeviceLock` for the whole call, and cost zero
 `/Temp` attachments on any firmware.
 
@@ -18,8 +18,8 @@ The API contract (every parameter and error) is in
 `.claude/skills/c64-test/PATTERNS.md` § "Firmware flash and the Remote
 Menu". This page explains how the pieces fit and what has been measured.
 The bench scripts that load firmware into RAM or over JTAG, or power-cycle
-through a switched outlet, are at the end
-(§ "Bench scripts: RAM-run, JTAG load, outlet power cycle").
+through a switched outlet, are further down
+(§ "Bench scripts: RAM-run, JTAG load, Blaster reload, outlet power cycle").
 
 ## The Telnet Remote Menu (`Ultimate64RemoteMenu`)
 
@@ -443,15 +443,24 @@ when its text is one of the firmware's exact strings: `Flashing ESP32
 Success!`, `Flashing Error -4`, `Flashing Error -5`, `Could not read
 header.`, `Incorrect signature in file.`, `Couldn't alloc mem to load
 segment.` or `Could not switch to download mode.`, with an `Ok`-only button
-row. Anything else raises without a key. By source (not tested live), a
+row. Anything else (the popups of upstream #1122 among them, below) raises
+`RemoteMenuUnexpectedScreenError` without a key. By source (not tested live), a
 session that dies does not leave the module in download mode: the popup
 loop ends with the socket and the module restarts. Only "Could not switch to download mode." skips the
 restart.
 
-**The firmware checks nothing.** It does not check the ident or the chip,
-and it does not check that the file was read whole: a truncated upload
-still ends in "Success!". An image identical to the one running looks
-exactly like nothing written. So:
+**Before upstream PR #1122 (merged) the firmware checks nothing.** It does not
+check the ident or the chip, and it does not check that the file was read
+whole: a truncated upload still ends in "Success!". Firmware that carries
+#1122 does check the image and shows a failure popup instead ("File is
+empty.", "File is truncated.", "Could not read file.", "Could not read
+segment."; read from the PR's diff, not run here). **The driver does not know
+those popups yet**: its list is the exact strings above, so on firmware with
+#1122 a rejected image raises `RemoteMenuUnexpectedScreenError` ("unexpected
+popup", `enter_sent=True`, no key sent, popup left unanswered) rather than
+`EspFlashFailedError`. Neither the ident nor the chip is checked in either
+case, and an image identical to the one running looks exactly like nothing
+written. So:
 - check the image before uploading it (the CLI runs an external
   `esp_image.py check`; the harness carries no copy of that tool);
 - verify the upload's size and hash on the device before the ENTER (the
@@ -529,8 +538,8 @@ pairs during PR #575's review, every flash `PROVEN`, 61.8-69.4 s each. Run
 1.50, and exited 0; run 3 was the same device and day. The ident went
 `ESP32 WiFi Bridge V1.507` → `Taab1343 WiFi Bridge V1.507` → back, WiFi
 came back at Link Up each time, and each upload was read back byte-exact
-before the ENTER. Upstream, GideonZ/1541ultimate#1121 (issue) and its fix
-#1122 (PR), both open, make the action check the image and stop reporting
+before the ENTER. Upstream, GideonZ/1541ultimate#1121 (issue, closed) and its fix
+#1122 (PR, merged) make the action check the image and stop reporting
 "Success!" for an empty or truncated file.
 
 ## Bench scripts: RAM-run, JTAG load, Blaster reload, outlet power cycle
@@ -969,11 +978,16 @@ with DeviceLock(host):
         dry_run=True)   # then again with dry_run=False
 ```
 
-The harness has no restart of its own and no public helper for a menu
+The package has no restart of its own and no public helper for a menu
 "Power Cycle" action (`Ultimate64RemoteMenu.run_task` opens only the
 categories in `TASK_CATEGORIES`), so the step is the caller's: whatever power-cycles
 the device (a switched outlet, the device's own menu action driven by the
-caller) and returns once it has gone down and reloaded. `reboot()` does not
+caller) and returns once it has gone down and reloaded. The bench script
+`scripts/jtag_load.py` has one for a C64 Ultimate: `power_cycle(host, ...)`
+(CLI `jtag_load.py power-cycle HOST`) drives "C64 Machine > Power Cycle" over
+telnet under the `DeviceLock` and needs the device's bench binding and
+`$C64U_TESTS_DIR` (see the bench scripts above); it is a script, not part of
+the installed package. `reboot()` does not
 reload configuration.
 
 Limits: the restricted view does not stop another thread of the same
