@@ -985,5 +985,4 @@ restarts discard every unsaved RAM change in every category.
 
 Firmware facts were read at upstream master (December 2026); the time zone
 table was rewritten upstream in October 2026, so on older builds the UTC+0
-entry's rule differs and its behaviour is not established. Not run on a
-device.
+entry's rule differs and its behaviour is not established. Measured 2026-12-14 on 3.15a development builds only, n=1 per device: the zone helpers and the guarded save ran on a U64 Elite and on C64 Ultimate hardware (which reported product "Ultimate 64-II" on that build, so it graded as the Ultimate line). Official 1.x firmware is not measured. The save ran dry (saved=False, nothing written) and then for real (saved=True, verified, `Network Settings` written, zone read back after the final restart, `unique_id` unchanged, three restarts per device, none refused) on each; the restart was a JTAG FPGA reconfiguration on the U64 Elite and the Remote Menu "C64 Machine > Power Cycle" action on the C64 Ultimate hardware.

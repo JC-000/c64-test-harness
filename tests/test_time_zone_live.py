@@ -11,9 +11,11 @@ Gates (everything unset -> skips cleanly):
 * ``U64_HOST``           -- device host.
 * ``U64_PASSWORD``       -- optional.
 * ``U64_ALLOW_MUTATE=1`` -- required: it writes a config item.
-* ``TIME_ZONE_UCI_LIVE=1`` -- additionally, for the UCI clock read: it needs
-  the Command Interface already enabled and the machine at a BASIC prompt
-  (nothing here enables or resets anything).
+* ``TIME_ZONE_UCI_LIVE=1`` -- additionally, for the UCI clock read. That test
+  follows the other UCI live modules: it reads ``Command Interface``, enables
+  it if it was off, resets the 6510, waits for ``READY.`` and settles 3 s, then
+  reads the clock; ``Command Interface`` goes back to the value it was read at
+  in a ``finally``.
 
 Applying the zone restarts SNTP only (``NetworkConfig::effectuate_settings``,
 source-read); it does not touch the network link.
@@ -21,6 +23,7 @@ source-read); it does not touch the network link.
 from __future__ import annotations
 
 import os
+import time
 
 import pytest
 
@@ -34,6 +37,8 @@ from c64_test_harness.backends.ultimate64_time import (
     time_zone,
     uci_get_device_time,
 )
+from c64_test_harness.screen import wait_for_text
+from c64_test_harness.uci_network import disable_uci, enable_uci, get_uci_enabled
 from live_fixture_teardown import raise_teardown_failures, teardown_then_release
 
 _LIVE = os.environ.get("TIME_ZONE_LIVE")
@@ -84,8 +89,22 @@ def test_uci_clock_read_is_plausible(client: Ultimate64Client) -> None:
     from c64_test_harness.backends.ultimate64 import Ultimate64Transport
 
     t = Ultimate64Transport(host=_HOST, password=_PW, timeout=10.0)
+    # Read before the first write (#268); None means nothing was written.
+    uci_prior: bool | None = None
     try:
+        uci_prior = get_uci_enabled(client)
+        if not uci_prior:
+            enable_uci(client)
+        t.reset()
+        if wait_for_text(t, "READY.", timeout=25.0, poll_interval=0.3,
+                         verbose=False) is None:
+            pytest.fail("machine did not reach READY. within 25 s")
+        time.sleep(3.0)  # the documented UCI settle
         now = uci_get_device_time(t)
     finally:
-        t.close()
+        try:
+            if uci_prior is False:
+                disable_uci(client)
+        finally:
+            t.close()
     assert 2020 <= now.year <= 2100  # parses and is not an unset RTC's 1980
