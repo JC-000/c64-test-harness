@@ -443,15 +443,24 @@ when its text is one of the firmware's exact strings: `Flashing ESP32
 Success!`, `Flashing Error -4`, `Flashing Error -5`, `Could not read
 header.`, `Incorrect signature in file.`, `Couldn't alloc mem to load
 segment.` or `Could not switch to download mode.`, with an `Ok`-only button
-row. Anything else raises without a key. By source (not tested live), a
+row. Anything else (the popups of upstream #1122 among them, below) raises
+`RemoteMenuUnexpectedScreenError` without a key. By source (not tested live), a
 session that dies does not leave the module in download mode: the popup
 loop ends with the socket and the module restarts. Only "Could not switch to download mode." skips the
 restart.
 
-**The firmware checks nothing.** It does not check the ident or the chip,
-and it does not check that the file was read whole: a truncated upload
-still ends in "Success!". An image identical to the one running looks
-exactly like nothing written. So:
+**Before upstream PR #1122 (merged) the firmware checks nothing.** It does not
+check the ident or the chip, and it does not check that the file was read
+whole: a truncated upload still ends in "Success!". Firmware that carries
+#1122 does check the image and shows a failure popup instead ("File is
+empty.", "File is truncated.", "Could not read file.", "Could not read
+segment."; read from the PR's diff, not run here). **The driver does not know
+those popups yet**: its list is the exact strings above, so on firmware with
+#1122 a rejected image raises `RemoteMenuUnexpectedScreenError` ("unexpected
+popup", `enter_sent=True`, no key sent, popup left unanswered) rather than
+`EspFlashFailedError`. Neither the ident nor the chip is checked in either
+case, and an image identical to the one running looks exactly like nothing
+written. So:
 - check the image before uploading it (the CLI runs an external
   `esp_image.py check`; the harness carries no copy of that tool);
 - verify the upload's size and hash on the device before the ENTER (the
@@ -969,11 +978,16 @@ with DeviceLock(host):
         dry_run=True)   # then again with dry_run=False
 ```
 
-The harness has no restart of its own and no public helper for a menu
+The package has no restart of its own and no public helper for a menu
 "Power Cycle" action (`Ultimate64RemoteMenu.run_task` opens only the
 categories in `TASK_CATEGORIES`), so the step is the caller's: whatever power-cycles
 the device (a switched outlet, the device's own menu action driven by the
-caller) and returns once it has gone down and reloaded. `reboot()` does not
+caller) and returns once it has gone down and reloaded. The bench script
+`scripts/jtag_load.py` has one for a C64 Ultimate: `power_cycle(host, ...)`
+(CLI `jtag_load.py power-cycle HOST`) drives "C64 Machine > Power Cycle" over
+telnet under the `DeviceLock` and needs the device's bench binding and
+`$C64U_TESTS_DIR` (see the bench scripts above); it is a script, not part of
+the installed package. `reboot()` does not
 reload configuration.
 
 Limits: the restricted view does not stop another thread of the same
