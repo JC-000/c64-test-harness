@@ -604,8 +604,8 @@ handover sweep and its release drains belong to the process that holds the
 flock, so `Ultimate64Client` and `liveness_probe` still gate on
 `lock_held_for` alone. On a leak-prone device a lock shell's child is
 refused every attachment-creating request (`Ultimate64TempHygieneError`),
-exactly as an unlocked process is. `flash_firmware` and
-`save_config_item_to_flash` also still need the lock held by this process.
+exactly as an unlocked process is. `flash_firmware`,
+`save_config_item_to_flash` and `save_time_zone_to_flash` also still need the lock held by this process.
 
 `scripts/volatile_load.py`'s session takes the lock in this process (or leaves it to a verified lock
 shell), so the storage helpers, the Remote Menu driver and the bench scripts called in its

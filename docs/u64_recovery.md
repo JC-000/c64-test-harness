@@ -575,7 +575,7 @@ firmware load. Idle does not recover the writemem-degraded state.
 
 `liveness_probe` tags the failure mode (`"writemem_404"`,
 `"writemem_timeout"`, `"tcp_stack_wedged"`, `"connection_reset"`,
-`"unreachable"`, `"unknown"`). Do not retry the probe in a tight loop —
+`"wire_format"`, `"unreachable"`, `"unknown"`). Do not retry the probe in a tight loop —
 repeated POSTs against a degraded endpoint are the documented TCP-wedge
 trigger.
 
@@ -727,7 +727,7 @@ result = liveness_probe(host, port, password)
 if not result.healthy:
     # result.failure is one of:
     #   "unreachable", "writemem_404", "writemem_timeout",
-    #   "tcp_stack_wedged", "connection_reset", "unknown"
+    #   "tcp_stack_wedged", "connection_reset", "wire_format", "unknown"
     # result.recommendation has the next-step hint.
     ...
 
