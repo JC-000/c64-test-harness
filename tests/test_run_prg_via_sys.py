@@ -944,35 +944,69 @@ def test_body_wholly_under_rom_says_nothing_else_is_verified(caplog) -> None:
     assert reads == [], "a wholly shadowed body has nothing to read back"
 
 
-class _RamTestAfterWriteTransport(_RomShadowTransport):
-    """Models the KERNAL RAM test (RAMTAS) landing after the body is written:
-    it walks up from $0400 and stops at the first byte that does not read
-    back $55 -- $A000, where BASIC ROM answers -- leaving $55 in the RAM
-    underneath.  Fires once, on the first read after the first write."""
+class _FakeClock:
+    """Device time: advances only when the code under test sleeps."""
 
     def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += max(0.0, seconds)
+
+
+class _StaleReadyRamTestTransport(_RomShadowTransport):
+    """Device model.  The READY. wait matches at once (a prompt left on
+    screen from before the reset took effect); the KERNAL RAM test then
+    reaches $A000 -- the first byte not reading back $55, BASIC ROM answers
+    there -- at a fixed device time after the reset, leaving $55 in the RAM
+    underneath, whatever the host is doing."""
+
+    RAMTEST_AT = 0.6          # seconds of device time after the reset
+
+    def __init__(self, clock):
         super().__init__()
-        self._written = False
-        self._fired = False
+        self.clock = clock
+        self.reset_at = None
+        self.fired = False
+
+    def _device_time(self):
+        if (self.reset_at is not None and not self.fired
+                and self.clock.now - self.reset_at >= self.RAMTEST_AT):
+            self.fired = True
+            self.ram[0xA000] = 0x55
+
+    def reset(self, *a, **k):
+        self.reset_at = self.clock.now
+        return super().reset(*a, **k)
 
     def write_memory(self, addr, data, *, override=None):
+        self._device_time()
         super().write_memory(addr, data, override=override)
-        self._written = True
 
     def read_memory(self, addr, length):
-        if self._written and not self._fired:
-            self._fired = True
-            self.ram[0xA000] = 0x55
+        self._device_time()
         return super().read_memory(addr, length)
 
 
-def test_byte_at_a000_survives_a_ram_test_after_the_write() -> None:
-    """The unverifiable shadowed span is rewritten after the settle window,
-    so a late RAM test cannot leave $55 in the body's first byte under ROM."""
-    t = _RamTestAfterWriteTransport()
-    prg = _prg(0x9F00, 0x0300)                    # $9F00-$A1FF
-    assert prg[2 + 0x100] != 0x55
-    run_prg_via_sys(t, prg, sys_addr=2061, reset=False,
-                    settle_after_ready=0.2, verify_timeout=0.5)
-    assert t.ram[0x9F00:0xA200] == prg[2:], (
-        f"$A000 holds ${t.ram[0xA000]:02X}, expected ${prg[2 + 0x100]:02X}")
+@pytest.mark.parametrize("load", [0x9F00, 0xA000])
+def test_byte_at_a000_survives_a_ram_test_after_the_first_write(
+        load, monkeypatch) -> None:
+    """The unverifiable shadowed span is rewritten only after the settle
+    window, whether or not the body has a verifiable head below $A000."""
+    clock = _FakeClock()
+    monkeypatch.setattr(_execute, "time", clock)
+    t = _StaleReadyRamTestTransport(clock)
+    prg = _prg(load, 0x300)
+    assert prg[2 + 0xA000 - load] != 0x55
+    run_prg_via_sys(t, prg, sys_addr=2061, reset=True,
+                    settle_after_ready=1.5, verify_timeout=1.0)
+    # The device carries on after the call returns: let its RAM test finish.
+    clock.sleep(2.0)
+    t._device_time()
+    assert t.fired
+    assert t.ram[0xA000] == prg[2 + 0xA000 - load], (
+        f"$A000 holds ${t.ram[0xA000]:02X}, expected "
+        f"${prg[2 + 0xA000 - load]:02X}")

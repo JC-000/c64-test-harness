@@ -1071,9 +1071,17 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     (the host's bank-0 read sees ROM there; on VICE a read of the monitor's
     ``ram`` bank could verify them, which the transport does not do), and a
     WARNING names them.  They are written again once the settle window is
-    over, because a KERNAL RAM test after the first write (every reset runs
-    one) leaves ``$55`` in RAM at ``$A000``.  A caller that resets after
-    this function returns must write that byte again itself.  A body reaching the I/O window is refused with
+    over, even when the body starts under ROM and has no head to re-verify.
+    The reason is inferred, not measured (one failing device run on a U64
+    with ``$A000`` reading ``$55``, then 3 of 3 passing with the second
+    write, unpaired): the KERNAL RAM test (``RAMTAS``, ``$FD50``) stops at
+    the first byte that does not read back ``$55`` -- ``$A000``, where BASIC
+    ROM answers -- and leaves ``$55`` in the RAM underneath.  It runs before
+    the screen is cleared, so it can only come after the first write if the
+    ``READY.`` wait matched a prompt left on screen from before the reset
+    took effect.  A caller that resets after this function returns must
+    write that byte again itself (any reset without an autostart cartridge
+    runs the test).  A body reaching the I/O window is refused with
     ``ValueError`` before anything is written (issue #532).
     """
     from .memory import write_bytes
@@ -1131,10 +1139,16 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
             "reset and rewritten (%d time(s))", load_addr, rewrites,
         )
     # The shadowed spans cannot be read back, so nothing above could notice
-    # the KERNAL RAM test ($FD50, run by every reset) clobbering them: it
-    # stops at the first byte that does not read back $55 -- $A000, where
-    # BASIC ROM answers -- and leaves $55 in the RAM underneath.  Write them
-    # again now that the settle window is over (#532).
+    # the KERNAL RAM test ($FD50) clobbering them: it stops at the first
+    # byte that does not read back $55 -- $A000, where BASIC ROM answers --
+    # and leaves $55 in the RAM underneath.  It runs before the screen is
+    # cleared, so it can follow the first write only if the READY. wait
+    # matched a prompt from before the reset took effect (inferred, not
+    # measured: one failing device run, then 3 of 3 passing, unpaired).
+    # Write them again once the settle window is over -- also for a body
+    # that starts under ROM, which has no head loop to wait in (#532).
+    if skipped:
+        time.sleep(max(0.0, quiet_after - time.monotonic()))
     for a, b, _name in skipped:
         write_bytes(transport, a, body[a - load_addr:b - load_addr + 1])
     for seg_lo, seg_hi in checked:
@@ -1281,6 +1295,9 @@ def run_prg_via_sys(
     see ROM, not the RAM it wrote.  A WARNING names each skipped range; the
     rest of the body keeps its full check (issue #532).  Verification
     therefore ends before the ``SYS`` and never depends on the program.
+    The bytes under ROM are written twice, the second time after the settle
+    window; a reset after this function returns leaves ``$55`` at ``$A000``
+    again, so a caller that resets must rewrite that byte.
     """
     from .keyboard import send_text
     from .memory import write_bytes
