@@ -942,3 +942,37 @@ def test_body_wholly_under_rom_says_nothing_else_is_verified(caplog) -> None:
     assert "nothing else in the body can be verified" in msgs[0]
     assert "still verified" not in msgs[0]
     assert reads == [], "a wholly shadowed body has nothing to read back"
+
+
+class _RamTestAfterWriteTransport(_RomShadowTransport):
+    """Models the KERNAL RAM test (RAMTAS) landing after the body is written:
+    it walks up from $0400 and stops at the first byte that does not read
+    back $55 -- $A000, where BASIC ROM answers -- leaving $55 in the RAM
+    underneath.  Fires once, on the first read after the first write."""
+
+    def __init__(self):
+        super().__init__()
+        self._written = False
+        self._fired = False
+
+    def write_memory(self, addr, data, *, override=None):
+        super().write_memory(addr, data, override=override)
+        self._written = True
+
+    def read_memory(self, addr, length):
+        if self._written and not self._fired:
+            self._fired = True
+            self.ram[0xA000] = 0x55
+        return super().read_memory(addr, length)
+
+
+def test_byte_at_a000_survives_a_ram_test_after_the_write() -> None:
+    """The unverifiable shadowed span is rewritten after the settle window,
+    so a late RAM test cannot leave $55 in the body's first byte under ROM."""
+    t = _RamTestAfterWriteTransport()
+    prg = _prg(0x9F00, 0x0300)                    # $9F00-$A1FF
+    assert prg[2 + 0x100] != 0x55
+    run_prg_via_sys(t, prg, sys_addr=2061, reset=False,
+                    settle_after_ready=0.2, verify_timeout=0.5)
+    assert t.ram[0x9F00:0xA200] == prg[2:], (
+        f"$A000 holds ${t.ram[0xA000]:02X}, expected ${prg[2 + 0x100]:02X}")

@@ -32,7 +32,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     bank-0 host read sees ROM there, so the check used to raise "program body mismatch
     at $A000"). A WARNING names each skipped range; the rest of the body
     keeps its full check, including a checked span above a skipped one
-    (`$9F00-$C100`). A body that touches the I/O window `$D000-$DFFF` is
+    (`$9F00-$C100`). The skipped spans are written a second time after the
+    post-`READY.` settle window, since the KERNAL RAM test leaves `$55` at
+    `$A000` when it runs after the first write (first device run, U64E: byte 0
+    of the body read `$55`). A body that touches the I/O window `$D000-$DFFF` is
     refused with `ValueError` before any config PUT, reset or write. Bodies
     entirely below `$A000` behave as before. The write path and chunking
     are unchanged.

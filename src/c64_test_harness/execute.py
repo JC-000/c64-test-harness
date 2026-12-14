@@ -1070,7 +1070,10 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     Parts of the body under BASIC/KERNAL ROM are written but not read back
     (the host's bank-0 read sees ROM there; on VICE a read of the monitor's
     ``ram`` bank could verify them, which the transport does not do), and a
-    WARNING names them.  A body reaching the I/O window is refused with
+    WARNING names them.  They are written again once the settle window is
+    over, because a KERNAL RAM test after the first write (every reset runs
+    one) leaves ``$55`` in RAM at ``$A000``.  A caller that resets after
+    this function returns must write that byte again itself.  A body reaching the I/O window is refused with
     ``ValueError`` before anything is written (issue #532).
     """
     from .memory import write_bytes
@@ -1127,6 +1130,13 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
             "run_prg_via_sys: program head at $%04X was clobbered after the "
             "reset and rewritten (%d time(s))", load_addr, rewrites,
         )
+    # The shadowed spans cannot be read back, so nothing above could notice
+    # the KERNAL RAM test ($FD50, run by every reset) clobbering them: it
+    # stops at the first byte that does not read back $55 -- $A000, where
+    # BASIC ROM answers -- and leaves $55 in the RAM underneath.  Write them
+    # again now that the settle window is over (#532).
+    for a, b, _name in skipped:
+        write_bytes(transport, a, body[a - load_addr:b - load_addr + 1])
     for seg_lo, seg_hi in checked:
         seg_lo = max(seg_lo, len(head))
         if seg_hi <= seg_lo:
