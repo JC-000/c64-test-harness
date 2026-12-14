@@ -7,7 +7,7 @@ skipped bytes actually landed in RAM: the PRG's own 6510 code banks the ROM
 out, copies the RAM underneath to plain RAM, restores ``$01`` and returns to
 BASIC, and the host reads the copy.
 
-Two legs, one run each:
+Three legs, one run each:
 
 * BASIC leg: PRG at ``$9F00`` (code, fixed filler to ``$9FFF``, then 256
   random bytes at ``$A000-$A0FF``).  ``$01 = $36`` (BASIC out, KERNAL and I/O
@@ -15,6 +15,17 @@ Two legs, one run each:
 * KERNAL leg: a second PRG of 256 random bytes at ``$E000-$E0FF``, started
   with ``reset=False`` at the first PRG's second routine, which does SEI,
   ``$01 = $35`` (KERNAL out), copy, ``$01 = $37``, CLI.
+
+* RESET leg: a body that STARTS at ``$A000`` (so no head is written before
+  the ROM-shadowed span), loaded with ``reset=True``.  Only the settle sleep
+  in front of the second under-ROM write protects it from the reset's own RAM
+  test (#633).  The copy routine left at ``$9F00`` by the BASIC leg survives
+  the reset (the KERNAL RAM test restores every byte below ``$A000``), is
+  host-read against ``CODE_BASIC`` before the SYS, and copies the same 256
+  bytes to ``$C200``.  The done flag (``$C1F0``) and buffer (``$C200``) live
+  above the ``$0000-$03FF`` area a reset clears, so they are zeroed on the
+  host before the call and stay zero until the routine runs.  Added after the
+  last fix; the device run on the final head is owed.
 
 The under-ROM bytes come from ``os.urandom`` per run: RAM under ROM is not
 cleared by a reset, so a fixed payload from an earlier run could be copied
@@ -194,4 +205,36 @@ def test_bytes_under_basic_and_kernal_rom_arrive_in_ram(target, caplog):
     assert copied == nonce_e, (
         "bytes written under KERNAL ROM did not arrive in RAM: first "
         f"difference at offset {_first_diff(copied, nonce_e)}"
+    )
+
+    # RESET leg: body starting at $A000, reset=True.  Separate block, same
+    # function: it reuses the routine at $9F00 left by the BASIC leg, so it
+    # cannot stand alone.
+    rom_byte = host_a[0]
+    nonce_c = os.urandom(0x100)
+    while nonce_c[0] in (0x55, rom_byte) or nonce_c == nonce_a:
+        nonce_c = os.urandom(0x100)
+    write_bytes(t, DONE_BASIC, b"\x00")
+    write_bytes(t, DST_BASIC, bytes(0x100))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        run_prg_via_sys(target, bytes([0x00, 0xA0]) + nonce_c,
+                        sys_addr=ENTRY_BASIC, reset=True,
+                        reselect_cartridge=False)
+    assert any("$A000-$A0FF (BASIC ROM)" in r.getMessage()
+               for r in caplog.records), "the skipped range must be logged"
+    routine = read_bytes(t, LOAD, len(CODE_BASIC))
+    rd = _first_diff(routine, CODE_BASIC)
+    assert rd == -1, (
+        "the copy routine at $9F00 did not survive the reset: first "
+        f"difference at offset {rd}, read ${routine[rd]:02X}, "
+        f"expected ${CODE_BASIC[rd]:02X}"
+    )
+    _wait_done(t, DONE_BASIC)
+    copied = read_bytes(t, DST_BASIC, 0x100)
+    off = _first_diff(copied, nonce_c)
+    assert copied == nonce_c, (
+        "bytes under BASIC ROM from a body starting at $A000 (reset=True) "
+        f"did not arrive in RAM: first difference at offset {off}, read "
+        f"${copied[off]:02X}, expected ${nonce_c[off]:02X}"
     )

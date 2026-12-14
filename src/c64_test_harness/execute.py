@@ -1269,7 +1269,9 @@ def run_prg_via_sys(
         program head is trusted.  ``None`` (default) picks
         :data:`_U64_POST_READY_SETTLE` on an Ultimate 64 after a reset --
         the U64 zeroes ``$0801/$0802`` once, 2-5 s after the banner --
-        and ``0`` otherwise.
+        and ``0`` otherwise.  The setting also decides when the bytes under
+        ROM are written the second time, so a zero or short settle gives
+        ``$A000`` no cover (see #633).
     :param reselect_cartridge: On an Ultimate 64, re-PUT ``Cartridge
         Preference`` when it reads ``External`` before doing anything else
         (one GET, at most one PUT).  This undoes the sticky deselection a
