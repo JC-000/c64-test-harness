@@ -48,10 +48,10 @@ The fix is upstream in
 every Ultimate-line 3.15 build carries it. A U64E build from upstream `test-merge` (read on 2026-09-15 as
 `git_commit_hash` bce4535e, public v3.15 + #884) carries it. The grade rests
 on the #686 merge being an ancestor of the `v3.15` tag, not on a
-measurement: on 2026-09-02, on a fork build (7f6fcb51), with the harness GC
-off (`U64_AUTO_TEMP_GC` unset), a top-level `/Temp` listing held zero managed
-attachments before and after fifteen `run_prg` uploads, but that listing
-could not have seen the files. On #686 firmware uploads go to
+measurement. A 2026-09-02 reading of zero managed files after fifteen
+`run_prg` uploads on a fork build is not evidence: how it was taken is not
+recorded, and a reading taken with the harness GC or a top-level `/Temp`
+listing could not have seen the files. On #686 firmware uploads go to
 `/Temp/cache/<kind>/` (the subfolder is on by default; `software/filemanager/filemanager.cc`
 at `v3.15`), the cleaner caps the managed files under `/Temp/cache/` at
 `kManagedTempMaxFiles = 10` in total, and `gc_temp_folder` lists only `/Temp`
@@ -536,7 +536,7 @@ anonymous FTP; override for a device with FTP credentials configured).
 Call `client.gc_temp_folder()` directly for a manual pass regardless of
 arming. On firmware carrying #686 (Ultimate-line ≥ 3.15) the pass is a
 no-op that finds nothing to delete in `/Temp` (it does not list
-`/Temp/cache/<kind>/`, where #686 firmware keeps its uploads; U64E, 2026-09-02),
+`/Temp/cache/<kind>/`, where #686 firmware keeps its uploads),
 so all of this matters only for the C64U until its firmware catches up.
 
 **Attachment names are hex.** The firmware's counter is hex, not decimal —
