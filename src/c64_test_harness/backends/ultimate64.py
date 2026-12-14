@@ -614,7 +614,8 @@ class Ultimate64Transport(HardwareTransportBase):
         ``value`` follows the protocol convention (:meth:`C64Transport.
         inject_joystick`): **active-high**, bit set = direction/button
         pressed, bits 0-4 = up/down/left/right/fire — the same convention
-        VICE's ``JOYPORT_SET`` uses.  The CIA data ports are active-low at
+        the VICE transport takes (it inverts for VICE's active-low
+        simulated lines).  The CIA data ports are active-low at
         the hardware level, so this method inverts bits 0-4 before the
         write (bits 5-7 pass through verbatim).
 

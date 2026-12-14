@@ -149,6 +149,20 @@ RESPONSE_HEADER_SIZE = 12
 EVENT_REQUEST_ID = 0xFFFFFFFF
 
 
+#: ``JOYPORT_ID_IO_SIMULATION`` (S ``joyport.h:36-83``: the 38th entry of an
+#: enum whose order VICE promises not to change).  The value of
+#: ``JoyPort1Device`` / ``JoyPort2Device`` when the device is attached.
+JOYPORT_ID_IO_SIMULATION = 37
+
+
+class ViceJoyportNotAttachedError(TransportError):
+    """``inject_joystick`` on a VICE launched without the joyport device.
+
+    Launch with ``ViceConfig(joyport_io_simulation=(2,))`` (or the port
+    needed; ``True`` for both).
+    """
+
+
 class _Response(NamedTuple):
     """Parsed binary monitor response."""
     response_type: int
@@ -772,12 +786,52 @@ class BinaryViceTransport:
         return self._parse_register_response(resp.body)
 
     def inject_joystick(self, port: int, value: int) -> None:
-        """Inject joystick state. port=1 or 2, value is the joystick byte (bits 0-4 = up/down/left/right/fire)."""
-        if port not in (1, 2):
-            raise ValueError(f"port must be 1 or 2, got {port}")
-        if not (0 <= value <= 0xFFFF):
-            raise ValueError(f"value must fit in u16, got {value}")
-        body = struct.pack("<HH", port, value)
+        """Inject joystick state on VICE (the :class:`C64Transport` contract).
+
+        ``port`` is 1 or 2 (the C64's control ports; port 2 is read at
+        ``$DC00``, port 1 at ``$DC01``).  ``value`` is **active-high**:
+        bits 0-4 = up/down/left/right/fire, bit set = pressed, as
+        :meth:`C64Transport.inject_joystick` documents.  Bits 5-7 mean
+        nothing to VICE and are dropped.
+
+        VICE 3.10 differs from that contract in four ways; this method
+        absorbs them (#558):
+
+        * ``JOYPORT_SET`` takes a **0-based** port (``JOYPORT_1 = 0``,
+          S ``joyport.h:102``), so the harness port is translated.
+        * It writes the *I/O simulation* joyport device
+          (``joyport_io_sim_set_out_lines``, S ``monitor.c:1445``), which is
+          not attached by default -- a value sent without it reaches
+          nothing.  The device is attached at launch by
+          ``ViceConfig(joyport_io_simulation=(2,))`` (the listed ports); this
+          method refuses with :class:`ViceJoyportNotAttachedError` when the
+          port does not
+          have it, and never attaches it behind the caller's back.
+        * The simulated lines are raw CIA levels, **active-low**
+          (``joyport_io_sim_read`` returns the stored byte), so the value is
+          inverted before sending.
+        * VICE refuses values above ``0xFF`` (S ``monitor.c:1411``); the
+          value is checked here first.
+
+        The state is held until the next call.
+        """
+        if isinstance(port, bool) or port not in (1, 2):
+            raise ValueError(f"port must be 1 or 2, got {port!r}")
+        if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 0xFF):
+            raise ValueError(f"value must be a byte (0..0xFF), got {value!r}")
+        attached = self.resource_get(f"JoyPort{port}Device")
+        if attached != JOYPORT_ID_IO_SIMULATION:
+            raise ViceJoyportNotAttachedError(
+                f"inject_joystick: control port {port} has no I/O-simulation "
+                f"joyport device (JoyPort{port}Device={attached!r}, needs "
+                f"{JOYPORT_ID_IO_SIMULATION}); VICE would accept the write "
+                f"and deliver it nowhere.  Launch with "
+                f"ViceConfig(joyport_io_simulation=({port},)) (or True for "
+                f"both ports).  If the option is already set, "
+                f"extra_args or a user config (load_user_config) probably "
+                f"replaced -controlport{port}device."
+            )
+        body = struct.pack("<HH", port - 1, (value ^ 0x1F) & 0xFF)
         self._send_and_recv(CMD_JOYPORT_SET, body)
 
     def read_framebuffer(self, use_vic: bool = True, format: int = 0) -> dict:

@@ -111,9 +111,15 @@ class C64Transport(Protocol):
         joystick byte, bits 0-4 = up/down/left/right/fire.
 
         Convention: ``value`` is **active-high** — bit set means the
-        direction/button is pressed (the VICE ``JOYPORT_SET`` polarity).
-        Backends whose hardware is active-low (the U64's CIA1 data
-        ports) convert internally; callers always pass active-high.
+        direction/button is pressed.  Backends whose hardware is active-low
+        (the U64's CIA1 data ports; VICE's simulated joyport lines)
+        convert internally; callers always pass active-high.  Bits 5-7 are
+        not portable: the U64 writes them to the CIA verbatim, VICE drops
+        them (the CIA reads 0 there).  On VICE the port must be launched
+        with ``ViceConfig(joyport_io_simulation=(2,))`` (or the port
+        needed; prefer port 2: attaching port 1 makes the guest's keyboard
+        scan see keys held); otherwise the call raises
+        ``ViceJoyportNotAttachedError``.
 
         Persistence differs by backend: VICE holds the injected state
         until the next ``inject_joystick`` call; the U64 write is
