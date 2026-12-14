@@ -229,9 +229,9 @@ U64E, set `U64_REQUIRE_DEVICE_LOCK=1` in upgraded lanes until then.
    catches a client the test never closes. Those callbacks fire only on
    the **outermost** release and are held weakly. An outer hold would
    therefore defer the lock-release drain on a leak-prone device (the
-   C64U) to the end of the run, and a leaked client garbage-collected
-   before then would never drain at all. That trades a courtesy problem
-   for a hardware-safety one. If you
+   C64U) to the end of the run, leaving every attachment the tests leaked
+   in `/Temp` meanwhile. That trades a courtesy problem for a
+   hardware-safety one. If you
    need whole-run exclusion, you need a different mechanism, not a wrapper
    around `pytest.main`.
 2. **`run_prg` replaces the running program.** So does `run_crt`,
@@ -471,12 +471,15 @@ the drain runs. Nested acquires fire it only on the outermost release. The
 ledger is registered once per host, not once per client, so one release
 drains once however many clients the process built (issue #295). The
 callback registry holds weak references, and the ledger holds its clients
-weakly, so registering never keeps a client alive.
+weakly, so registering never keeps a client alive. The ledger itself is held
+for the life of the process, so a client that leaked and was garbage-collected
+before the release is still drained: the ledger sweeps the device itself.
 
 Two consequences for a lane author: a release may take FTP round trips
-on a leak-prone device (it is best-effort and swallows its own errors —
-it never fails the run, so **a clean release does not prove a clean
-device**), and it is *why* handing the device to the next
+on a leak-prone device (it never raises out of `release()`, but it is not
+infallible: a failed drain blocks every later attachment-creating request to
+that device until a sweep succeeds, and a release that did not drain
+anything does not prove a clean device), and it is *why* handing the device to the next
 lane clean is automatic rather than something each lane remembers to do.
 The mechanism, the handover sweep, the budget and the failure modes are in
 [`docs/u64_recovery.md`](u64_recovery.md) § "Harness-side mitigation:
@@ -552,8 +555,10 @@ scripts:
   process that inherited the variables but was not started under the shell
   is refused.
 
-`require_device_lock(host)` in the same module refuses
-(`DeviceLockNotHeldError`) unless this process holds the lock
+`require_device_lock(host)` in `scripts/_u64_host.py` (not the no-argument
+`backends/device_lock.require_device_lock()`, which only reports whether
+`U64_REQUIRE_DEVICE_LOCK` is set) refuses
+(`DeviceLockNotHeldError`, also defined there) unless this process holds the lock
 (`lock_held_for`) or a lock shell holds it as above. A script that reaches
 the device through an injected factory calls it as the first statement of
 that factory; `tests/test_u64_runner_script_gates.py` accepts that shape in
@@ -605,7 +610,8 @@ flock, so `Ultimate64Client` and `liveness_probe` still gate on
 `lock_held_for` alone. On a leak-prone device a lock shell's child is
 refused every attachment-creating request (`Ultimate64TempHygieneError`),
 exactly as an unlocked process is. `flash_firmware`,
-`save_config_item_to_flash` and `save_time_zone_to_flash` also still need the lock held by this process.
+`save_config_item_to_flash`, `save_time_zone_to_flash` and
+`enable_ftp_service` also still need the lock held by this process.
 
 `scripts/volatile_load.py`'s session takes the lock in this process (or leaves it to a verified lock
 shell), so the storage helpers, the Remote Menu driver and the bench scripts called in its
