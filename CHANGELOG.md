@@ -286,6 +286,28 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- **Device time zone helpers and a guarded flash save of the zone** (issue
+  #631, `backends/ultimate64_time.py`, 14 root exports). `get_time_zone`,
+  `set_time_zone` (validated against the device's own list) and the
+  `time_zone(client, zone)` context manager (restores what it found, never
+  masks the body's exception) are bodyless per-item config calls.
+  `RECOMMENDED_UTC_TIME_ZONE` is `"Iceland"` (UTC+0 with no daylight saving
+  at upstream master, December 2026; there is no `UTC` entry; the zone table
+  was rewritten upstream in October 2026, so older builds are not
+  established). `uci_get_device_time(transport)` reads the clock through UCI
+  DOS `GET_TIME` (2026-12-14, 3.15a development builds, n=1 per device: passed on a U64 Elite, timed out once on C64 Ultimate hardware, cause open). `save_time_zone_to_flash(client,
+  zone, *, restart_from_flash, dry_run=False)` is a second, narrow exception
+  to "nothing saves to flash": the caller supplies the restart (the harness
+  has none); each restart is proven with a marker zone, the device's
+  `unique_id` is checked after every wait, only bodyless config requests are
+  sent, the `Network Settings` category alone is saved, and the zone is read
+  back after a second observed restart. Failures after the save verb was
+  sent carry `save_issued=True`. `save_config_item_to_flash` is unchanged.
+  Measured 2026-12-14 on 3.15a development builds only, n=1 per device (a U64
+  Elite and C64 Ultimate hardware, which reported product "Ultimate 64-II"
+  on that build): the zone helpers and the save (dry run, then real, three
+  restarts each, read back and `unique_id` unchanged) passed on both. Official
+  1.x firmware is not measured.
 - `.claude/skills/c64-test/EXPORTS.md`: a generated list of every root export
   (name in `c64_test_harness.__all__`: kind, defining module, one-line
   summary), written by `scripts/gen_exports_table.py --write` (`--check`
