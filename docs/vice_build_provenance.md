@@ -107,7 +107,7 @@ is omitted above. Nothing had to be installed on this machine to build the tree.
 `/opt/homebrew/Cellar/vice/3.10/bin/x64sc`).
 
 The audit established that the Homebrew bottle is fully ethernet-capable, so
-there is nothing for a private build to add. Evidence (T), read off the bottle
+there is nothing for a private build to add to its ethernet capability. (The harness's patched build, `scripts/build-vice-eth.sh`, adds only the unelevated `/dev/bpf*` check; see `docs/development.md` § "VICE ethernet without root".) Evidence (T), read off the bottle
 itself:
 
 - Its embedded configure string contains `--enable-ethernet`:

@@ -8,8 +8,8 @@ harness's CS8900a (RR-Net) routines do on real silicon.
 The primary bench is **macOS** (27.0, Apple Silicon) with Homebrew's VICE
 3.10 bottle, which reports `HAVE_RAWNET yes` / `HAVE_PCAP yes` /
 `HAVE_TUNTAP no` to `x64sc -features`: the bridge is a `feth` peer pair,
-VICE attaches with its `pcap` driver over BPF, and an ethernet VICE runs as
-root. Linux (TAP devices + a Linux bridge, VICE's `tuntap` driver) is also
+VICE attaches with its `pcap` driver over BPF, and a stock ethernet VICE runs
+as root (the harness's patched build runs as you). Linux (TAP devices + a Linux bridge, VICE's `tuntap` driver) is also
 supported, but that path was **last run on Linux 2026-04-10** (the
 two-VICE demo, 10/10 in normal and warp mode). The Linux scripts changed
 after that run (`setup-bridge-tap.sh`, `teardown-bridge-tap.sh` and
@@ -28,7 +28,7 @@ The cross-platform dispatch module is `tests/bridge_platform.py`
 |---|---|---|
 | L2 link between the two VICEs | `feth0` ⇄ `feth1` peer pair | `tap-c64-0` / `tap-c64-1` on bridge `br-c64` |
 | Host address `10.0.65.1/24` on | `bridge10` (no members) | `br-c64` |
-| VICE driver | `pcap` (VICE must run as root) | `tuntap` (unprivileged) |
+| VICE driver | `pcap` (stock VICE must run as root; the patched build does not) | `tuntap` (unprivileged) |
 | Host capture of C64 traffic | `feth0` or `feth1` | `br-c64` |
 
 On macOS the **feth peer mechanism is the L2 link**: a frame transmitted on
@@ -180,8 +180,8 @@ ifconfig bridge10 inet 10.0.65.1 netmask 255.255.255.0 up
 
 Prerequisites:
 
-* `x64sc` — **the Homebrew bottle is the right binary**; no separately
-  built VICE is needed. It reports `HAVE_RAWNET yes` / `HAVE_PCAP yes`
+* `x64sc` — **the Homebrew bottle is the right binary** for rawnet support; no
+  separately built VICE is needed for that. It reports `HAVE_RAWNET yes` / `HAVE_PCAP yes`
   (`HAVE_TUNTAP no`) to `x64sc -features` and links libpcap.
   `resolve_vice_executable()` probes that (cached per binary) and raises
   `ViceEthernetBinaryError` for a binary without rawnet or without the
@@ -264,7 +264,9 @@ are discarded, so stray traffic can neither fail nor pass the test)
 arrives, and `run_rx_scenario` raises on a failed host send or a C64 poll
 timeout. `tests/test_ethernet_capture_wiring.py` proves both with fakes.
 
-Remedy after a reboot or when the pool is short (no sudoers change):
+Remedy after a reboot or when the pool is short (no sudoers change; or
+install Wireshark's ChmodBPF for a persistent grant, docs/development.md
+step 7):
 
 ```bash
 sudo chmod o+rw /dev/bpf*
