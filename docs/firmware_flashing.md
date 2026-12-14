@@ -1,7 +1,7 @@
 # Firmware flashing and the Telnet Remote Menu
 
-Four harness APIs can change what an Ultimate device keeps across a
-power cycle. All four are reached from the package root, need the caller
+Five harness APIs can change what an Ultimate device keeps across a
+power cycle. All are reached from the package root, need the caller
 to hold the device's `DeviceLock` for the whole call, and cost zero
 `/Temp` attachments on any firmware.
 
@@ -18,8 +18,8 @@ The API contract (every parameter and error) is in
 `.claude/skills/c64-test/PATTERNS.md` § "Firmware flash and the Remote
 Menu". This page explains how the pieces fit and what has been measured.
 The bench scripts that load firmware into RAM or over JTAG, or power-cycle
-through a switched outlet, are at the end
-(§ "Bench scripts: RAM-run, JTAG load, outlet power cycle").
+through a switched outlet, are further down
+(§ "Bench scripts: RAM-run, JTAG load, Blaster reload, outlet power cycle").
 
 ## The Telnet Remote Menu (`Ultimate64RemoteMenu`)
 
@@ -529,8 +529,8 @@ pairs during PR #575's review, every flash `PROVEN`, 61.8-69.4 s each. Run
 1.50, and exited 0; run 3 was the same device and day. The ident went
 `ESP32 WiFi Bridge V1.507` → `Taab1343 WiFi Bridge V1.507` → back, WiFi
 came back at Link Up each time, and each upload was read back byte-exact
-before the ENTER. Upstream, GideonZ/1541ultimate#1121 (issue) and its fix
-#1122 (PR), both open, make the action check the image and stop reporting
+before the ENTER. Upstream, GideonZ/1541ultimate#1121 (issue, closed) and its fix
+#1122 (PR, merged) make the action check the image and stop reporting
 "Success!" for an empty or truncated file.
 
 ## Bench scripts: RAM-run, JTAG load, Blaster reload, outlet power cycle

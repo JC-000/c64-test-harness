@@ -679,7 +679,7 @@ The pulse stimulus does not use the cassette buffer at all.
 
 ## Not covered
 
-- The capture write-error path (item 4 of #584) is not implemented.
+- The capture write-error path (item 4 of #584, which is closed) is not implemented.
 - `Sample tape to TAP`, `Run Tape`, `Write to Tape`, Pause/Resume as a pair,
   and `.idx` index entries are not driven.
 - Motor and sense handling on the C64 side is left to the caller's program.
