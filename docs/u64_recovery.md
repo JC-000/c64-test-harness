@@ -45,12 +45,17 @@ established.
 The fix is upstream in
 [GideonZ/1541ultimate#686 "Add automatic cleanup of Temp folder"](https://github.com/GideonZ/1541ultimate/pull/686)
 (merged 2026-04-26). **That merge is an ancestor of the `v3.15` tag**, so
-every Ultimate-line 3.15 build carries it. The bench U64E runs a
-build from upstream `test-merge` (it reports `git_commit_hash` bce4535e,
-public v3.15 + #884, since 2026-09-15) and is fixed: measured 2026-09-02, on its then fork build
-7f6fcb51, with the harness GC off
-(`U64_AUTO_TEMP_GC` unset), `/Temp` held zero managed attachments before
-and after fifteen `run_prg` uploads. `u64_capabilities` encodes the same
+every Ultimate-line 3.15 build carries it. A U64E build from upstream `test-merge` (read on 2026-09-15 as
+`git_commit_hash` bce4535e, public v3.15 + #884) carries it. The grade rests
+on the #686 merge being an ancestor of the `v3.15` tag, not on a
+measurement: on 2026-09-02, on a fork build (7f6fcb51), with the harness GC
+off (`U64_AUTO_TEMP_GC` unset), a top-level `/Temp` listing held zero managed
+attachments before and after fifteen `run_prg` uploads, but that listing
+could not have seen the files. On #686 firmware uploads go to
+`/Temp/cache/<kind>/` (the subfolder is on by default; `software/filemanager/filemanager.cc`
+at `v3.15`, root chosen at line 152), the cleaner caps that folder at
+`kManagedTempMaxFiles = 10`, and `gc_temp_folder` lists only `/Temp`
+itself. `u64_capabilities` encodes the same
 fact (`writemem_post_safe=True` for Ultimate-line ≥ 3.15, POST cutoff 48
 bytes). **The C64 Ultimate on 1.1.0 is not fixed** (`_CBM_WRITEMEM_FIXED_FROM`
 is `None`); everything below applies as written only on that generation,
@@ -81,9 +86,11 @@ on-device (#686); the C64U on 1.1.0 does not. This is shared 1541ultimate firmwa
 specific to either device generation. `ultimate64_temp_gc.gc_temp_folder(host, ...)`
 deletes those files over FTP, oldest-first, keeping the youngest N
 (default 1, #511). 1541ultimate#686 applies the same oldest-first policy
-on-device on Ultimate-line ≥ 3.15, where it keeps 10. It is best-effort: any FTP/network failure is captured
-in the returned `TempGCResult.error` rather than raised, so a hygiene
-pass can never fail a test run.
+on-device on Ultimate-line ≥ 3.15, where it keeps 10. Any FTP/network failure is captured
+in the returned `TempGCResult.error` rather than raised; the harness pass
+that calls it then turns a failure into a refusal of the next
+attachment-creating request (`Ultimate64TempHygieneError`, see below), which
+`U64_TEMP_GC_REQUIRED=0` downgrades to a WARNING.
 
 **Mounted images are excluded from the sweep (#418).** The `temp####`
 pattern does not only match leaked attachments. An image uploaded as a
@@ -359,12 +366,13 @@ no epoch probe, no FTP.
 
 **The residual across processes** (it narrows
 [#433](https://github.com/JC-000/c64-test-harness/issues/433), which
-accepted `budget x processes`). A process that uploads **without** taking
-the lock still sweeps before its first upload, but two such processes
-running at once can each have one attachment pending between sweeps. The
-lock is advisory ([`device_locking.md`](device_locking.md)). Held as
-intended it prevents that, because the uploads are destructive and taking
-turns is what the lock is for.
+accepted `budget x processes`). A process that does **not** take the
+lock is refused on a leak-prone grade (above), so it uploads nothing and
+sweeps nothing. What remains is a process that has deliberately disarmed
+hygiene (`temp_hygiene=False` or `U64_AUTO_TEMP_GC=0`): it sweeps nothing
+and is bounded by nothing. The lock is advisory
+([`device_locking.md`](device_locking.md)); held as intended it keeps the
+uploads of different lanes in turn, which is what the lock is for.
 
 **Why the budget counts attachments.** On a wedged machine the C64 FPGA
 keeps running while the device firmware is dead: it stops answering the
@@ -527,7 +535,8 @@ Other knobs: `U64_TEMP_GC_KEEP` (keep-count) and
 anonymous FTP; override for a device with FTP credentials configured).
 Call `client.gc_temp_folder()` directly for a manual pass regardless of
 arming. On firmware carrying #686 (Ultimate-line ≥ 3.15) the pass is a
-no-op that finds nothing to delete — verified on the U64E 2026-09-02 —
+no-op that finds nothing to delete in `/Temp` (it does not list
+`/Temp/cache/<kind>/`, where #686 firmware keeps its uploads; U64E, 2026-09-02),
 so all of this matters only for the C64U until its firmware catches up.
 
 **Attachment names are hex.** The firmware's counter is hex, not decimal —
@@ -575,7 +584,7 @@ firmware load. Idle does not recover the writemem-degraded state.
 
 `liveness_probe` tags the failure mode (`"writemem_404"`,
 `"writemem_timeout"`, `"tcp_stack_wedged"`, `"connection_reset"`,
-`"unreachable"`, `"unknown"`). Do not retry the probe in a tight loop —
+`"wire_format"`, `"unreachable"`, `"unknown"`). Do not retry the probe in a tight loop —
 repeated POSTs against a degraded endpoint are the documented TCP-wedge
 trigger.
 
@@ -716,35 +725,55 @@ degraded can still pass it; the #241 report had `PUT ?data=` answering
 it costs two `/Temp` attachments on leak-prone firmware (see Tier 1).
 
 ```python
-from c64_test_harness import Ultimate64Client, liveness_probe, uci_wedge_probe
+from c64_test_harness import (
+    DeviceLock, Ultimate64Client, Ultimate64Transport,
+    liveness_probe, uci_wedge_probe,
+)
 from c64_test_harness.backends.ultimate64_helpers import runner_health_check
 from c64_test_harness.backends.ultimate64_client import Ultimate64RunnerStuckError
 
 host, port, password = "<device>", 80, None
 
-# 1. REST liveness — catches Tier 1 (writemem-degraded / TCP wedge)
-result = liveness_probe(host, port, password)
-if not result.healthy:
-    # result.failure is one of:
-    #   "unreachable", "writemem_404", "writemem_timeout",
-    #   "tcp_stack_wedged", "connection_reset", "unknown"
-    # result.recommendation has the next-step hint.
-    ...
+# Hold the DeviceLock for the whole diagnosis. On a leak-prone grade an
+# unlocked process is refused every attachment-creating request (including
+# liveness_probe), and on any grade an unlocked runner_health_check is a
+# load-and-run that replaces a neighbouring lane's program.
+with DeviceLock(host):
+    client = Ultimate64Client(host=host, port=port, password=password)
+    try:
+        # 0. Bodyless first: zero /Temp cost, and enough to tell "answers"
+        #    from "does not answer".
+        client.get_version()
 
-# 2. Runner health — catches Tier 2 once REST is up
-client = Ultimate64Client(host=host, port=port, password=password)
-try:
-    runner_health_check(client)
-except Ultimate64RunnerStuckError:
-    client.reboot()
-    # then re-probe before declaring recovered
-    ...
+        # 1. REST liveness -- catches Tier 1 (writemem-degraded / TCP wedge).
+        #    Costs two /Temp attachments on leak-prone firmware: call it once.
+        result = liveness_probe(host, port, password)
+        if not result.healthy:
+            # result.failure is one of:
+            #   "unreachable", "writemem_404", "writemem_timeout",
+            #   "tcp_stack_wedged", "connection_reset", "wire_format", "unknown"
+            # result.recommendation has the next-step hint.
+            ...
 
-# 3. UCI state — catches Tier 3
-probe = uci_wedge_probe(target.transport)
-if probe.is_wedged:
-    # No automated recovery: see "When power-cycle is the only option".
-    raise RuntimeError("UCI STATE wedged; physical power-cycle required")
+        # 2. Runner health -- catches Tier 2 once REST is up. It runs a PRG
+        #    (one more attachment on leak-prone firmware, and it resets the
+        #    machine).
+        try:
+            runner_health_check(client)
+        except Ultimate64RunnerStuckError:
+            client.reboot()
+            # then re-probe before declaring recovered
+            ...
+
+        # 3. UCI state -- catches Tier 3 (observation only, no attachment).
+        transport = Ultimate64Transport(host, password=password, port=port,
+                                        client=client)
+        probe = uci_wedge_probe(transport)
+        if probe.is_wedged:
+            # No automated recovery: see "When power-cycle is the only option".
+            raise RuntimeError("UCI STATE wedged; physical power-cycle required")
+    finally:
+        client.close()
 ```
 
 Each step asserts a strict superset of the previous one's healthiness, so
@@ -885,7 +914,7 @@ clobber on the C64U — `$0000`/`$0001` are the 6510 CPU port — reported
 to them as success
 ([#251](https://github.com/JC-000/c64-test-harness/issues/251)). The
 upstream fix is strict hex parsing in `readmem`/`writemem`/`debugreg`,
-which answers HTTP 400 "Invalid address". The U64E's bce4535e build is
+which answers HTTP 400 "Invalid address". A U64E build read as bce4535e on 2026-09-15 is
 the merge commit of 1541ultimate PR #884 on the `test-merge` branch, so
 it carries the fix. PR #888 replays the same change onto `master` and is
 not an ancestor of bce4535e; a `u64ii` release cut from `master` after

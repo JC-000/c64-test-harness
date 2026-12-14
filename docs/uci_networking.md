@@ -19,7 +19,8 @@ measured on the U64E unless it says otherwise.
   `build_uci_status_peek`.
 - Config helpers (REST): `get_uci_enabled`, `enable_uci`, `disable_uci`.
 - Control target (not networking; see "The control target" below):
-  `uci_control_command`; the REU to and from a file: `uci_reu_load`,
+  `uci_control_command`; the device clock over the DOS target, `uci_get_device_time`
+  (`backends/ultimate64_time.py`; `DeviceLock` required); the REU to and from a file: `uci_reu_load`,
   `uci_reu_save`, `reu_save_to_file`, `reu_load_from_file`.
 
 **Prerequisite:** UCI must be enabled in the device settings:
@@ -44,7 +45,7 @@ C64 not sitting at `READY.` when the `SYS` is typed, and a different
 firmware build. On an Ultimate transport every routine except `uci_probe` first reads the UCI identifier at `$DF1D` (one bodyless GET, zero `/Temp` cost) and raises `UCIInterfaceAbsentError` if it is not `$C9`, because with `Cartridge Preference` = External the slot stays off the bus after the reset while `Command Interface` still reads Enabled (#359: U64E, paired ABBAAB, identifier present and routine completing 3/3 with Auto, 0/3 with External). The original observation is recorded,
 and **its cause is not explained by firmware source**. From
 source, read at tag `1.1.0` (the C64U) and `7f6fcb51` (the
-U64E's fork build before 2026-09-15; it now reports bce4535e), not measured:
+U64E's fork build until 2026-09-15, when it was read as bce4535e), not measured:
 
 - The item drives the FPGA register `CMD_IF_SLOT_ENABLE`, which
   `C64::set_emulation_flags()` sets to `!!cfg->get_value(CFG_CMD_ENABLE)`
