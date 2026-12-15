@@ -566,6 +566,7 @@ from .sid_player import (
 # depend on the older names; keeping the new ones distinct preserves
 # both call sites.
 from .snapshot import (  # noqa: E402
+    REUExtractUnstableError,
     Snapshot,
     SnapshotFormatError,
     SnapshotRestoreError,
@@ -1139,6 +1140,7 @@ __all__ = [
     "VIC_PALETTE",
     # Cross-backend snapshot interop (Phase A + REU layer)
     "Snapshot",
+    "REUExtractUnstableError",
     "SnapshotFormatError",
     "SnapshotRestoreError",
     "extract_snapshot",

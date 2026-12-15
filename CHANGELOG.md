@@ -25,6 +25,26 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`extract_reu_contents` raises `REUExtractUnstableError` on a staging window that changes during the extract (hardware).**
+  - *What changed:* on a transport the extract cannot park (Ultimate
+    hardware, or a halting transport without register access) each 32 KB
+    bank is now read twice; if the two reads differ the function restores the
+    window and raises `REUExtractUnstableError` (new, a `RuntimeError`,
+    exported at the package root and from `snapshot`) carrying `bank`,
+    `reu_offset`, the first differing `staging_addresses` and their
+    `reu_offsets`. Before, a program writing inside `$0800-$87FF` during the
+    extract made it return a silently wrong capture (#648: 10 of 10 extracts
+    with a stub incrementing eight window bytes on an Ultimate 64 Elite, 0 of
+    10 on an idle machine). Cost measured on that device: one extra window
+    read per bank, about 0.26 s per 96 KiB extract (1.11 s against 0.85 s,
+    12 each, interleaved). VICE (parked) makes no extra read and is unchanged.
+  - *Who is affected:* callers that extract REU contents on hardware, directly
+    or through `extract_snapshot(..., include_reu=True)`, while a program is
+    running that writes in the window. Bring the machine to an idle state
+    first (`reset()`, wait for `READY.`, settle), or pass
+    `check_stable=False` to keep the old behaviour. A passing check does not
+    prove the capture clean (a slow or same-value writer slips through).
+
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

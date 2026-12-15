@@ -33,6 +33,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from c64_test_harness import (
+    REUExtractUnstableError,
     Snapshot,
     SnapshotFormatError,
     SnapshotRestoreError,
@@ -250,6 +251,103 @@ class _ParkableRecTransport(_FakeRecTransport):
         pc = self.regs["PC"]
         self.at_resume.append((pc, self.regs["FL"], bytes(self.ram[pc:pc + 3])))
         super().resume()
+
+
+class _WritingProgramMixin:
+    """A running program: bumps window bytes after every window read."""
+
+    bump_at: tuple[int, ...] = ()
+    window_reads = 0
+    bump_after_read = 2  # window reads counted from the stash read (1)
+
+    def read_memory(self, addr: int, length: int) -> bytes:  # type: ignore[override]
+        out = super().read_memory(addr, length)  # type: ignore[misc]
+        if addr == _REU_STAGING_BASE and length > 1:
+            self.window_reads += 1
+            if self.window_reads == self.bump_after_read:
+                for a in self.bump_at:
+                    self.ram[a] = (self.ram[a] + 1) & 0xFF
+        return out
+
+
+class _BusyHardware(_WritingProgramMixin, _FakeRecTransport):
+    pass
+
+
+class _BusyHaltingNoRegs(_WritingProgramMixin, _FakeRecTransport):
+    def __init__(self, reu_image: bytes, **kw) -> None:
+        super().__init__(reu_image, halts=True, **kw)
+
+
+class _BusyParkable(_WritingProgramMixin, _ParkableRecTransport):
+    pass
+
+
+class TestExtractStabilityCheck:
+    ADDRS = tuple(_REU_STAGING_BASE + 0x400 * k for k in range(1, 4))
+
+    def _window(self, t) -> bytes:
+        return bytes(t.ram[_REU_STAGING_BASE:_REU_STAGING_BASE + _REU_STAGING_SIZE])
+
+    def test_changing_window_raises_and_restores_first(self) -> None:
+        size = 64 * 1024
+        t = _BusyHardware(_pattern(size))
+        t.bump_at = self.ADDRS
+        original = self._window(t)
+        with pytest.raises(REUExtractUnstableError) as ei:
+            extract_reu_contents(t, size, settle=0)
+        e = ei.value
+        assert e.bank == 0 and e.reu_offset == 0
+        assert e.staging_addresses == list(self.ADDRS)
+        assert e.reu_offsets == [a - _REU_STAGING_BASE for a in self.ADDRS]
+        # The restore wrote the saved bytes back, except the bytes the
+        # "program" bumped after the stash (it owns those).
+        got = self._window(t)
+        touched = {a - _REU_STAGING_BASE for a in self.ADDRS}
+        assert all(
+            got[i] == original[i] for i in range(_REU_STAGING_SIZE) if i not in touched
+        )
+        # The last write is the restore itself.
+        assert t.writes[-1][0] == _REU_STAGING_BASE
+        assert t.writes[-1][2] == _REU_STAGING_OVERRIDE
+
+    def test_instability_in_the_last_bank_is_caught(self) -> None:
+        size = 64 * 1024
+        t = _BusyHardware(_pattern(size))
+        t.bump_at = self.ADDRS
+        t.bump_after_read = 4  # stash, b0, b0 again, b1 -> bump after b1
+        with pytest.raises(REUExtractUnstableError) as ei:
+            extract_reu_contents(t, size, settle=0)
+        assert ei.value.bank == 1
+
+    def test_stable_window_passes_and_reads_twice_per_bank(self) -> None:
+        size = 64 * 1024
+        reu = _pattern(size)
+        t = _BusyHardware(reu)  # no bump_at: nothing writes
+        assert extract_reu_contents(t, size, settle=0) == reu
+        assert t.window_reads == 5  # stash + 2 banks x 2 reads
+
+    def test_opt_out_makes_no_second_read_and_returns(self) -> None:
+        size = 64 * 1024
+        t = _BusyHardware(_pattern(size))
+        t.bump_at = self.ADDRS
+        extract_reu_contents(t, size, settle=0, check_stable=False)
+        assert t.window_reads == 3  # stash + 2 banks x 1 read
+
+    def test_parking_transport_makes_no_second_read(self) -> None:
+        size = 64 * 1024
+        reu = _pattern(size)
+        t = _BusyParkable(reu)
+        t.bump_at = self.ADDRS
+        assert extract_reu_contents(t, size, settle=0) == reu
+        assert t.window_reads == 3
+
+    def test_halting_transport_that_cannot_park_is_checked(self) -> None:
+        size = 8192
+        t = _BusyHaltingNoRegs(_pattern(size))
+        t.bump_at = self.ADDRS
+        with pytest.raises(REUExtractUnstableError):
+            extract_reu_contents(t, size, settle=0)
 
 
 class _MockTransport:
