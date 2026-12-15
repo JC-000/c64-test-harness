@@ -15,6 +15,13 @@ in the timer period the request lands.  A keyboard tap is queued and held for
 so about 40 ms (the synchronous 60 ms ``vTaskDelay`` path in the same file is
 not what the POST used on the device measured).
 
+**A rare timeout is not necessarily a fault:** the observer's watch loop is
+19 cycles long, so a tap narrower than that is missed and the run ends with a
+timeout status instead of a width.  For a joystick tap whose width is uniform
+over 0-20 ms that is about 0.1 % of the taps (roughly one 24-tap run in 40
+loses a tap), and the asserts here name the status.  Re-run before reading a single
+timeout as the route's behaviour.  Interrupts are masked for the whole run: the jiffy clock stops meanwhile.
+
 **Runs:** see the measured table in ``docs/development.md`` (the input-route
 row); the module prints every width and records min / median / max.
 
@@ -86,7 +93,7 @@ def client() -> Ultimate64Client:
     assert _HOST is not None
     lock = DeviceLock(_HOST, allow_nested=True)
     try:
-        lock.acquire_or_raise(timeout=3600.0, progress_window=60.0)
+        lock.acquire_or_raise(timeout=120.0, progress_window=60.0)
     except DeviceLockTimeout as exc:
         pytest.skip(str(exc))
     client = None

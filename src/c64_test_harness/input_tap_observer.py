@@ -3,7 +3,7 @@
 The firmware input route (``POST /v1/machine:input``) can *tap* a joystick
 input or a key: the firmware presses it and lets go by itself.  By source a
 joystick tap is held for one tick of a 20 ms firmware timer and a keyboard
-tap for about 60 ms, which is far too short to catch by polling from the
+tap for about 40 ms (two ticks of the same timer), which is far too short to catch by polling from the
 host (every REST read also stops the 6510 for about a millisecond).  What a
 tap looks like can therefore only be measured on the C64, with the
 interrupts masked, by a program that watches the CIA line and stamps both
@@ -39,6 +39,30 @@ step being 65536 cycles (about 66.5 ms PAL), taken between 1 and 250 units
 (the wait ends between ``timeout_units - 1`` and ``timeout_units`` steps
 after it began).
 
+**Interrupts stay masked for the whole run**, so the jiffy clock and the
+keyboard scan stop for as long as it lasts.  The longest it can take is
+``(1 + 2 * taps) * timeout_units * 65536`` cycles (one wait for the line to
+be released, then a wait for the press and one for the release of every tap;
+24 taps at 15 units: about 49 s PAL).  A normal run lasts the host's tap
+schedule, a few seconds.  The jiffy clock loses that time.
+
+Assumptions
+-----------
+
+* **CIA2's NMI mask is assumed off.**  That is the KERNAL's IOINIT state
+  and what a freshly reset machine has.  The mask is write-only (``$DD0D``
+  reads the pending flags, not the mask), so the routine cannot check it
+  and does not write it; if a program had enabled a CIA2 timer NMI, the
+  timer underflows of this routine would raise it with the interrupts
+  masked, and the routine does not handle that.
+* **In keyboard mode joystick port 1 ghosts ``$DC01``**: a held port-1
+  direction or fire pulls the row lines low like a key.  Keep port 1 idle.
+* **A tap narrower than the 19-cycle loop is missed.**  For a joystick tap
+  whose width is uniform over 0-20 ms that is about 0.1 % of the taps
+  (a width under 19 us out of 20 ms); it shows up as a *timeout*
+  (``$E1``/``$E3``), not a wrong number, so a rare timeout in a long run
+  can be this and is not by itself a fault of the firmware route.
+
 Resolution and range
 --------------------
 
@@ -52,7 +76,9 @@ Resolution and range
   19 cycles after it happens and the stamp is taken about 30-45 cycles
   later still.  The delay is the same for both edges, so a *width* carries a
   quantisation error of about +-19 cycles (+-19 us); an absolute time does
-  not mean much.  A tap narrower than the loop can be missed.
+  not mean much.  A tap narrower than the loop can be missed.  The +-19
+  figure leaves out a stamp that had to be read again (about 33 cycles)
+  and the extra cycle of a branch that crosses a page.
 * **Range:** stamps wrap at 2**24 cycles (about 17 s PAL).  Widths and gaps
   are differences taken modulo 2**24, which is unambiguous because no wait
   lasts as long (``timeout_units`` is at most 250 units = 16.38M cycles).
@@ -73,13 +99,16 @@ no zero page.  The NMI (RESTORE) is not masked.
 Clock
 -----
 
-The CIA counts system clock cycles: **985248 Hz on PAL, 1022727 Hz on
-NTSC** (:data:`CLOCK_HZ_PAL`, :data:`CLOCK_HZ_NTSC`).  :func:`decode_tap_result`
-takes the clock as an argument and **does not detect it**; read the machine's
-video standard (``$02A6`` is the KERNAL's PAL flag, ``1`` on PAL) or pass what
-you know.  Turbo does not change the CIA clock, only how fast the loop runs;
-the 19-cycle loop figure is in system-clock cycles only at 1 MHz CPU speed
-(at turbo the loop is faster, so the quantisation is finer).
+The CIA counts system clock cycles: **1022727 Hz on NTSC** (agrees with the
+measured audio ratio of an Ultimate 64 Elite) and **985248 Hz on PAL**
+(:data:`CLOCK_HZ_PAL`, :data:`CLOCK_HZ_NTSC`); the PAL figure is the nominal
+C64 value and has **not been measured on this hardware**.
+:func:`decode_tap_result` takes the clock as an argument and **does not detect
+it**; read the machine's video standard (``$02A6`` is the KERNAL's PAL flag,
+``1`` on PAL) or pass what you know.  Whether turbo changes the CIA clock, or
+the cycle count of the loop, is **not known** (no source read, no
+measurement), so :func:`observe_taps` refuses to run with ``Turbo Control``
+on unless the caller passes ``clock_hz`` himself.
 
 Result block
 ------------
@@ -111,6 +140,7 @@ __all__ = [
     "STATUS_TIMEOUT_HELD",
     "STATUS_TIMER_BUSY",
     "TapMeasurement",
+    "TapObserverTurboError",
     "TapObservation",
     "TapTiming",
     "build_tap_observer",
@@ -122,6 +152,7 @@ __all__ = [
     "stamp_elapsed",
 ]
 
+#: Nominal PAL C64 clock.  Not measured on this hardware.
 CLOCK_HZ_PAL = 985248
 CLOCK_HZ_NTSC = 1022727
 
@@ -178,6 +209,11 @@ _CIA1_DDRB = 0xDC03
 
 #: Largest ``timeout_units``: 250 * 65536 cycles stays below one stamp wrap.
 MAX_TIMEOUT_UNITS = 250
+
+
+def _timeout_seconds(timeout_units: int) -> float:
+    """The observer's wait in seconds at the NTSC clock (the shorter one)."""
+    return timeout_units * 65536 / CLOCK_HZ_NTSC
 
 
 def result_size(taps: int) -> int:
@@ -255,6 +291,11 @@ def build_tap_observer(
     :param timeout_units: Longest wait for any edge, in 65536-cycle units
         (1..:data:`MAX_TIMEOUT_UNITS`); see the module docstring.
     :returns: The routine's bytes, to be loaded at *code_addr*.
+    :raises ValueError: when the code and the result block overlap (the
+        routine would clear its own code), either runs past ``$FFFF``, or an
+        argument is out of range.  The routine's length does not depend on
+        the addresses.  Whether either block sits clear of the harness
+        scratch is not checked here (:func:`observe_taps` does).
     """
     if isinstance(taps, bool) or not isinstance(taps, int) or not 1 <= taps <= MAX_TAPS:
         raise ValueError(f"taps must be 1..{MAX_TAPS}, got {taps!r}")
@@ -411,7 +452,17 @@ def build_tap_observer(
     e.lda(_CIA2_ICR)                         # clear the flags the timers set
     e.stx(status)
     asm.emit(0x28, 0x60)                     # PLP / RTS
-    return asm.build()
+    code = asm.build()
+    code_end = code_addr + len(code)
+    if code_end > 0x10000:
+        raise ValueError("observer code runs past $FFFF")
+    if code_addr < end and result_addr < code_end:
+        raise ValueError(
+            f"code ${code_addr:04X}-${code_end - 1:04X} overlaps the result "
+            f"block ${result_addr:04X}-${end - 1:04X}: the routine would "
+            f"overwrite itself"
+        )
+    return code
 
 
 def observer_prg(code_addr: int, code: bytes) -> bytes:
@@ -557,6 +608,32 @@ def decode_tap_result(block: bytes, *, clock_hz: int) -> TapObservation:
 # The host-side measurement                                                   #
 # --------------------------------------------------------------------------- #
 
+class TapObserverTurboError(RuntimeError):
+    """``Turbo Control`` is on and no explicit ``clock_hz`` was given."""
+
+
+_TURBO_CATEGORY = "U64 Specific Settings"
+
+
+def _refuse_with_turbo(transport: Any) -> None:
+    """Raise :class:`TapObserverTurboError` when the device has turbo on.
+
+    Two bodyless config GETs; a transport without a client (VICE) is not
+    checked.
+    """
+    client = getattr(transport, "client", None)
+    if client is None or not hasattr(client, "get_config_value"):
+        return
+    turbo = client.get_config_value(_TURBO_CATEGORY, "Turbo Control")
+    speed = client.get_config_value(_TURBO_CATEGORY, "CPU Speed")
+    if isinstance(turbo, str) and turbo.strip() != "Off":
+        raise TapObserverTurboError(
+            f"Turbo Control is {turbo!r} (CPU Speed {speed!r}): the CIA cycle "
+            f"counts would be wrong by an unknown factor; set Turbo Control "
+            f"to Off or pass clock_hz explicitly"
+        )
+
+
 @dataclass(frozen=True)
 class TapMeasurement:
     """:class:`TapObservation` plus the host's own clock readings."""
@@ -567,7 +644,11 @@ class TapMeasurement:
     #: Wall time from the host seeing the armed byte to sending request 1.
     armed_seen_to_first_request_seconds: float
     #: Upper bound, ms, on the time from the host sending the first request
-    #: to the first falling edge, or ``None`` when the observer saw no edge.
+    #: to the first falling edge, or ``None`` when the observer saw no edge
+    #: **or the computed bound is negative** (the host's own arm-to-request
+    #: lead exceeded the C64's arm-to-edge time, so the bound says nothing;
+    #: the raw components are ``observation.arm_to_first_edge_ms`` and
+    #: ``armed_seen_to_first_request_seconds``).
     #: See :func:`observe_taps` for what it means.
     first_request_to_edge_upper_bound_ms: float | None
 
@@ -603,9 +684,18 @@ def observe_taps(
     the block.  A host read stops the 6510 and would corrupt a tap that
     straddles it.
 
-    ``spacing`` and ``quiet`` both have to fit inside the observer's own
-    timeout (``timeout_units`` x 66.5 ms PAL): with the defaults a wait of
-    15 units is about 1 s.
+    ``spacing`` has to fit inside the observer's own timeout
+    (``timeout_units`` x 66.5 ms PAL): with the defaults a wait of 15 units
+    is about 1 s.  With more than one tap a *spacing* above half of the
+    timeout (taken at the NTSC clock, the shorter) is refused with
+    ``ValueError`` before anything runs, because the request time comes on
+    top of it.  *quiet* is not bounded by the observer (it has finished by
+    then).  Interrupts stay masked while it runs: see the module docstring
+    for the longest run and the assumptions (CIA2 NMI mask assumed off, no
+    joystick on port 1 in keyboard mode, a tap narrower than the loop is
+    missed and shows as a timeout).  With ``Turbo Control`` on and no
+    *clock_hz* it raises :class:`TapObserverTurboError` before it touches the
+    machine.
 
     :param clock_hz: System clock for the milliseconds.  ``None`` (default)
         reads the KERNAL's PAL flag (``$02A6``) once, after the run; that is
@@ -616,7 +706,11 @@ def observe_taps(
         resets the machine to BASIC first and types ``SYS``.
     :param code_addr: / *result_addr*: placement; by default one
         :class:`~c64_test_harness.memory_arbiter.MemoryArbiter` allocation
-        inside ``$C000-$CFFF`` clear of ``HARNESS_SCRATCH`` for each.
+        inside ``$C000-$CFFF`` clear of ``HARNESS_SCRATCH`` for each, of
+        exactly the routine's length.  An explicit address is reserved with
+        the arbiter before the other block is placed, and a ``ValueError``
+        is raised when it overlaps the other block or the non-transient
+        ``HARNESS_SCRATCH`` (or lies below ``$0200``).
 
     What the figures mean:
 
@@ -641,15 +735,53 @@ def observe_taps(
     from .execute import run_prg_via_sys
     from .memory import read_bytes, wait_for_memory, write_bytes
     from .memory_arbiter import MemoryArbiter
+    from .memory_policy import MemoryRegion
 
-    if not 1 <= taps <= MAX_TAPS:
+    if isinstance(taps, bool) or not isinstance(taps, int) or not 1 <= taps <= MAX_TAPS:
         raise ValueError(f"taps must be 1..{MAX_TAPS}, got {taps!r}")
-    arbiter = MemoryArbiter(window=(0xC000, 0xCFFF))
+    # The routine's length does not depend on its addresses: assemble once
+    # at throwaway ones to learn it, allocate exactly that.
+    probe = build_tap_observer(
+        0x0200, 0x8000, taps=taps, mask=mask, port=port, ddra=ddra,
+        ddrb=ddrb, select=select, timeout_units=timeout_units,
+    )
+    if taps > 1:
+        timeout_s = _timeout_seconds(timeout_units)
+        if spacing > timeout_s / 2:
+            raise ValueError(
+                f"spacing {spacing} s does not fit the observer's wait of "
+                f"timeout_units={timeout_units} (about {timeout_s:.2f} s); "
+                f"it must be at most half of it"
+            )
     size = result_size(taps)
-    if result_addr is None:
-        result_addr = arbiter.alloc(size, name="tap observer result")
-    if code_addr is None:
-        code_addr = arbiter.alloc(0x180, name="tap observer code")
+    # `full` answers "is this explicit span clear of the scratch and of what
+    # is already placed"; `window` allocates inside $C000-$CFFF.
+    full = MemoryArbiter(window=(0x0200, 0xFFFF))
+    window = MemoryArbiter(window=(0xC000, 0xCFFF))
+
+    def take_explicit(addr: int, length: int, name: str) -> None:
+        if not full.is_free(addr, length):
+            raise ValueError(
+                f"{name} ${addr:04X}-${addr + length - 1:04X} overlaps the "
+                f"harness scratch, the other block, or lies outside $0200-$FFFF"
+            )
+        region = MemoryRegion(addr, addr + length, name)
+        full.reserve(region)
+        window.reserve(region)
+
+    if result_addr is not None:
+        take_explicit(result_addr, size, "tap observer result")
+    if code_addr is not None:
+        take_explicit(code_addr, len(probe), "tap observer code")
+    for name, length in (("result", size), ("code", len(probe))):
+        if name == "result" and result_addr is None:
+            result_addr = window.alloc(length, name="tap observer result")
+            full.reserve(MemoryRegion(result_addr, result_addr + length, name))
+        elif name == "code" and code_addr is None:
+            code_addr = window.alloc(length, name="tap observer code")
+            full.reserve(MemoryRegion(code_addr, code_addr + length, name))
+    if clock_hz is None:
+        _refuse_with_turbo(transport)
     code = build_tap_observer(
         code_addr, result_addr, taps=taps, mask=mask, port=port, ddra=ddra,
         ddrb=ddrb, select=select, timeout_units=timeout_units,
@@ -702,7 +834,8 @@ def observe_taps(
     lead = first_request_at - armed_seen
     bound = None
     if obs.arm_to_first_edge_ms is not None:
-        bound = max(0.0, obs.arm_to_first_edge_ms - lead * 1000.0)
+        raw = obs.arm_to_first_edge_ms - lead * 1000.0
+        bound = raw if raw >= 0.0 else None
     return TapMeasurement(
         observation=obs,
         request_seconds=tuple(durations),

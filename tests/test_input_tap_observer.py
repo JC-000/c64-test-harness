@@ -65,7 +65,8 @@ class ObserverCpu(Cpu6502):
         self.t_started = 0                # cycle of the (first) timer start
         self.regs = {0xDD0E: cra, 0xDD0F: crb, 0xDC00: 0xFF, 0xDC02: 0x12,
                      0xDC03: 0x34}
-        self.icr = 0x03
+        self.icr = 0
+        self.icr_values: list[int] = []
         self.writes: list[tuple[int, int, int]] = []     # (cycle, addr, value)
         self.line_reads_with_i_clear = 0
         self.icr_reads: list[int] = []
@@ -74,6 +75,20 @@ class ObserverCpu(Cpu6502):
     def _v(self) -> int:
         assert self.t0 is not None
         return (self.counter_start - (self.cycles - self.t0)) % (1 << 24)
+
+    def _flag_underflows(self) -> None:
+        """CIA2 sets an ICR flag when a running timer underflows.
+
+        A underflows after ``counter_start & 0xFFFF`` + 1 cycles, B (the
+        cascade) when the whole 24-bit counter wraps.
+        """
+        if self.t0 is None:
+            return
+        elapsed = self.cycles - self.t0
+        if elapsed > (self.counter_start & 0xFFFF):
+            self.icr |= 0x01
+        if elapsed > self.counter_start:
+            self.icr |= 0x02
 
     def _line_low(self) -> bool:
         if self.low_from_start and not self.low:
@@ -94,8 +109,10 @@ class ObserverCpu(Cpu6502):
             return {0xDD04: v & 0xFF, 0xDD05: (v >> 8) & 0xFF,
                     0xDD06: (v >> 16) & 0xFF, 0xDD07: 0xFF}[addr]
         if addr == 0xDD0D:
+            self._flag_underflows()
             self.icr_reads.append(self.cycles)
             v, self.icr = self.icr, 0
+            self.icr_values.append(v)
             return v
         if addr in self.regs:
             return self.regs[addr]
@@ -155,6 +172,7 @@ class ObserverCpu(Cpu6502):
         if op in (0xF0, 0xD0) and self.pc != (pc0 + 2) & 0xFFFF:
             cost += 1
         self.cycles += cost
+        self._flag_underflows()
 
 
 def run(taps: int, low: list[tuple[int, int]], *, mask: int = 0x10,
@@ -195,7 +213,12 @@ def test_three_taps_are_measured_and_everything_is_put_back() -> None:
     assert cpu.regs[0xDD0E] == 0 and cpu.regs[0xDD0F] == 0
     assert (cpu.regs[0xDC02], cpu.regs[0xDC03]) == (0x12, 0x34)
     assert cpu.i is False and cpu.sp == 0xFF
+    # the timers had underflowed (flags pending) and the ICR read cleared them,
+    # as the very last CIA2 access, so none is set again once the timers stop
+    assert cpu.icr_values[-1] != 0
     assert cpu.icr == 0
+    last_cia2_write = max(c for c, a, _ in cpu.writes if 0xDD00 <= a <= 0xDDFF)
+    assert cpu.icr_reads[-1] > last_cia2_write
     assert not [w for w in cpu.writes if w[1] == 0xDC00]
     assert cpu.line_reads_with_i_clear == 0
 
@@ -284,6 +307,14 @@ def test_a_running_cia2_timer_is_left_alone() -> None:
     assert cpu.regs[0xDD0E] == 0x01 and cpu.i is False and cpu.sp == 0xFF
 
 
+def test_a_running_timer_b_alone_is_left_alone() -> None:
+    """CRB start bit set, CRA stopped: still refused, nothing touched."""
+    cpu, block = run(1, [(4000, 4500)], crb=0x41)
+    assert block[OFF_STATUS] == STATUS_TIMER_BUSY
+    assert [w for w in cpu.writes if 0xDC00 <= w[1] <= 0xDD0F] == []
+    assert cpu.regs[0xDD0F] == 0x41 and cpu.i is False and cpu.sp == 0xFF
+
+
 def test_keyboard_mode_selects_a_column_and_restores_dc00() -> None:
     line = keyboard_matrix_line("a")
     cpu, block = run(1, [(4000, 7000)], mask=line["mask"], port=line["port"],
@@ -326,6 +357,37 @@ def test_builder_refuses_a_flag_for_an_address_and_a_block_past_ffff() -> None:
         build_tap_observer(True, RES, taps=1, mask=1)
     with pytest.raises(ValueError):
         build_tap_observer(CODE, 0xFFF0, taps=1, mask=1)
+
+
+def _code_len(taps: int = 1, **kw) -> int:
+    return len(build_tap_observer(0x0200, 0x8000, taps=taps, mask=0x10, **kw))
+
+
+def test_builder_refuses_overlapping_code_and_result_at_both_ends() -> None:
+    n = _code_len()
+    size = result_size(1)
+    ok = [(0x4000, 0x4000 + n),                  # result right after the code
+          (0x4000 + size, 0x4000)]               # code right after the result
+    for code_a, res in ok:
+        assert len(build_tap_observer(code_a, res, taps=1, mask=0x10)) == n
+    bad = [(0x4000, 0x4000 + n - 1),             # result's first byte = code's last
+           (0x4000, 0x4000),                     # same start
+           (0x4000 + size - 1, 0x4000),          # code's first byte = result's last
+           (0x4000, 0x4000 + n // 2)]                  # result starts inside the code
+    for code_a, res in bad:
+        with pytest.raises(ValueError, match="overlaps"):
+            build_tap_observer(code_a, res, taps=1, mask=0x10)
+
+
+def test_builder_refuses_the_default_placement_that_put_code_over_the_result() -> None:
+    # code at $CAC2 is 0x19x bytes long, so a result at $CB00 sat inside it
+    with pytest.raises(ValueError, match="overlaps"):
+        build_tap_observer(0xCAC2, 0xCB00, taps=1, mask=0x10)
+
+
+def test_builder_refuses_code_running_past_ffff() -> None:
+    with pytest.raises(ValueError):
+        build_tap_observer(0xFFF0, 0x4000, taps=1, mask=0x10)
 
 
 # ------------------------------------------------------------------- decoder
@@ -425,6 +487,7 @@ class SimTarget:
         self.cpu = cpu
         self.events: list[str] = []
         self.started: tuple[bytes, int] | None = None
+        self.client = None
 
     def write_memory(self, addr: int, data) -> None:
         self.cpu.mem[addr:addr + len(data)] = bytes(data)
@@ -465,7 +528,7 @@ def test_observe_taps_arms_first_reads_nothing_while_tapping_and_decodes() -> No
     assert len(m.request_seconds) == 3
     lead_ms = m.armed_seen_to_first_request_seconds * 1000
     assert m.first_request_to_edge_upper_bound_ms == pytest.approx(
-        max(0.0, o.arm_to_first_edge_ms - lead_ms))
+        o.arm_to_first_edge_ms - lead_ms)
     assert m.first_request_to_edge_upper_bound_ms > 0
     prg, sys_addr = target.started
     assert prg[:2] == bytes((sys_addr & 0xFF, sys_addr >> 8))
@@ -518,3 +581,174 @@ def test_observe_taps_clears_the_result_block_before_it_starts_the_routine() -> 
     obs.observe_taps(target, send, taps=1, mask=0x10, clock_hz=1,
                      spacing=0.0, quiet=0.0, start=start)
     assert seen[0] == result_size(1)
+
+
+def _run_observe(target_cpu_low=None, **kw):
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+    target = SimTarget(cpu)
+
+    def send(i: int) -> None:
+        cpu.low.append((cpu.cycles + 5000, cpu.cycles + 9000))
+
+    args = dict(taps=1, mask=0x10, clock_hz=1, spacing=0.0, quiet=0.0,
+                start=target.start)
+    args.update(kw)
+    m = obs.observe_taps(target, send, **args)
+    return cpu, target, m
+
+
+def test_observe_taps_allocates_exactly_the_routines_length(monkeypatch) -> None:
+    from c64_test_harness.memory_arbiter import MemoryArbiter
+    sizes: list[int] = []
+    real = MemoryArbiter.alloc
+
+    def spy(self, size, **kw):
+        sizes.append(size)
+        return real(self, size, **kw)
+
+    monkeypatch.setattr(MemoryArbiter, "alloc", spy)
+    _, target, _ = _run_observe(taps=3, mask=0x10)
+    prg, _ = target.started
+    assert sorted(sizes) == sorted([len(prg) - 2, result_size(3)])
+
+
+def test_observe_taps_reserves_an_explicit_result_before_placing_the_code() -> None:
+    # a result block where the default code would start ($CAC2)
+    cpu, target, _ = _run_observe(result_addr=0xCAC2)
+    prg, sys_addr = target.started
+    code_end = sys_addr + len(prg) - 2
+    res_end = 0xCAC2 + result_size(1)
+    assert code_end <= 0xCAC2 or sys_addr >= res_end, (hex(sys_addr), hex(code_end))
+
+
+def test_observe_taps_reserves_an_explicit_code_before_placing_the_result() -> None:
+    cpu, target, _ = _run_observe(code_addr=0xCAC2)
+    prg, sys_addr = target.started
+    assert sys_addr == 0xCAC2
+    res = [w for w in cpu.writes if w[2] == 0 and w[1] != 0xDD0D][0][1]
+    code_end = 0xCAC2 + len(prg) - 2
+    assert res >= code_end or res + result_size(1) <= 0xCAC2, hex(res)
+
+
+@pytest.mark.parametrize("kw", [
+    {"result_addr": 0xCB00, "code_addr": 0xCAC2},   # result inside the code
+    {"code_addr": 0xCC00, "result_addr": 0xCC00},   # same place
+    {"result_addr": 0xC100},                        # UCI stub scratch
+    {"code_addr": 0xC100},
+    {"code_addr": 0x0100},                          # stack page
+])
+def test_observe_taps_refuses_an_explicit_placement_that_overlaps(kw) -> None:
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+    target = SimTarget(cpu)
+    with pytest.raises(ValueError):
+        obs.observe_taps(target, lambda i: None, taps=1, mask=0x10, clock_hz=1,
+                         spacing=0.0, quiet=0.0, start=target.start, **kw)
+    assert target.started is None
+
+
+def test_observe_taps_refuses_a_block_whose_last_byte_is_in_the_scratch() -> None:
+    """The scratch edge, at both blocks: one byte short of it is fine."""
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+    target = SimTarget(cpu)
+    n = _code_len()
+    size = result_size(1)
+    for kw in ({"code_addr": 0xC000 - n + 1}, {"result_addr": 0xC000 - size + 1}):
+        with pytest.raises(ValueError):
+            obs.observe_taps(target, lambda i: None, taps=1, mask=0x10, clock_hz=1,
+                             spacing=0.0, quiet=0.0, start=target.start, **kw)
+    assert target.started is None
+    _run_observe(code_addr=0xC000 - n)
+    _run_observe(result_addr=0xC000 - size)
+
+
+def test_observe_taps_refuses_a_spacing_longer_than_the_observers_wait() -> None:
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+    target = SimTarget(cpu)
+    for spacing in (0.49, 0.6, 5.0):                 # 15 units ~ 0.96 s: limit 0.48
+        with pytest.raises(ValueError, match="spacing"):
+            obs.observe_taps(target, lambda i: None, taps=2, mask=0x10,
+                             clock_hz=1, spacing=spacing, quiet=0.0,
+                             start=target.start)
+    with pytest.raises(ValueError, match="spacing"):
+        obs.observe_taps(target, lambda i: None, taps=2, mask=0x10, clock_hz=1,
+                         spacing=0.1, quiet=0.0, timeout_units=1,
+                         start=target.start)
+    assert target.started is None
+    # one tap has no spacing; and the limit is not applied below it
+    _run_observe(taps=1, spacing=5.0)
+    _run_observe(taps=2, spacing=0.0)
+
+
+class _FakeClient:
+    def __init__(self, turbo: str, speed: str = " 1") -> None:
+        self.items = {"Turbo Control": turbo, "CPU Speed": speed}
+        self.reads: list[tuple[str, str]] = []
+
+    def get_config_value(self, category: str, item: str):
+        self.reads.append((category, item))
+        return self.items[item]
+
+
+@pytest.mark.parametrize("turbo", ["Manual", "Automatic", "U64 Turbo Registers"])
+def test_observe_taps_refuses_with_turbo_on_before_touching_the_machine(turbo) -> None:
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+    target = SimTarget(cpu)
+    target.client = _FakeClient(turbo, " 16")
+    with pytest.raises(obs.TapObserverTurboError, match="Turbo Control"):
+        obs.observe_taps(target, lambda i: None, taps=1, mask=0x10,
+                         spacing=0.0, quiet=0.0, start=target.start)
+    assert target.started is None and target.events == []
+    assert cpu.writes == []
+    assert target.client.reads == [("U64 Specific Settings", "Turbo Control"),
+                                   ("U64 Specific Settings", "CPU Speed")]
+
+
+def test_observe_taps_runs_with_turbo_off_or_an_explicit_clock() -> None:
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+    target = SimTarget(cpu)
+    target.client = _FakeClient("Off")
+    cpu.mem[0x02A6] = 0                                   # NTSC flag, read at the end
+
+    def send(i: int) -> None:
+        cpu.low.append((cpu.cycles + 5000, cpu.cycles + 9000))
+
+    m = obs.observe_taps(target, send, taps=1, mask=0x10, spacing=0.0,
+                         quiet=0.0, start=target.start)
+    assert m.observation.clock_hz == obs.CLOCK_HZ_NTSC and m.observation.complete
+    # an explicit rate is the caller's word: turbo is not even read
+    cpu2 = ObserverCpu(0x10, 0xDC00, low=[])
+    t2 = SimTarget(cpu2)
+    t2.client = _FakeClient("Manual")
+    cpu2.mem[0x02A6] = 0
+    obs.observe_taps(t2, lambda i: cpu2.low.append((cpu2.cycles + 5000, cpu2.cycles + 9000)),
+                     taps=1, mask=0x10, clock_hz=1_000_000, spacing=0.0, quiet=0.0,
+                     start=t2.start)
+    assert t2.client.reads == []
+
+
+def test_a_negative_latency_bound_is_none_not_zero() -> None:
+    cpu = ObserverCpu(0x10, 0xDC00, low=[])
+
+    class Slow(SimTarget):
+        def __init__(self, cpu):
+            super().__init__(cpu)
+            self.armed_reads = 0
+
+        def read_memory(self, addr, length):
+            out = super().read_memory(addr, length)
+            if out[0:1] == bytes([STATUS_ARMED]) and length == 1:
+                import time
+                time.sleep(0.2)                     # the host is slow to send
+            return out
+
+    target = Slow(cpu)
+
+    def send(i: int) -> None:
+        cpu.low.append((cpu.cycles + 5000, cpu.cycles + 9000))
+
+    # at 1 GHz the C64 saw the edge within a fraction of a millisecond
+    m = obs.observe_taps(target, send, taps=1, mask=0x10, clock_hz=1_000_000_000,
+                         spacing=0.0, quiet=0.0, start=target.start)
+    assert m.armed_seen_to_first_request_seconds * 1000 > m.observation.arm_to_first_edge_ms
+    assert m.first_request_to_edge_upper_bound_ms is None
+    assert m.observation.arm_to_first_edge_ms is not None       # raw parts kept
