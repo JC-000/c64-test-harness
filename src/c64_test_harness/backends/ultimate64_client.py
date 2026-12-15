@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from .ultimate64_input import (
@@ -2606,6 +2607,54 @@ class Ultimate64Client:
                 f"expected {length}"
             )
         return data
+
+    def probe_readmem_zero_length(self) -> bool | None:
+        """Ask the device whether ``readmem?length=0`` is refused, and record it.
+
+        :meth:`read_mem` raises ``ValueError`` for a zero length before
+        sending anything, so it cannot show what the firmware does; this
+        sends the bodyless ``GET`` itself (no ``/Temp`` cost).  Result:
+
+        * ``True`` -- HTTP 400 whose body names the length (upstream #760's
+          ``Invalid length``);
+        * ``False`` -- the device answered 2xx (the older empty-200 handler);
+        * ``None`` -- inconclusive: another status, or a 400 that does not
+          mention the length (an address-format refusal, say).  Nothing is
+          recorded.
+
+        A conclusive answer is stored in the cached grade
+        (``readmem_rejects_zero_length``), replacing the ``None`` that the
+        version string leaves on the Ultimate 3.15 line.  A transport
+        failure propagates; it says nothing about the firmware.
+
+        When the client's grade is unknown (``firmware_version`` is
+        ``None``: the construct-time probe failed) the observed value is
+        returned but **not** cached, because a later re-probe rebuilds the
+        grade and would drop it.  The grade is re-read just before the
+        store, so a re-probe that lands during the request is not
+        overwritten with a stale snapshot.
+        """
+        self.capabilities  # make sure a grade exists before the request
+        try:
+            self._request(
+                "GET", "/v1/machine:readmem",
+                query={"address": _wire_hex16(0x0400), "length": "0"},
+            )
+            result: bool | None = False
+        except Ultimate64TimeoutError:
+            raise
+        except Ultimate64Error as exc:
+            if exc.status == 400 and "length" in (exc.body or "").lower():
+                result = True
+            else:
+                result = None
+        if result is not None:
+            current = self.cached_capabilities
+            if current is not None and current.firmware_version is not None:
+                self._capabilities = replace(
+                    current, readmem_rejects_zero_length=result
+                )
+        return result
 
     #: Override for the raw-byte threshold above which :meth:`write_mem`
     #: switches from the ``PUT ?data=<hex>`` form to the ``POST`` form.

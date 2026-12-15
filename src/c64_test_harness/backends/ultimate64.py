@@ -19,6 +19,7 @@ import logging
 import socket
 import time
 
+from .._rom_shadow import _IO_WINDOW, _readable_tail_span
 from .hardware import HardwareTransportBase
 from .u64_socket_dma import SocketDMAClient
 from .u64_video_capture import VIC_PALETTE, DEFAULT_VIDEO_PORT, VideoCapture
@@ -53,11 +54,9 @@ _SOCKET_DMA_DRAIN_FLOOR_BPS = 4096.0
 #: leaking POST form must fit under it.
 _PUT_DATA_CAP = 128
 
-#: The 6510's I/O window.  A DMAWRITE that touches it is a register write
-#: with side effects, so the fast path never re-sends such a span after a
-#: failure (issue #223 review).
-_IO_WINDOW_START = 0xD000
-_IO_WINDOW_END = 0xDFFF
+# A DMAWRITE that touches the I/O window (``_IO_WINDOW``) is a register write
+# with side effects, so the fast path never re-sends such a span after a
+# failure (issue #223 review).
 
 
 class Ultimate64Transport(HardwareTransportBase):
@@ -365,7 +364,9 @@ class Ultimate64Transport(HardwareTransportBase):
 
         Returns ``True`` when the payload was sent, the in-band
         ``IDENTIFY`` completion barrier confirmed the device consumed
-        every chunk, and the tail verified via the REST read path;
+        every chunk, and the last bytes that read back as RAM verified via
+        the REST read path (bytes under ROM or in the I/O window cannot be
+        read back, so a span wholly there rests on the barrier);
         ``False`` (with a WARNING logged) when the caller should fall
         back to the REST ``write_mem`` for this write.  A connect
         failure additionally latches the fast path off for this
@@ -392,7 +393,7 @@ class Ultimate64Transport(HardwareTransportBase):
         its first failure goes straight to the REST fallback.
         """
         client = self._ensure_socket_dma_client()
-        touches_io = addr <= _IO_WINDOW_END and addr + len(data) - 1 >= _IO_WINDOW_START
+        touches_io = addr <= _IO_WINDOW[1] and addr + len(data) - 1 >= _IO_WINDOW[0]
 
         # Establish (or reuse) the connection.  ``__enter__`` runs the
         # idempotent connect + optional authenticate; a no-op if already open.
@@ -455,11 +456,25 @@ class Ultimate64Transport(HardwareTransportBase):
         # Post-barrier sanity check: the DMA has been applied, so the tail
         # must read back immediately; the short poll budget only covers REST
         # read latency jitter.
-        tail_len = min(16, len(data))
-        expected = data[len(data) - tail_len:]
+        # A host read under BASIC/KERNAL ROM or in the I/O window shows what
+        # the 6510's map shows there, not the RAM just written (#649), so
+        # only the last bytes that read back as RAM are compared.  A span
+        # with no such byte rests on the barrier alone.
+        plan = _readable_tail_span(addr, len(data))
+        if plan is None:
+            _log.info(
+                "SocketDMA write at %#06x (%d bytes): no byte of the span "
+                "reads back as RAM; read-back skipped, barrier accepted",
+                addr,
+                len(data),
+            )
+            return True
+        tail_off, tail_len = plan
+        tail_addr = addr + tail_off
+        expected = data[tail_off:tail_off + tail_len]
         deadline = time.monotonic() + self.socket_dma_verify_timeout
         while True:
-            actual = self._client.read_mem(addr + len(data) - tail_len, tail_len)
+            actual = self._client.read_mem(tail_addr, tail_len)
             if actual == expected:
                 return True
             if time.monotonic() >= deadline:

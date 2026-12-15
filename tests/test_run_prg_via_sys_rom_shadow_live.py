@@ -49,7 +49,9 @@ Never: ``poweroff``, ``reboot``, ``save_config_to_flash``.
 Device record: on a U64 Elite (3.15a development build, 2026-12-14) the
 module failed once at an early head (the byte at ``$A000`` read ``$55``),
 passed 3 of 3 at the next head, and passed 3 of 3 on the final head with the
-reset leg.  Unpaired (#633).  Not run on C64 Ultimate hardware.  Run on a
+reset leg.  Unpaired; the cause (the old prompt readable about 2.19 s
+after the reset call, so the `READY.` wait returned early) was measured
+separately and fixed in PR #654 (#633).  Not run on C64 Ultimate hardware.  Run on a
 U64E (the 6502 bytes below are hand-assembled)::
 
     ROMSHADOW_LIVE=1 U64_HOST=<u64e address> \\

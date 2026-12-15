@@ -314,7 +314,8 @@ class TestCoveredSet:
 
 #: The device reads, literally, duplicated from the module on purpose: a
 #: change to a recorded set has to change this file too.
-#: U64E fw 3.15, 2026-09-12, read-only (commit 78aa38e).
+#: Ultimate 64 Elite: read 2026-09-12 on 3.15, unchanged on the 3.15a
+#: development build read 2026-12-15 (#641).
 _U64E_CATEGORIES_2026_09_12 = frozenset({
     "Audio Mixer", "SID Sockets Configuration", "UltiSID Configuration",
     "SID Addressing", "U64 Specific Settings", "C64 and Cartridge Settings",
@@ -333,6 +334,10 @@ _C64U_CATEGORIES_2026_09_15 = frozenset({
     "Drive B Settings", "Data Streams", "Modem Settings",
     "User Interface Settings",
 })
+#: C64 Ultimate hardware on a 3.15a development build, 2026-12-15 (#641):
+#: the Elite's list with "Speaker Mixer" for "Clock Settings".
+_C64U_3_15A_CATEGORIES = (_U64E_CATEGORIES_2026_09_12 - {"Clock Settings"}) | {
+    "Speaker Mixer"}
 
 
 def _unclassified(listed, covered, never_touch, unclassified) -> set[str]:
@@ -357,8 +362,10 @@ class TestRecordedCategorySets:
 
     def test_the_recorded_sets_are_the_device_reads(self) -> None:
         rec = self._mod().BASELINE_RECORDED_CATEGORY_SETS
-        assert set(rec) == {"ultimate", "cbm"}
+        assert set(rec) == {"ultimate", "ultimate-c64u", "cbm"}
         assert rec["ultimate"].categories == _U64E_CATEGORIES_2026_09_12
+        assert rec["ultimate-c64u"].categories == _C64U_3_15A_CATEGORIES
+        assert len(_C64U_3_15A_CATEGORIES) == 19
         assert rec["cbm"].categories == _C64U_CATEGORIES_2026_09_15
         assert len(_U64E_CATEGORIES_2026_09_12) == 19
         assert len(_C64U_CATEGORIES_2026_09_15) == 20
@@ -368,36 +375,21 @@ class TestRecordedCategorySets:
 
         rec = self._mod().BASELINE_RECORDED_CATEGORY_SETS
         for gen, r in rec.items():
-            assert r.generation == gen
+            assert gen == r.generation or gen.startswith(r.generation + "-")
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", r.date), r.date
             assert r.device and r.firmware and r.source, gen
-        # #318 review round 1: the record's date is the direct read's, the
-        # stronger instrument (the reconstruction was 2026-09-12).
-        assert rec["ultimate"].date == "2026-09-15"
-        assert "3.15" in rec["ultimate"].firmware
-        assert "3.15" in rec["ultimate"].firmware
-        assert "U64E" in rec["ultimate"].device
+        assert rec["ultimate"].date == "2026-12-15"
+        assert rec["ultimate-c64u"].date == "2026-12-15"
+        # Neither 3.15a record is keyed on a build hash or a product string.
+        for gen in ("ultimate", "ultimate-c64u"):
+            assert rec[gen].firmware.split()[0] == "3.15a"
         assert rec["cbm"].date == "2026-09-15"
         assert "1.1.0" in rec["cbm"].firmware
         assert "C64U" in rec["cbm"].device
         assert "#287" in rec["cbm"].source
-        # Provenance keywords: the two records were taken by different
-        # instruments and must keep saying so (review round 1, #312).
-        u64e_source = rec["ultimate"].source.lower()
-        for token in ("reconstructed", "cross-checked", "#288", "7f6fcb51",
-                      "u64_device_probe.md",
-                      # #316: the build variant that makes the list 19 names
-                      "nios2",
-                      # #316 comment: the direct read that confirmed it
-                      "2026-09-15", "read directly", "bodyless get /v1/configs",
-                      "identical",
-                      # the build identity is not what that read reported
-                      "flash record", "fpga 125", "core 1.4f"):
-            assert token in u64e_source, f"U64E source lacks {token!r}"
-        assert "projected" not in u64e_source
         assert "bodyless GET /v1/configs" in rec["cbm"].source
 
-    @pytest.mark.parametrize("gen", ["ultimate", "cbm"])
+    @pytest.mark.parametrize("gen", ["ultimate", "ultimate-c64u", "cbm"])
     def test_every_listed_category_is_classified(self, gen: str) -> None:
         mod = self._mod()
         listed = mod.BASELINE_RECORDED_CATEGORY_SETS[gen].categories
@@ -519,17 +511,29 @@ class TestRecordedCategorySets:
 
 #: Item counts per category, literally -- duplicated from the module on
 #: purpose, like the category sets above.
-#: U64E fw 3.15: device-read 2026-09-15 (#342), identical per category to
-#: firmware source at build C.
+#: Ultimate 64 Elite, 3.15a development build: device-read 2026-12-15
+#: (#641); SoftIEC Drive Settings 2 -> 4 and User Interface Settings 10 -> 11
+#: against the earlier 3.15 record.
 _U64E_COUNTS = {
     "Audio Mixer": 21, "SID Sockets Configuration": 8,
     "UltiSID Configuration": 8, "SID Addressing": 8,
     "U64 Specific Settings": 27, "C64 and Cartridge Settings": 19,
-    "Clock Settings": 7, "SoftIEC Drive Settings": 2, "Printer Settings": 11,
+    "Clock Settings": 7, "SoftIEC Drive Settings": 4, "Printer Settings": 11,
     "Network Settings": 14, "Ethernet Settings": 5, "WiFi settings": 6,
     "Tape Settings": 1, "LED Strip Settings": 8, "Drive A Settings": 14,
     "Drive B Settings": 14, "Data Streams": 4, "Modem Settings": 16,
-    "User Interface Settings": 10,
+    "User Interface Settings": 11,
+}
+#: C64 Ultimate hardware, 3.15a development build: device-read 2026-12-15.
+_C64U_3_15A_COUNTS = {
+    "Audio Mixer": 21, "Speaker Mixer": 11, "SID Sockets Configuration": 8,
+    "UltiSID Configuration": 8, "SID Addressing": 8,
+    "U64 Specific Settings": 29, "C64 and Cartridge Settings": 19,
+    "SoftIEC Drive Settings": 4, "Printer Settings": 11,
+    "Network Settings": 14, "Ethernet Settings": 5, "WiFi settings": 6,
+    "Tape Settings": 1, "LED Strip Settings": 8, "Drive A Settings": 14,
+    "Drive B Settings": 14, "Data Streams": 4, "Modem Settings": 16,
+    "User Interface Settings": 11,
 }
 #: C64U fw 1.1.0: SOURCE-DERIVED ONLY at tag 1.1.0 (u64ii flags),
 #: never read on the device.
@@ -598,10 +602,12 @@ class TestRecordedItemCounts:
     def test_the_counts_are_the_recorded_reads(self) -> None:
         rec = self._mod().BASELINE_RECORDED_CATEGORY_SETS
         assert {c: e.items for c, e in rec["ultimate"].item_counts.items()} == _U64E_COUNTS
+        assert {c: e.items for c, e in rec["ultimate-c64u"].item_counts.items()} == _C64U_3_15A_COUNTS
         assert {c: e.items for c, e in rec["cbm"].item_counts.items()} == _C64U_COUNTS
 
     @pytest.mark.parametrize("gen,totals", [
-        ("ultimate", {"covered": 151, "never_touch": 40, "neither": 12, "all": 203}),
+        ("ultimate", {"covered": 154, "never_touch": 40, "neither": 12, "all": 206}),
+        ("ultimate-c64u", {"covered": 167, "never_touch": 33, "neither": 12, "all": 212}),
         ("cbm", {"covered": 157, "never_touch": 32, "neither": 12, "all": 201}),
     ])
     def test_totals_agree_with_the_lists_and_the_per_category_sum(
@@ -664,9 +670,13 @@ class TestRecordedItemCounts:
     def test_basis_firmware_and_date_per_category(self) -> None:
         rec = self._mod().BASELINE_RECORDED_CATEGORY_SETS
         for c, e in rec["ultimate"].item_counts.items():
-            assert e.basis == ("device-read", "source-derived"), c
-            assert "3.15" in e.firmware and "7f6fcb51" in e.firmware, c
-            assert e.date == "2026-09-15", c
+            assert e.basis == ("device-read",), c
+            assert e.firmware.startswith("3.15a"), c
+            assert e.date == "2026-12-15", c
+        for c, e in rec["ultimate-c64u"].item_counts.items():
+            assert e.basis == ("device-read",), c
+            assert e.firmware.startswith("3.15a"), c
+            assert e.date == "2026-12-15", c
         for c, e in rec["cbm"].item_counts.items():
             # Never read on the device: source-derived ONLY, and it must say so.
             assert e.basis == ("source-derived",), c
@@ -674,14 +684,11 @@ class TestRecordedItemCounts:
             assert e.date == "2026-09-15", c
 
     @pytest.mark.parametrize("gen,tokens", [
-        ("ultimate", ("device-read", "2026-09-15", "fpga 125", "core 1.4F",
-                      "7f6fcb51", "-DU64=1", "-DDEVELOPER=0",
-                      "-DCLOCK_FREQ=66666667", "cc -E -P")),
         ("cbm", ("UNVERIFIED", "never been read", "tag 1.1.0", "7b628eb1",
                  "target/u64ii/riscv/ultimate/Makefile:226", "-DU64=2",
                  "-DCLOCK_FREQ=100000000", "-DCOMMODORE=1", "cc -E -P",
                  "STRING", "STRFUNC", "STRPASS", "ENUM", "VALUE",
-                 "7f6fcb51", "194", "Keyboard Lighting", "hide()")),
+                 "194", "Keyboard Lighting", "hide()")),
     ])
     def test_each_count_record_names_its_derivation(self, gen: str, tokens) -> None:
         source = self._mod().BASELINE_RECORDED_CATEGORY_SETS[gen].counts_source
@@ -1498,8 +1505,47 @@ class TestTableLiveModule:
 
     def test_the_u64e_needs_no_second_gate(self) -> None:
         mod = _table_live_module()
-        rec, why = mod.record_for("ultimate", c64u_allowed=False)
+        rec, why = mod.record_for(
+            "ultimate", sorted(_U64E_CATEGORIES_2026_09_12), c64u_allowed=False)
         assert rec is mod.BASELINE_RECORDED_CATEGORY_SETS["ultimate"] and why == ""
+
+    def test_the_ultimate_line_has_a_record_per_hardware_type(self) -> None:
+        """#641: generation alone does not tell the Elite from C64 Ultimate
+        hardware on Ultimate-line firmware; the category list does."""
+        mod = _table_live_module()
+        recs = mod.BASELINE_RECORDED_CATEGORY_SETS
+        for key, cats in (("ultimate", _U64E_CATEGORIES_2026_09_12),
+                          ("ultimate-c64u", _C64U_3_15A_CATEGORIES)):
+            rec, why = mod.record_for("ultimate", sorted(cats), c64u_allowed=False)
+            assert rec is recs[key] and why == "", key
+        # Without a category list the generation is ambiguous: no guess.
+        rec, why = mod.record_for("ultimate", c64u_allowed=False)
+        assert rec is None and "ambiguous" in why
+
+    @pytest.mark.parametrize("listing", [
+        [],
+        sorted(_U64E_CATEGORIES_2026_09_12 | {"Speaker Mixer"}),
+    ])
+    def test_a_tie_between_records_selects_none(self, listing) -> None:
+        """An empty listing, or one with both distinguishing stores, is
+        equally far from both Ultimate-line records: no guess, and the
+        table module says so instead of picking one or crashing."""
+        mod = _table_live_module()
+        assert mod.recorded_set_for("ultimate", listing) is None
+        rec, why = mod.record_for("ultimate", listing, c64u_allowed=False)
+        assert rec is None and "ambiguous" in why
+
+    def test_a_drifted_listing_still_selects_its_nearest_record(self) -> None:
+        """A new store on a known device must surface as a diff, not as
+        'no record'."""
+        mod = _table_live_module()
+        recs = mod.BASELINE_RECORDED_CATEGORY_SETS
+        drifted = sorted(_C64U_3_15A_CATEGORIES | {"Brand New Store"})
+        rec, _ = mod.record_for("ultimate", drifted, c64u_allowed=False)
+        assert rec is recs["ultimate-c64u"]
+        drifted = sorted(_U64E_CATEGORIES_2026_09_12 - {"Tape Settings"})
+        rec, _ = mod.record_for("ultimate", drifted, c64u_allowed=False)
+        assert rec is recs["ultimate"]
 
     @pytest.mark.parametrize("generation", ["unknown", None, "future-line"])
     @pytest.mark.parametrize("allowed", [False, True])
@@ -1507,7 +1553,7 @@ class TestTableLiveModule:
         rec, why = _table_live_module().record_for(generation, c64u_allowed=allowed)
         assert rec is None and "no recorded table" in why
 
-    @pytest.mark.parametrize("gen", ["ultimate", "cbm"])
+    @pytest.mark.parametrize("gen", ["ultimate", "ultimate-c64u", "cbm"])
     def test_live_totals_bucket_like_the_record(self, gen: str) -> None:
         mod = _table_live_module()
         record = mod.BASELINE_RECORDED_CATEGORY_SETS[gen]
@@ -1517,22 +1563,24 @@ class TestTableLiveModule:
         assert mod.totals_for(bumped) != dict(record.totals)
 
     @pytest.mark.parametrize("gen,reported", [
-        ("ultimate", "3.15"),
-        ("ultimate", " 3.15\n"),            # whitespace around the version
+        ("ultimate", "3.15a"),
+        ("ultimate", " 3.15a\n"),           # whitespace around the version
+        ("ultimate-c64u", "3.15a"),
         ("cbm", "1.1.0"),
     ])
     def test_firmware_version_string_matches(self, gen: str, reported: str) -> None:
         mod = _table_live_module()
         record = mod.BASELINE_RECORDED_CATEGORY_SETS[gen]
-        # The record's firmware carries a build suffix ("3.15 (fork build ...)");
+        # The record's firmware carries a build suffix ("3.15a (development build ...)");
         # only the version string is compared.
         assert " " in record.firmware
         assert mod.firmware_mismatch(record, reported) == ""
 
     @pytest.mark.parametrize("gen,reported", [
         ("ultimate", "3.16"),
-        ("ultimate", "3.15-85"),            # a build suffix the device does not report
-        ("ultimate", "3.15 (fork build 7f6fcb51)"),
+        ("ultimate", "3.15"),               # the public release, not the 3.15a build
+        ("ultimate", "3.15a-85"),           # a build suffix the device does not report
+        ("ultimate-c64u", "3.15"),
         ("cbm", "1.1.1"),
         ("cbm", None),
         ("cbm", ""),
@@ -1542,12 +1590,6 @@ class TestTableLiveModule:
         record = mod.BASELINE_RECORDED_CATEGORY_SETS[gen]
         why = mod.firmware_mismatch(record, reported)
         assert why and record.firmware in why and repr(reported).strip("'") in why
-
-    def test_the_firmware_check_documents_its_limit(self) -> None:
-        doc = _table_live_module().firmware_mismatch.__doc__ or ""
-        flat = " ".join(doc.split())
-        for token in ("version string only", "not the build", "per-category"):
-            assert token in flat, f"firmware_mismatch docstring lacks {token!r}"
 
     def test_the_module_calls_only_bodyless_gets(self) -> None:
         calls = _client_calls(_TABLE_LIVE.read_text(encoding="utf-8"))

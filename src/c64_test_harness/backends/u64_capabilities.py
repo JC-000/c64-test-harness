@@ -237,10 +237,14 @@ class DeviceCapabilities:
     #: The runner subsystem can wedge under write load (the inverse of above).
     runner_wedge_possible: bool | None
     #: ``READ_SOCKET`` accepts up to 1472 bytes and spans reply blocks.
+    #: ``None`` on Ultimate 3.15+: the version cannot tell, and no client
+    #: probe exists (it needs the Command Interface); only an override sets it.
     uci_socket_read_multiblock: bool | None
     #: UCI sockets are bounded and closed on C64 reset.
     uci_sockets_close_on_reset: bool | None
     #: ``GET /v1/machine:readmem?length=0`` answers 400 rather than 200.
+    #: ``None`` on every Ultimate 3.15+ grade until
+    #: ``Ultimate64Client.probe_readmem_zero_length()`` has asked the device.
     readmem_rejects_zero_length: bool | None
 
     def __post_init__(self) -> None:
