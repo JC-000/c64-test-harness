@@ -164,6 +164,7 @@ entry was verified against the code that performs the write (the
 | `$00F0-$00F2` | 3 | `bridge_ping._emit_poll_rx` | 6510-side (not a host write): RxEvent poll counters — $F0/$F1 inner 16-bit counter, $F2 outer — written by the emitted routine while it polls the CS8900a | hardcoded |
 | `$00F0-$00F5` | 6 | `tod_timer.build_* (ZP_CUR_LO..ZP_RAW)`, `bridge_ping._emit_tod_* helpers` | 6510-side (not a host write): CIA1 TOD poll scratch — $F0/$F1 elapsed tenths, $F2/$F3 deadline, $F4 BCD ones-digit, $F5 raw BCD seconds; released when the poll loop completes, before any frame read in the same JSR | hardcoded |
 | `$00FB-$00FC` | 2 | `bridge_ping._emit_tx_frame`, `bridge_ping._emit_read_frame` | 6510-side (not a host write): pointer for the CS8900a frame copy loops, used as ($FB),Y; past 256 bytes the TX loop also does INC $FC, leaving $FC past the last whole page | hardcoded |
+| `$00FE` † | 1 | `execute.run_prg_via_sys` | reset sentinel (#633): one byte planted before the reset and polled until the KERNAL RAM test clears it; the write carries override=; the KERNAL's RAM test zeroes zero page, so the previous value is not written back | hardcoded |
 | `$0277-$0280` | 10 | `uci_network._execute_uci_routine`, `backends.ultimate64.Ultimate64Transport.inject_keys`, `backends.ultimate64_client.Ultimate64Client.send_text` | KERNAL KEYD — 10-byte keyboard buffer receiving "SYS<addr>\r" or injected text | KERNAL-mandated (keybuf_addr= on U64 transport) |
 | `$0314-$0315` | 2 | `sid_player.stop_sid_vice` | RAM IRQ vector (CINV) restored to $EA31; the installer stub also patches it from 6502 code | hardcoded |
 | `$0334-$0338` | 5 | `execute.jsr` | JSR addr / NOP / NOP trampoline; checkpoint at +3 | scratch_addr= |
@@ -185,7 +186,7 @@ entry was verified against the code that performs the write (the
 | `$C500-$CAC1` | 1474 | `uci_network.uci_socket_read (max_len > 253) / build_socket_read(multi_block=True)` | multi-block READ_SOCKET reply: 2-byte header plus up to 1472 payload bytes, stored across Data More blocks (issue #420) | result_addr= on build_socket_read; hardcoded in uci_socket_read |
 | `$CF00-$CF03` | 4 | `tests/test_vice_core.py::_restore_basic (also scripts/vice_keyecho_probe.py + scripts/vice_stall_probe.py)` | CLI; JMP ($A002) stub warm-starting BASIC (rebuilds SP) before every screen/keyboard test — test-suite scratch, not library | hardcoded |
 
-† *transient* — the prior contents are written back afterwards (best-effort for the liveness probe: only on success; for probe_u64's write check, ProbeResult.scratch_restored reports whether it was). It does NOT mean the span is safe to execute from while the operation runs: the REU window is filled by REC DMA with the CPU live and `MemoryPolicy` cannot see that fill; on hardware `extract_reu_contents` warns when the policy declares RAM inside it (on VICE it parks the CPU outside the window instead; #514). Declared like every other write, but not withheld by `MemoryArbiter` by default.
+† *transient* — the prior contents are written back afterwards, or wiped by the machine reset that follows (the #633 reset sentinel at `$FE`) (best-effort for the liveness probe: only on success; for probe_u64's write check, ProbeResult.scratch_restored reports whether it was). It does NOT mean the span is safe to execute from while the operation runs: the REU window is filled by REC DMA with the CPU live and `MemoryPolicy` cannot see that fill; on hardware `extract_reu_contents` warns when the policy declares RAM inside it (on VICE it parks the CPU outside the window instead; #514). Declared like every other write, but not withheld by `MemoryArbiter` by default.
 <!-- END HARNESS_SCRATCH TABLE -->
 
 Reading the table:
@@ -218,7 +219,8 @@ Reading the table:
   WARNING, hence *transient*.  Hold the device's `DeviceLock` while it
   runs.
 * *Transient* is a narrow promise: the prior bytes are written back
-  afterwards.  It does **not** mean the span is safe to execute from
+  afterwards, or wiped by the machine reset that follows (the #633
+  reset sentinel at `$FE`).  It does **not** mean the span is safe to execute from
   while the operation runs.  The REU staging window is the sharp case:
   `extract_reu_contents` fills `$0800-$87FF` by REC DMA — the host only
   programs `$DF01-$DF0A`, so `MemoryPolicy` never sees the clobber —
