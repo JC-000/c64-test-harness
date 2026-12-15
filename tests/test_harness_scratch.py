@@ -265,6 +265,9 @@ _TRANSIENT_OWNERS = (
     "backends.ultimate64_probe.probe_u64",
     "backends.ultimate64_probe.liveness_probe",
     "snapshot.extract_reu_contents",
+    # #633: the reset sentinel at $FE, planted before the reset; the KERNAL
+    # RAM test zeroes it, so it is declared but not withheld from allocation.
+    "execute.run_prg_via_sys",
 )
 _NON_TRANSIENT_STARTS = [
     # $00F0 and $00FB are the 6510-side zero-page scratch (#437): written
@@ -299,9 +302,10 @@ class TestTransientFlag:
         # Owner-set pinning alone misses a second transient entry under a
         # known owner at a new start.  Pin the exact (start, end-exclusive)
         # spans: probe_u64 write check $0334-$033B (#241), liveness probe
-        # $0334-$03B3 and REU staging $0800-$87FF.
+        # $0334-$03B3, REU staging $0800-$87FF and the run_prg_via_sys reset
+        # sentinel $00FE (#633).
         spans = sorted((r.start, r.end) for r in HARNESS_SCRATCH if r.transient)
-        assert spans == [(0x0334, 0x033C), (0x0334, 0x03B4), (0x03C0, 0x03C3),
+        assert spans == [(0x00FE, 0x00FF), (0x0334, 0x033C), (0x0334, 0x03B4), (0x03C0, 0x03C3),
                          (0x0800, 0x8800)]
 
     def test_every_start_in_the_list_is_covered_by_this_test(self) -> None:
