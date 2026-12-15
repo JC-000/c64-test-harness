@@ -44,9 +44,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *Who is affected:* callers that extract REU contents on hardware, directly
     or through `extract_snapshot(..., include_reu=True)`, while a program is
     running that writes in the window. Bring the machine to an idle state
-    first: `reset()`, wait for the new `READY.`, then settle 2 s (on an
-    Ultimate 64 Elite, over 13 resets, the last change in `$0800-$0810` was
-    2.35 s after the reset call and nothing changed in the 12 s after it), or
+    first: `reset()`, wait for the new `READY.`, then settle about 5 s (the U64
+    has been observed to zero `$0801/$0802` 2-5 s after the banner, #216; on
+    an Ultimate 64 Elite, a 3.15a development build based on upstream master,
+    non-zero bytes written right after the new `READY.` were zeroed at 2.33 s
+    after the reset call when written before that instant, 3 of 10 resets,
+    and 13 later writes never changed in 10 s; an earlier n=13 sampling that
+    pre-set the bytes before the reset could not have seen a same-value
+    write; nothing is established for other firmware), or
     pass `check_stable=False` (`extract_snapshot(..., reu_check_stable=False)`,
     new, default `True`) to keep the old behaviour. A passing check does not
     prove the capture clean (a slow or same-value writer slips through). The

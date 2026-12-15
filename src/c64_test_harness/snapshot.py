@@ -294,9 +294,9 @@ class REUExtractUnstableError(RuntimeError):
             f"program is writing inside ${_REU_STAGING_BASE:04X}-"
             f"${_REU_STAGING_BASE + _REU_STAGING_SIZE - 1:04X}. Bring the "
             "machine to an idle state (reset, wait for the new READY. "
-            "prompt, then settle 2 s: measured on an Ultimate 64 Elite, n=13) "
-            "before the extract, or pass check_stable=False to accept the "
-            "risk."
+            "prompt, then settle about 5 s: the U64 has been observed to "
+            "zero $0801/$0802 2-5 s after the banner, issue #216) before "
+            "the extract, or pass check_stable=False to accept the risk."
         )
 
 
@@ -753,10 +753,17 @@ def extract_reu_contents(
     window has been restored (to the bytes stashed before the extract: a
     running program's own writes to the window during the extract are
     rewound, as before).  A short second read is a ``RuntimeError`` like a
-    short first read.  Reset first and let the machine idle: on that
-    device, over 13 resets, the last change in ``$0800-$0810`` came 2.35 s
-    after the reset call (at the banner) and nothing changed in the 12 s
-    after it, so reset, wait for the new ``READY.``, then settle 2 s.  The
+    short first read.  Reset first and let the machine idle: reset, wait for
+    the new ``READY.``, then settle about 5 s, because the U64 has been
+    observed to zero ``$0801/$0802`` 2-5 s after the banner (#216).  On an
+    Ultimate 64 Elite (a 3.15a development build based on upstream master)
+    a run that wrote non-zero bytes right after the new ``READY.`` and
+    sampled them for 10 s (n=10 resets) saw them zeroed at 2.33 s after the
+    reset call when written before that instant (3 of 10) and unchanged
+    otherwise, and six later writes (+0.5, +1.5, +3 s) never changed; an
+    earlier n=13 sampling of ``$0800-$0810`` that pre-set the bytes before
+    the reset could not have seen a write of the same value.  That says
+    nothing about other firmware.  The
     check **cannot prove** the capture clean when the reads agree: a writer
     slower than the gap between the two reads, or one that writes the same
     value, slips through, and a write that lands between the DMA and the
