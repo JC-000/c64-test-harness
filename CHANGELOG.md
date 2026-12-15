@@ -310,6 +310,20 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- **Mouse events on the firmware input route** (issue #605,
+  `backends/ultimate64_input.py`). `send_input_events` no longer refuses
+  `mouse` events locally (they raised `ValueError` before): new
+  `client.mouse_press` / `mouse_release` / `mouse_tap` / `mouse_move` /
+  `mouse_wheel` / `mouse_path`, builders `mouse_buttons_event` /
+  `mouse_move_event` / `mouse_wheel_event` / `mouse_path_event`, read-back
+  helpers `mouse_position_delta`, `decode_cia_mouse_buttons`,
+  `mouse_inputs_held`, `mouse_pending`, and constants `MOUSE_*`. Measured on
+  an Ultimate 64 Elite and C64 Ultimate hardware (3.15a development builds
+  based on upstream master, defaults): the virtual mouse is on control port 1;
+  `left` / `right` / `middle` pull fire / up / down; POT reads
+  `(2 * position) & $7F`, Y inverted, one position that `release_all` does not
+  reset (compare changes, not values); the POST answers before the queue
+  drains (`mouse.pending`). Callers that relied on the refusal: none known.
 - **Device time zone helpers and a guarded flash save of the zone** (issue
   #631, `backends/ultimate64_time.py`, 14 root exports). `get_time_zone`,
   `set_time_zone` (validated against the device's own list) and the

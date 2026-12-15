@@ -36,11 +36,13 @@ device rows stand behind what is called *measured* below:
   held key shown in the state until released; tapped keys typed at the
   BASIC prompt.  The port-specific tests ran and were not skipped.
 
-Still not measured: the C64 Ultimate; any released firmware build
-(``v3.15`` / ``v3.15a`` as shipped); swapped ports; mouse events; the width
-or latency of a tap as the C64 sees it; a running program reading the
-ports; a build without the route (what it answers stays source-read); a
-reset releasing the holds; and ``/Temp`` across a POST.
+Mouse events were measured separately (2026-12-15, see "Mouse" below).
+
+Still not measured: any released firmware build (``v3.15`` / ``v3.15a`` as
+shipped); swapped ports; the width or latency of a tap as the C64 sees it;
+a running program reading the ports; a build without the route (what it
+answers stays source-read); a reset releasing the holds; and ``/Temp``
+across a POST.
 
 Measured:
 
@@ -99,10 +101,83 @@ What the source says, for a caller:
 * ``Joystick Swapper`` (``U64 Specific Settings``) decides where an event
   lands: by upstream's account, on ``Swapped`` a port 2 press reads back as
   port 1.  The harness does not change it.
-* ``mouse`` events exist on the route and are **refused locally** for now:
-  they attach a virtual 1351 to port 1 and drive the POT lines, which needs
-  its own measurement first (#605).  Adding them is one more entry in
-  ``_EVENT_VALIDATORS``.
+* ``mouse`` events: see "Mouse" below.
+
+**Mouse** (``mouse_buttons_event`` / ``mouse_move_event`` /
+``mouse_wheel_event`` / ``mouse_path_event``).  The route drives a virtual
+1351-style mouse on **control port 1**.  Source-read (``route_input.cc``,
+``input_api.h``, ``rest_mouse_queue.h``, ``usb_hid.cc`` under upstream
+master ``software/``) and measured on an Ultimate 64 Elite and on C64
+Ultimate hardware, both on a 3.15a development build based on upstream
+master, 2026-12-15, defaults for every mouse setting (``Mouse Mode``
+``Mouse``, ``Mouse Sensitivity`` 8, ``Mouse Acceleration`` ``Off``,
+``Paddle Override`` ``Enabled``, ``Joystick Swapper`` ``Normal``), one full
+row set per device plus a second set of extra rows (wheel, path timing,
+settle), the two devices giving identical rows:
+
+* An event does exactly one thing: ``inputs`` + ``transition`` (buttons),
+  ``move`` (one step, ``x`` and/or ``y``, -127..127), ``wheel``
+  (``vertical`` and/or ``horizontal`` detents, -64..64, not both zero) or
+  ``path`` (1..256 ``[x, y]`` steps, with optional ``interval_ms``
+  20..1000, default 20).  The firmware answers 400 to anything else; the
+  harness refuses the same locally.  Not counted locally: a body over
+  1024 JSON values (about 330 path steps) and a batch needing more than
+  the 1024-report queue (HTTP 429); both are the firmware's answers.
+* **Position.**  The mouse is relative.  ``move`` x / y add to one
+  position kept by the firmware, and the SID POT registers read
+  ``(2 * position) & $7F``: even values, ``$00..$7E``, wrapping every 64
+  counts (``x`` +1 -> POT X +2; -5 from 0 -> ``$76``).  POT Y runs the
+  other way: ``y`` +1 lowers POT Y by 2.  A path of five ``[3, 1]`` steps
+  moved POT X by 30 and POT Y by -10.  By source and the rows, the
+  position is **not reset** by ``release_all``, by detaching, or by a new
+  session: it is one value shared by every mouse and every caller, so a
+  test must read before and after and compare the *change*
+  (:func:`mouse_position_delta`), never an absolute value.
+* **Attach and detach.**  The first mouse event (a button tap included)
+  attaches the mouse: the state shows ``mouse.attached`` true.
+  ``release_all`` detaches it and releases its buttons; a detached port
+  reads POT ``$FF``/``$FF`` and the position is kept for the next attach.
+  ``release_all`` also drops what a joystick press on port 1 holds, as it
+  always did.
+* **Buttons** are lines of control port 1, on the CIA like a joystick:
+  ``left`` -> fire (``$DC01`` bit 4, ``$EF``), ``right`` -> up (bit 0,
+  ``$FE``), ``middle`` -> down (bit 1, ``$FD``); all three read ``$EC``.
+  They show in ``mouse.inputs`` and **not** in the ``joysticks`` list of the
+  state, which keeps listing only what the joystick events hold.  A mouse
+  button and a joystick press on the same line are ORed: with ``fire``
+  (joystick) and ``left`` (mouse) both down, releasing the joystick
+  ``fire`` left ``$DC01`` at ``$EF``.  Port 2 read ``$FF`` and POT
+  ``$FF``/``$FF`` throughout.
+* **The POST answers early.**  Mouse events are queued; a button press
+  answered with ``mouse.inputs`` still empty, and the state GET showed the
+  button once ``mouse.pending`` was 0 (Elite, 2026-12-15).  Read the state
+  after the queue drained.
+* **Taps.**  A tap attaches the mouse and, like a joystick tap, is not
+  visible to host polling.
+* **Timing.**  Reports go out at least 20 ms apart, in order: a 50-step
+  path answered ``mouse.pending`` 50 and was at 0 within about a second; a
+  ten-step path at ``interval_ms`` 100 took about 0.95 s.  Wait for
+  ``mouse.pending`` to reach 0 (:func:`mouse_pending`) before reading POT.
+  The POT register read back unchanged for settle 0.0, 0.01, 0.02, 0.05 and
+  0.1 s after the last report; :func:`read_joystick_pots` keeps its 0.1 s
+  default, and nothing shorter is claimed for the case where the position
+  changes during the settle.
+* **Wheel.**  With ``Mouse Mode`` ``Mouse`` the wheel moves the pointer, not
+  a button: one vertical detent moved POT Y by +40 (20 counts, the
+  opposite sense to ``move`` ``y``), two moved it by +80; one horizontal
+  detent moved POT X by -32.  The sizes follow ``Mouse Wheel
+  Sensitivity`` / ``Wheel Direction`` and the mode; only the default was
+  measured, so treat a wheel as "moves the pointer" and read the result.
+* **Settings** (source-read; only the defaults were measured and nothing
+  was changed): ``Mouse Sensitivity`` scales ``move`` and ``path`` counts
+  (8 is one pointer count per unit, 1 an eighth, 16 two); ``Mouse Mode``
+  decides whether motion moves the pointer or types cursor keys;
+  ``Mouse Acceleration`` applies as for a USB mouse; ``Joystick Swapper``
+  is not known to move the mouse off port 1 (not measured).
+* **The 1351 caveat.**  :func:`decode_pot_buttons` reads ``fire2`` /
+  ``fire3`` from the POT lines; with a mouse attached those lines carry
+  positions and decode to nonsense.  Conversely a mouse on port 1 leaves
+  ``fire2`` / ``fire3`` meaningless there until ``release_all``.
 
 A build without the route answers a 404 that does not carry the REST API's
 JSON envelope, and the client raises ``Ultimate64RouteUnavailableError``
@@ -138,14 +213,29 @@ __all__ = [
     "JOYSTICK_CIA_INPUTS",
     "KEYBOARD_INPUTS",
     "KEYBOARD_MAX_INPUTS",
+    "MOUSE_BUTTONS",
+    "MOUSE_CIA_LINES",
+    "MOUSE_MAX_MOTION",
+    "MOUSE_MAX_DETENTS",
+    "MOUSE_MAX_PATH_STEPS",
+    "MOUSE_MIN_PATH_INTERVAL_MS",
+    "MOUSE_MAX_PATH_INTERVAL_MS",
     "JoystickCiaRead",
     "joystick_event",
     "keyboard_event",
+    "mouse_buttons_event",
+    "mouse_move_event",
+    "mouse_wheel_event",
+    "mouse_path_event",
     "release_all_event",
     "validate_input_events",
     "encode_input_events",
     "parse_input_state",
     "joystick_inputs_held",
+    "mouse_inputs_held",
+    "mouse_pending",
+    "mouse_position_delta",
+    "decode_cia_mouse_buttons",
     "input_session",
     "input_release_all_or_reset",
     "decode_cia_joystick",
@@ -192,6 +282,23 @@ KEYBOARD_INPUTS: tuple[str, ...] = (
     "1", "arrow_left", "ctrl", "2", "space", "commodore", "q", "run_stop",
     "restore",
 )
+
+#: ``INPUT_API_MOUSE_BUTTON_MAP`` (the names the route takes).
+MOUSE_BUTTONS: tuple[str, ...] = ("left", "right", "middle")
+
+#: Which control-port-1 line each mouse button pulls (measured, see the
+#: module docstring): the CIA names of :data:`JOYSTICK_CIA_INPUTS`.
+MOUSE_CIA_LINES: dict[str, str] = {"left": "fire", "right": "up", "middle": "down"}
+
+#: ``INPUT_API_MAX_MOUSE_MOTION``: counts per axis in one ``move`` or path step.
+MOUSE_MAX_MOTION = 127
+#: ``INPUT_API_MAX_MOUSE_DETENTS``: detents per axis in one ``wheel`` event.
+MOUSE_MAX_DETENTS = 64
+#: ``INPUT_API_MAX_MOUSE_PATH_STEPS``.
+MOUSE_MAX_PATH_STEPS = 256
+#: ``INPUT_API_MIN_`` / ``INPUT_API_MAX_MOUSE_PATH_INTERVAL_MS``.
+MOUSE_MIN_PATH_INTERVAL_MS = 20
+MOUSE_MAX_PATH_INTERVAL_MS = 1000
 
 _CIA1_PRA = 0xDC00   # control port 2 (and the keyboard row select)
 _CIA1_DDRA = 0xDC02
@@ -280,6 +387,98 @@ def keyboard_event(inputs: Iterable[str], transition: str) -> dict:
     return {"kind": "keyboard", "inputs": names, "transition": transition}
 
 
+def _int_in(value: Any, what: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"{what} must be an integer {low}..{high}, got {value!r}")
+    return value
+
+
+def mouse_buttons_event(inputs: Iterable[str], transition: str) -> dict:
+    """One ``mouse`` button event: names from :data:`MOUSE_BUTTONS`.
+
+    *transition* is ``press``, ``release`` or ``tap``.  The buttons are
+    lines of control port 1 (``left`` fire, ``right`` up, ``middle`` down;
+    measured, see the module docstring).  The first mouse event of any kind
+    attaches the route's mouse.
+    """
+    return {
+        "kind": "mouse",
+        "inputs": _names(inputs, "mouse", MOUSE_BUTTONS, len(MOUSE_BUTTONS)),
+        "transition": _transition(transition),
+    }
+
+
+def mouse_move_event(x: int | None = None, y: int | None = None) -> dict:
+    """One ``mouse`` ``move``: relative counts, -127..127 per axis.
+
+    Give *x* and/or *y*; at least one is required and only those given are
+    sent.  Positive *x* is right, positive *y* is down.  The firmware adds
+    the counts to one shared position and the SID POT registers show it as
+    ``(2 * position) & $7F`` (POT Y falls as *y* grows); see the module
+    docstring.
+    """
+    move: dict[str, int] = {}
+    if x is not None:
+        move["x"] = _int_in(x, "move x", -MOUSE_MAX_MOTION, MOUSE_MAX_MOTION)
+    if y is not None:
+        move["y"] = _int_in(y, "move y", -MOUSE_MAX_MOTION, MOUSE_MAX_MOTION)
+    if not move:
+        raise ValueError("a mouse move needs x or y")
+    return {"kind": "mouse", "move": move}
+
+
+def mouse_wheel_event(vertical: int | None = None, horizontal: int | None = None) -> dict:
+    """One ``mouse`` ``wheel`` turn: whole detents, -64..64 per wheel.
+
+    At least one wheel must turn (a zero for both is refused, as by the
+    firmware).  What a detent does depends on ``Mouse Mode`` and the wheel
+    settings; at the defaults it moves the pointer (module docstring).
+    """
+    wheel: dict[str, int] = {}
+    if vertical is not None:
+        wheel["vertical"] = _int_in(vertical, "wheel vertical", -MOUSE_MAX_DETENTS, MOUSE_MAX_DETENTS)
+    if horizontal is not None:
+        wheel["horizontal"] = _int_in(horizontal, "wheel horizontal", -MOUSE_MAX_DETENTS, MOUSE_MAX_DETENTS)
+    if not wheel or not any(wheel.values()):
+        raise ValueError("a mouse wheel event must turn at least one wheel")
+    return {"kind": "mouse", "wheel": wheel}
+
+
+def mouse_path_event(steps: Iterable[Sequence[int]], interval_ms: int | None = None) -> dict:
+    """One ``mouse`` ``path``: 1..256 ``[x, y]`` steps, replayed in order.
+
+    Each step is a pair of integers -127..127.  *interval_ms* (20..1000,
+    the firmware's default is 20) is the time between steps; ``None`` leaves
+    it out.  The call returns at once and the reports play out afterwards
+    (``mouse.pending`` in the state counts what is left).
+    """
+    if isinstance(steps, (str, bytes, Mapping)) or not isinstance(steps, Iterable):
+        raise ValueError(f"path steps must be a list of [x, y] pairs, got {steps!r}")
+    listed = list(steps)
+    if not 1 <= len(listed) <= MOUSE_MAX_PATH_STEPS:
+        raise ValueError(
+            f"path must contain 1..{MOUSE_MAX_PATH_STEPS} steps, got {len(listed)}"
+        )
+    path: list[list[int]] = []
+    for index, step in enumerate(listed):
+        if (
+            isinstance(step, (str, bytes, Mapping))
+            or not isinstance(step, Sequence)
+            or len(step) != 2
+        ):
+            raise ValueError(f"path[{index}] must be an [x, y] pair, got {step!r}")
+        path.append([
+            _int_in(step[0], f"path[{index}] x", -MOUSE_MAX_MOTION, MOUSE_MAX_MOTION),
+            _int_in(step[1], f"path[{index}] y", -MOUSE_MAX_MOTION, MOUSE_MAX_MOTION),
+        ])
+    event: dict[str, Any] = {"kind": "mouse", "path": path}
+    if interval_ms is not None:
+        event["interval_ms"] = _int_in(
+            interval_ms, "interval_ms", MOUSE_MIN_PATH_INTERVAL_MS, MOUSE_MAX_PATH_INTERVAL_MS
+        )
+    return event
+
+
 def release_all_event() -> dict:
     """The ``release_all`` event: drop everything the route is holding."""
     return {"kind": "release_all"}
@@ -306,11 +505,35 @@ def _validate_release_all(event: Mapping[str, Any]) -> dict:
     return release_all_event()
 
 
-def _refuse_mouse(event: Mapping[str, Any]) -> dict:
-    raise ValueError(
-        "mouse events are not sent by the harness yet: the route's virtual "
-        "mouse drives control port 1's POT lines and has not been measured (#605)"
-    )
+def _validate_mouse(event: Mapping[str, Any]) -> dict:
+    _only_keys(event, ("kind", "inputs", "transition", "move", "wheel", "path", "interval_ms"))
+    forms = [name for name in ("inputs", "move", "wheel", "path") if name in event]
+    if len(forms) != 1:
+        raise ValueError(
+            "a mouse event needs exactly one of 'inputs', 'move', 'wheel' or 'path'"
+        )
+    form = forms[0]
+    if form != "inputs" and "transition" in event:
+        raise ValueError("'transition' is only valid with 'inputs' in a mouse event")
+    if form != "path" and "interval_ms" in event:
+        raise ValueError("'interval_ms' is only valid with 'path' in a mouse event")
+    if form == "inputs":
+        if "transition" not in event:
+            raise ValueError("a mouse buttons event needs 'transition'")
+        return mouse_buttons_event(event["inputs"], event["transition"])
+    if form == "path":
+        return mouse_path_event(event["path"], event.get("interval_ms"))
+    body = event[form]
+    axes = ("x", "y") if form == "move" else ("vertical", "horizontal")
+    if not isinstance(body, Mapping):
+        raise ValueError(f"mouse {form!r} must be an object, got {body!r}")
+    for key in body:
+        if key not in axes:
+            raise ValueError(
+                f"unknown field {key!r} in a mouse {form!r}; allowed: {', '.join(axes)}"
+            )
+    build = mouse_move_event if form == "move" else mouse_wheel_event
+    return build(body.get(axes[0]), body.get(axes[1]))
 
 
 #: Event kind -> validator returning the event as it is sent.  A new kind is
@@ -319,7 +542,7 @@ _EVENT_VALIDATORS: dict[str, Callable[[Mapping[str, Any]], dict]] = {
     "joystick": _validate_joystick,
     "keyboard": _validate_keyboard,
     "release_all": _validate_release_all,
-    "mouse": _refuse_mouse,
+    "mouse": _validate_mouse,
 }
 
 
@@ -345,7 +568,7 @@ def validate_input_events(events: Any) -> list[dict]:
             validator = _EVENT_VALIDATORS.get(kind) if isinstance(kind, str) else None
             if validator is None:
                 raise ValueError(
-                    f"kind must be one of joystick, keyboard, release_all; got {kind!r}"
+                    f"kind must be one of joystick, keyboard, mouse, release_all; got {kind!r}"
                 )
             checked.append(validator(event))
         except ValueError as exc:
@@ -399,6 +622,26 @@ def parse_input_state(state: Any) -> dict:
     if not {1, 2} <= ports:
         raise ValueError("input state does not list inputs for joystick ports 1 and 2")
     return state
+
+
+def mouse_inputs_held(state: Mapping[str, Any]) -> tuple[str, ...]:
+    """The mouse buttons a state answer lists as held (``()`` when the state
+    has no ``mouse`` member, as on a build from before the mouse existed)."""
+    mouse = parse_input_state(state).get("mouse")
+    if not isinstance(mouse, dict) or not isinstance(mouse.get("inputs"), list):
+        return ()
+    return tuple(mouse["inputs"])
+
+
+def mouse_pending(state: Mapping[str, Any]) -> int:
+    """``mouse.pending`` of a state answer: mouse reports still to be sent
+    (0 when the state has no ``mouse`` member).  Wait for 0 before reading
+    the POT registers after a ``path``, ``wheel`` or large ``move``."""
+    mouse = parse_input_state(state).get("mouse")
+    pending = mouse.get("pending") if isinstance(mouse, dict) else 0
+    if isinstance(pending, bool) or not isinstance(pending, int) or pending < 0:
+        raise ValueError(f"mouse.pending must be a non-negative integer, got {pending!r}")
+    return pending
 
 
 def joystick_inputs_held(state: Mapping[str, Any], port: int) -> tuple[str, ...]:
@@ -548,6 +791,43 @@ def decode_pot_buttons(pots: Sequence[int]) -> tuple[str, ...]:
     return tuple(
         name for name, value in zip(("fire2", "fire3"), pots) if not value & 0x80
     )
+
+
+def decode_cia_mouse_buttons(value: int) -> tuple[str, ...]:
+    """Mouse buttons held in a ``$DC01`` byte (control port 1; active-low).
+
+    ``left`` is fire (bit 4), ``right`` is up (bit 0), ``middle`` is down
+    (bit 1), measured (module docstring).  A joystick press on the same
+    line reads the same, so this names what the lines *could* be: use it
+    when no joystick input is held on port 1.
+    """
+    lines = decode_cia_joystick(value)
+    return tuple(name for name in MOUSE_BUTTONS if MOUSE_CIA_LINES[name] in lines)
+
+
+def mouse_position_delta(
+    before: Sequence[int], after: Sequence[int]
+) -> tuple[int, int]:
+    """Counts the mouse moved between two ``(potx, poty)`` readings of port 1.
+
+    Returns ``(dx, dy)`` in the sign of the ``move`` event (positive ``y``
+    is down, which *lowers* POT Y).  The POT registers hold
+    ``(2 * position) & $7F``, so a reading repeats every 64 counts: the
+    answer is the change folded into -32..31 (``dy``: -31..32, being negated), and a real move of 32 or more
+    counts in one direction cannot be told from the opposite one.  Compare
+    readings taken after ``mouse.pending`` reached 0, not absolute values:
+    the firmware keeps one position that nothing resets.  Both readings must
+    be of a *moving* mouse, not the detached ``$FF`` / ``$FF``.
+    """
+    for pots in (before, after):
+        decode_pot_buttons(pots)  # shape check: a pair of bytes
+        if tuple(pots) == (0xFF, 0xFF):
+            raise ValueError("POT $FF/$FF is a port with no mouse attached; there is no position")
+
+    def fold(first: int, second: int) -> int:
+        return ((((second >> 1) - (first >> 1)) + 32) & 0x3F) - 32
+
+    return fold(before[0], after[0]), -fold(before[1], after[1])
 
 
 @dataclass(frozen=True)
