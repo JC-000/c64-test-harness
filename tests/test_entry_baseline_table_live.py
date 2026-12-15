@@ -110,7 +110,8 @@ def record_for(
         if generation and len(recorded_set_for_candidates(generation)) > 1:
             return None, (
                 f"ambiguous: generation {generation!r} has several records "
-                f"and the device's category list {sorted(categories or [])!r} "
+                f"and the device's category list "
+                f"({sorted(categories) if categories is not None else 'no category listing'}) "
                 f"does not pick one"
             )
         return None, f"no recorded table for generation {generation!r}"
