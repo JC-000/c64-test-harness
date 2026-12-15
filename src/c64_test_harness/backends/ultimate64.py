@@ -374,9 +374,10 @@ class Ultimate64Transport(HardwareTransportBase):
 
         A send or barrier failure on a **reused** connection is retried
         once on a fresh connection before falling back (issue #223).
-        Firmware from fdb521a5 on (v3.15 and the U64E's fork; v3.14d and
-        the C64U's 1.1.0 have no socket timeout) closes a SocketDMA
-        connection idle for >1 s, and a DMAWRITE written into that closed
+        Firmware from fdb521a5 on sets a 1 s socket timeout (v3.14d and
+        the C64U's 1.1.0 have none): a 3.15 build closed a SocketDMA
+        connection idle for >1 s (two 3.15a development builds did not,
+        #647), and a DMAWRITE written into that closed
         socket is never read, so the barrier fails with "closed by peer"
         and the DMA was not applied (U64E fw 3.15, 2026-09-05: 50/50
         barrier failures at a 1.5 s inter-write gap, 0/50 at 0.2 s, idle
