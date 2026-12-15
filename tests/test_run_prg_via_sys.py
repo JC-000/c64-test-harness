@@ -53,6 +53,7 @@ class _ReflectingTransport(MockTransport):
     #: machine (sentinel intact, jiffy running) after ``reset()`` -- the
     #: KERNAL RAM test on a real device (#633).  0 = boots at once.
     boot_polls = 0
+    watch_window_reads = 0
 
     def reset(self, *a, **k):
         super().reset(*a, **k)
@@ -67,6 +68,7 @@ class _ReflectingTransport(MockTransport):
 
     def read_memory(self, addr, length):
         if addr == 0x00A0 and length == 0x5F:
+            self.watch_window_reads += 1
             return _boot_window(self, (self.memory.get(0xFE) or [0])[0])
         return super().read_memory(addr, length)
 
@@ -76,7 +78,11 @@ def _boot_window(t, sentinel: int) -> bytes:
 
     Pre-reset (``boot_polls`` polls after the reset call): jiffy running,
     sentinel as planted -- the old machine, old prompt still on screen.
-    After the RAM test: sentinel cleared, jiffy counting again after CINT."""
+    After the RAM test: sentinel cleared, jiffy counting again after CINT.
+
+    The KERNAL's UDTIM increments the *low* byte ``$A2`` first, so on a real
+    machine ``$A0`` and ``$A1`` stay 0 for minutes after boot: a running
+    clock is a small non-zero ``$A2`` only."""
     left = getattr(t, "_boot_polls_left", 0)
     win = bytearray(0x5F)
     if left < 0:
@@ -87,10 +93,10 @@ def _boot_window(t, sentinel: int) -> bytes:
     elif left > 0:
         t._boot_polls_left = left - 1
         t.watch_reads_before_boot += 1
-        win[0] = 0x07
+        win[2] = 0x07
         win[0xFE - 0xA0] = sentinel
     else:
-        win[0] = 0x01
+        win[2] = 0x01
     return bytes(win)
 
 
@@ -1111,6 +1117,7 @@ def test_no_reset_plants_no_sentinel_and_reads_no_watch_window() -> None:
     t = _StalePromptTransport(screen_codes=_ready_screen())
     run_prg_via_sys(t, CC65_PRG, reset=False)
     assert all(a != 0x00FE for a, _ in t.written_memory)
+    assert t.watch_window_reads == 0, "reset=False must not poll $A0-$FE"
 
 
 class _RamTestRunningTransport(_StalePromptTransport):
@@ -1132,4 +1139,121 @@ def test_a_booted_machine_without_a_prompt_still_times_out_on_ready() -> None:
     t = _ReflectingTransport(screen_codes=[32] * 1000)   # reset done, no READY.
     with pytest.raises(TimeoutError, match="did not reach READY"):
         run_prg_via_sys(t, CC65_PRG, boot_timeout=0.5)
+    assert not t.injected_keys
+
+
+# --- #633: the sentinel write under a MemoryPolicy ---------------------------
+
+class _PolicyTransport(_ReflectingTransport):
+    """A fake that enforces ``memory_policy`` the way the real transports do."""
+
+    def __init__(self, *a, policy=None, **k):
+        super().__init__(*a, **k)
+        self.memory_policy = policy
+
+    def write_memory(self, addr, data, *, override=None):
+        if self.memory_policy is not None:
+            self.memory_policy.check_write(addr, len(data), override=override)
+        super().write_memory(addr, data, override=override)
+
+
+def test_reset_sentinel_write_is_not_refused_by_a_deny_policy() -> None:
+    from c64_test_harness.memory_policy import MemoryPolicy, UnknownPolicy
+
+    t = _PolicyTransport(
+        screen_codes=_ready_screen(),
+        policy=MemoryPolicy(unknown=UnknownPolicy.DENY),
+    )
+    # Before this change the sentinel write raised here, before the reset.
+    # (Whatever the body write does under DENY is the same as before.)
+    try:
+        run_prg_via_sys(t, CC65_PRG)
+    except Exception:
+        pass
+    assert t.reset_calls, "the sentinel write was refused before the reset"
+    assert any(a == 0x00FE for a, _ in t.written_memory)
+
+
+def test_reset_sentinel_write_does_not_warn_under_a_warn_policy() -> None:
+    import warnings
+    from c64_test_harness.memory_policy import MemoryPolicy, UnknownPolicy
+
+    class _Recording(_PolicyTransport):
+        warned_addrs: list = []
+
+        def write_memory(self, addr, data, *, override=None):
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                super().write_memory(addr, data, override=override)
+            if addr == 0x00FE and w:
+                self.warned_addrs.append(str(w[0].message))
+
+    t = _Recording(
+        screen_codes=_ready_screen(),
+        policy=MemoryPolicy(unknown=UnknownPolicy.WARN),
+    )
+    t.warned_addrs = []
+    try:
+        run_prg_via_sys(t, CC65_PRG)
+    except Exception:
+        pass
+    assert any(a == 0x00FE for a, _ in t.written_memory)
+    assert t.warned_addrs == []
+
+
+# --- #633: the boot_timeout budget is split, not doubled ----------------------
+
+class _SlowBootTransport(_ReflectingTransport):
+    """Device time on the fake clock: the watch window reports 'booted' once
+    ``boot_after`` seconds have passed since the reset, and READY. is on
+    screen from ``ready_after`` seconds."""
+
+    def __init__(self, clock, *, boot_after, ready_after):
+        super().__init__(screen_codes=[32] * 1000)
+        self.clock = clock
+        self.boot_after = boot_after
+        self.ready_after = ready_after
+        self.reset_at = None
+
+    def reset(self, *a, **k):
+        self.reset_at = self.clock.now
+        super().reset(*a, **k)
+
+    def read_memory(self, addr, length):
+        if addr == 0x00A0 and length == 0x5F:
+            win = bytearray(0x5F)
+            if self.clock.now - self.reset_at >= self.boot_after:
+                win[2] = 0x01
+            else:
+                win[0xFE - 0xA0] = 0xA5
+            return bytes(win)
+        return super().read_memory(addr, length)
+
+    def read_screen_codes(self):
+        if self.clock.now - self.reset_at >= self.ready_after:
+            return _ready_screen()
+        return [32] * 1000
+
+
+def _slow_boot(monkeypatch, *, boot_after, ready_after):
+    from c64_test_harness import memory as _memory, screen as _screen
+
+    clock = _FakeClock()
+    for mod in (_execute, _memory, _screen):
+        monkeypatch.setattr(mod, "time", clock)
+    return _SlowBootTransport(clock, boot_after=boot_after, ready_after=ready_after)
+
+
+def test_ready_may_appear_late_inside_what_is_left_of_boot_timeout(monkeypatch) -> None:
+    # The boot polls use 1 s of a 10 s budget; READY. at 5 s is inside it.
+    t = _slow_boot(monkeypatch, boot_after=1.0, ready_after=5.0)
+    assert run_prg_via_sys(t, CC65_PRG, boot_timeout=10.0, settle_after_ready=0) == 2061
+
+
+def test_ready_after_the_whole_boot_timeout_is_a_timeout(monkeypatch) -> None:
+    # boot at 1 s, READY. at 10.5 s: past the 10 s total, though within
+    # 10 s of the end of the boot polls.
+    t = _slow_boot(monkeypatch, boot_after=1.0, ready_after=10.5)
+    with pytest.raises(TimeoutError, match="did not reach READY"):
+        run_prg_via_sys(t, CC65_PRG, boot_timeout=10.0, settle_after_ready=0)
     assert not t.injected_keys

@@ -321,6 +321,16 @@ HARNESS_SCRATCH: tuple[ScratchRegion, ...] = (
         configurable="hardcoded",
     ),
     ScratchRegion(
+        0x00FE, 0x00FF,
+        owner="execute.run_prg_via_sys",
+        purpose="reset sentinel (#633): one byte planted before the reset "
+                "and polled until the KERNAL RAM test clears it; the write "
+                "carries override=; the KERNAL's RAM test zeroes zero "
+                "page, so the previous value is not written back",
+        configurable="hardcoded",
+        transient=True,
+    ),
+    ScratchRegion(
         0x0277, 0x0281,
         owner="uci_network._execute_uci_routine, "
               "backends.ultimate64.Ultimate64Transport.inject_keys, "
