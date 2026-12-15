@@ -58,7 +58,9 @@ def render_table(regions: tuple[ScratchRegion, ...] = HARNESS_SCRATCH) -> str:
     if any_transient:
         lines.append("")
         lines.append(
-            "† *transient* — the prior contents are written back afterwards "
+            "† *transient* — the prior contents are written back afterwards, or "
+            "wiped by the machine reset that follows (the #633 reset sentinel "
+            "at `$FE`) "
             "(best-effort for the liveness probe: only on success; for "
             "probe_u64's write check, ProbeResult.scratch_restored reports "
             "whether it was). It does "

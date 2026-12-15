@@ -210,7 +210,8 @@ class ScratchRegion:
     dotted path of the writer; ``configurable`` names the kwarg or
     constant that moves the address (``"hardcoded"`` when nothing
     does).  ``transient`` means the prior contents are written back
-    afterwards — nothing more.  It does NOT mean the span is safe to
+    afterwards, or wiped by the machine reset that follows (the #633
+    reset sentinel at ``$FE``) — nothing more.  It does NOT mean the span is safe to
     execute from while the operation runs (the REU staging window is
     filled by REC DMA with the CPU live, and the liveness probe only
     restores on success), and it does not undo side effects of code

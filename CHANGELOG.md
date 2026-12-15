@@ -34,7 +34,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     sentinel reads back as zero and the jiffy clock (`$A0-$A2`) is running.
     It makes one extra one-byte write before the reset (declared as a transient
     `HARNESS_SCRATCH` entry; it carries an `override=` reason so a `MemoryPolicy`
-    neither warns nor refuses it) and polls the `$A0-$FE` window
+    does not refuse it; the override is logged at WARNING under a non-permissive
+    policy) and polls the `$A0-$FE` window
     (95 bytes, every 50 ms) while waiting. On timeout it still raises
     `TimeoutError`; the message now says the reset had not finished when that
     was the cause. The boot wait is bounded by `boot_timeout` as before, and a reset

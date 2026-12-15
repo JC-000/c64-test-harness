@@ -186,7 +186,7 @@ entry was verified against the code that performs the write (the
 | `$C500-$CAC1` | 1474 | `uci_network.uci_socket_read (max_len > 253) / build_socket_read(multi_block=True)` | multi-block READ_SOCKET reply: 2-byte header plus up to 1472 payload bytes, stored across Data More blocks (issue #420) | result_addr= on build_socket_read; hardcoded in uci_socket_read |
 | `$CF00-$CF03` | 4 | `tests/test_vice_core.py::_restore_basic (also scripts/vice_keyecho_probe.py + scripts/vice_stall_probe.py)` | CLI; JMP ($A002) stub warm-starting BASIC (rebuilds SP) before every screen/keyboard test — test-suite scratch, not library | hardcoded |
 
-† *transient* — the prior contents are written back afterwards (best-effort for the liveness probe: only on success; for probe_u64's write check, ProbeResult.scratch_restored reports whether it was). It does NOT mean the span is safe to execute from while the operation runs: the REU window is filled by REC DMA with the CPU live and `MemoryPolicy` cannot see that fill; on hardware `extract_reu_contents` warns when the policy declares RAM inside it (on VICE it parks the CPU outside the window instead; #514). Declared like every other write, but not withheld by `MemoryArbiter` by default.
+† *transient* — the prior contents are written back afterwards, or wiped by the machine reset that follows (the #633 reset sentinel at `$FE`) (best-effort for the liveness probe: only on success; for probe_u64's write check, ProbeResult.scratch_restored reports whether it was). It does NOT mean the span is safe to execute from while the operation runs: the REU window is filled by REC DMA with the CPU live and `MemoryPolicy` cannot see that fill; on hardware `extract_reu_contents` warns when the policy declares RAM inside it (on VICE it parks the CPU outside the window instead; #514). Declared like every other write, but not withheld by `MemoryArbiter` by default.
 <!-- END HARNESS_SCRATCH TABLE -->
 
 Reading the table:
@@ -219,7 +219,8 @@ Reading the table:
   WARNING, hence *transient*.  Hold the device's `DeviceLock` while it
   runs.
 * *Transient* is a narrow promise: the prior bytes are written back
-  afterwards.  It does **not** mean the span is safe to execute from
+  afterwards, or wiped by the machine reset that follows (the #633
+  reset sentinel at `$FE`).  It does **not** mean the span is safe to execute from
   while the operation runs.  The REU staging window is the sharp case:
   `extract_reu_contents` fills `$0800-$87FF` by REC DMA — the host only
   programs `$DF01-$DF0A`, so `MemoryPolicy` never sees the clobber —
