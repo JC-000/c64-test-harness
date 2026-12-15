@@ -95,28 +95,21 @@ Neither backend banks out I/O for host memory access — the VICE binary monitor
 
 So the RAM round-trip guarantee is `$0000–$CFFF`, color RAM `$D800–$DBFF`, and `$E000–$FFFF` — **not** the full 64 KB. `restore_snapshot` writes those three slices, then re-asserts the CPU port bytes at `$0000`/`$0001`.
 
-### SocketDMA writes are disabled pending a stability review
+### SocketDMA writes are opt-in
 
-Everything below describes the SocketDMA (TCP/64) path as implemented, and it
-is accurate as a description of the code. **It is not current operating
-procedure.** Bulk `write_memory` over SocketDMA is disabled pending a
-stability review: do not set `transport.socket_dma = True`, and do not
-re-enable it on the strength of the performance figures in this section.
-`Ultimate64Transport`'s `socket_dma` already defaults to `False`, so the
-default configuration is the correct one and nothing has to be changed to comply — this note exists so that a
-reader who finds the fast path described here does not switch it on.
+Bulk `write_memory` over SocketDMA (TCP/64) is opt-in: set
+`transport.socket_dma = True` (the default is `False`). A write must lie
+wholly within `$0000-$FFFF`.
 
-The REU restore path is the exception in the code, not in the rule:
 `Ultimate64Transport.socket_dma_reu_write` does not consult the
-`socket_dma` master switch because REU memory has no REST fallback at all. Treat a REU restore as a deliberate, supervised operation rather than
-something to reach for casually.
+`socket_dma` master switch because REU memory has no REST fallback at all.
 
 ### REU layer status (wired — issue #134)
 
 The REU layer is implemented, not just designed:
 
 - **Capture** — `extract_reu_contents(transport, size_bytes)` (also reachable via `extract_snapshot(..., include_reu=True)`) runs the 32 KB staging-window extract described under "Memory-safety contracts". It needs only the `C64Transport` read/write surface. **It runs unpaused by default and must stay that way on Ultimate hardware**: live-verified on C64U fw 1.1.0 (2026-07-21), `machine:pause` freezes the machine clock including the REC's DMA engine, so a paused extract returns stale RAM instead of REU contents. Consequence: the capture is not atomic — don't extract while the running program is actively mutating REU.
-- **Restore** — `restore_snapshot` routes `snap.reu_contents` through `Ultimate64Transport.socket_dma_reu_write(offset, data)`, which reuses the transport's **managed SocketDMA client** (the same lazily-connected, teardown-closed TCP/64 client as the `write_memory` fast path) and respects its connect-failure latch. `SocketDMAClient.reu_write` chunks transparently at 65 532 data bytes per `REUWRITE` command (the 16-bit length field covers the 3-byte 24-bit offset prefix) and finishes with an in-band `IDENTIFY` completion barrier — `REUWRITE` has no per-command ack, and without the barrier a read-back races the firmware's socket drain. The drain rate on C64U fw 1.1.0 is erratic (0.4–19 s live-measured for the same 96 KiB burst; the U64E-era ~3 s/16 MB figure does not hold there), so each command's send and the barrier's recv scale their timeouts with payload size at the worst-observed rate (the send alone was a flat 5 s until a 1 MB REUWRITE timed out on the C64U, 2026-10-09). Both barriers ride on a reused TCP/64 connection, and the firmware closes one that has been idle for >1 s (issue #223) — the client reopens it before the next command after a gap of `IDLE_RECONNECT_SECONDS` (0.8 s), so a REU restore that follows a slow RAM restore does not lose its first `REUWRITE` to a socket the device already dropped. (The transport's `DMAWRITE` bulk-`write_memory` fast path finishes with the same `IDENTIFY` barrier before its tail read-back sanity check.) Related C64U fw 1.1.0 findings: `machine:pause` freezes REC DMA (why the extract runs unpaused), and the "Ultimate DMA Service" setting reverts to Disabled on a physical power-cycle (it does survive `reboot()`), so re-enable it via `Network Settings` after power-cycling.
+- **Restore** — `restore_snapshot` routes `snap.reu_contents` through `Ultimate64Transport.socket_dma_reu_write(offset, data)`, which reuses the transport's **managed SocketDMA client** (the same lazily-connected, teardown-closed TCP/64 client as the `write_memory` fast path) and respects its connect-failure latch. `SocketDMAClient.reu_write` chunks transparently at 65 532 data bytes per `REUWRITE` command (the 16-bit length field covers the 3-byte 24-bit offset prefix) and finishes with an in-band `IDENTIFY` completion barrier — `REUWRITE` has no per-command ack, and without the barrier a read-back races the firmware's socket drain. The drain rate on C64U fw 1.1.0 is erratic (0.4–19 s live-measured for the same 96 KiB burst; the U64E-era ~3 s/16 MB figure does not hold there), so each command's send and the barrier's recv scale their timeouts with payload size at the worst-observed rate (the send alone was a flat 5 s until a 1 MB REUWRITE timed out on the C64U, 2026-10-09). Both barriers ride on a reused TCP/64 connection, and a 3.15 build closed one that had been idle for >1 s (issue #223; two 3.15a development builds did not, #647) — the client reopens it before the next command after a gap of `IDLE_RECONNECT_SECONDS` (0.8 s), so a REU restore that follows a slow RAM restore does not lose its first `REUWRITE` to a socket the device already dropped. (The transport's `DMAWRITE` bulk-`write_memory` fast path finishes with the same `IDENTIFY` barrier before its tail read-back sanity check.) Related C64U fw 1.1.0 findings: `machine:pause` freezes REC DMA (why the extract runs unpaused), and the "Ultimate DMA Service" setting reverts to Disabled on a physical power-cycle (it does survive `reboot()`), so re-enable it via `Network Settings` after power-cycling.
 - **REU enablement during restore** goes through the generation-aware `set_reu` helper (the C64U has no `"REU"` Cartridge preset; writing it raw is an HTTP 400).
 - **No fallback, no silent skip** — REU memory has no REST write or read endpoint on either generation. If the SocketDMA service is unavailable (TCP/64 refused, or the latch is set), restore raises `Ultimate64Error` with the fix ("Ultimate DMA Service" in Network Settings). A transport without the SocketDMA path at all (VICE) raises `SnapshotRestoreError`; pass `restore_reu=False` to skip the layer explicitly.
 - **Fidelity** — **live-verified byte-exact on C64U fw 1.1.0 (2026-07-21)** via the gated `test_reuwrite_byte_fidelity` in `tests/test_socketdma_live.py` (96 KiB pattern via REUWRITE → staging-window read-back → compare; crosses both the 65 532-byte chunk seam and three 32 KiB staging banks). No U64E run of that test is recorded here.

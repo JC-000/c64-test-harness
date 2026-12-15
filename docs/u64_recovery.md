@@ -259,10 +259,8 @@ past `$A000` reads BASIC ROM. The builds differ, and the issue is closed
 as non-reproducing, not refuted. It reopens only on a mismatch with the
 CPU paused and the payload entirely below `$A000`.
 
-**SocketDMA writes are disabled pending a stability review**, so the
-SocketDMA fast path is not a route off the POST path that anyone may take
-today. `Ultimate64Transport`'s `socket_dma` defaults to `False`; leave it
-there. A SocketDMA write which falls back to REST is chunked like any
+The SocketDMA fast path is an opt-in route off the POST path:
+`Ultimate64Transport`'s `socket_dma` defaults to `False`. A SocketDMA write which falls back to REST is chunked like any
 other write on a non-post-safe grade, and the fallback latches:
 `_socket_dma_unusable` is never cleared, not even by `close()`, so one
 connect failure routes every later write on that transport to REST for its

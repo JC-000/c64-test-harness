@@ -90,17 +90,16 @@ _OPCODE_NAMES = {
 #: wait — the barrier returns as soon as the reply arrives.
 _REU_DRAIN_FLOOR_BPS = 4096.0
 
-#: Firmware from the 2026-05-10 commit fdb521a5 on (the v3.15 line, the
-#: U64E's fork builds included) closes a SocketDMA connection that has been idle
-#: for more than one second: ``socket_dma.cc`` sets ``SO_RCVTIMEO = 1 s``
-#: on every accepted socket and the command loop ``break``s (and closes)
-#: as soon as a ``recv`` returns ``<= 0`` (measured on the U64E
-#: 2026-09-05: IDENTIFY after a 0.90 s gap answered 3/3, after 1.00 s the
-#: peer had closed 3/3).  v3.14d and the C64U's 1.1.0 predate that commit
-#: and set no socket timeout, so they never close an idle connection.  A
-#: client that reuses one connection across commands therefore has to
-#: reopen it before the next command whenever it has been idle for about
-#: that long; this is the default :class:`SocketDMAClient`
+#: Firmware from the 2026-05-10 commit fdb521a5 on sets ``SO_RCVTIMEO =
+#: 1 s`` on every accepted socket in ``socket_dma.cc``, and the command
+#: loop ``break``s (and closes) as soon as a ``recv`` returns ``<= 0``.  A
+#: 3.15 build closed an idle connection (measured on the U64E 2026-09-05:
+#: IDENTIFY after a 0.90 s gap answered 3/3, after 1.00 s the peer had
+#: closed 3/3); two 3.15a development builds did not (2026-12-14, #647).
+#: v3.14d and the C64U's 1.1.0 predate that commit and set no socket
+#: timeout, so they never close an idle connection.  A client that reuses
+#: one connection across commands therefore has to reopen it before the
+#: next command whenever it has been idle for about that long; this is the default :class:`SocketDMAClient`
 #: ``idle_reconnect`` threshold, kept under the firmware's timer with
 #: margin for transit.  It is not gated on the firmware version: on the
 #: older firmware the reconnect is a no-harm default -- one TCP handshake
@@ -117,6 +116,20 @@ class _SendFailed(Ultimate64Error):
     """A command's bytes may have been partly sent (the socket is closed)."""
 
 
+def _refuse_span_past_ffff(address: int, nbytes: int) -> None:
+    """Refuse a write whose bytes would not all land in ``$0000-$FFFF``.
+
+    Called before a connection is opened or a byte is sent, so a refused
+    span costs nothing on the wire (same message as the transport's
+    ``write_memory`` check).
+    """
+    if address + nbytes > 0x10000:
+        raise ValueError(
+            f"span of {nbytes} bytes at ${address:04X} is outside "
+            f"$0000-$FFFF; refused before any byte was sent"
+        )
+
+
 class SocketDMAClient:
     """Client for the U64 SocketDMA binary protocol on TCP 64.
 
@@ -125,11 +138,11 @@ class SocketDMAClient:
     and closes its own connection; this is convenient for one-shot calls
     but slow for chained operations because every connect re-authenticates.
 
-    A reused connection is not held open by the device: firmware from
-    fdb521a5 on (v3.15, the U64E fork) closes it after one second without
-    a command (:data:`IDLE_RECONNECT_SECONDS`; v3.14d / 1.1.0 never do,
-    where the reconnect is merely a spare handshake), and a command sent into the closed
-    socket is never read -- the send may even succeed, and only the next
+    A reused connection may not be held open by the device: a 3.15 build
+    closed it after one second without a command (:data:`IDLE_RECONNECT_SECONDS`;
+    v3.14d / 1.1.0 never do, nor did two 3.15a development builds, #647,
+    where the reconnect is merely a spare handshake), and a command sent
+    into a closed socket is never read -- the send may even succeed, and only the next
     reply-bearing command (``IDENTIFY``) fails with "connection closed by
     peer" (issue #223).  So before every command the client checks how
     long the connection has been idle and, at ``idle_reconnect`` seconds
@@ -363,11 +376,15 @@ class SocketDMAClient:
         The caller is responsible for PETSCII encoding — this method writes
         the bytes verbatim.  The firmware DMAs them into ``$0277`` and sets
         the count at ``$00C6``; the C64 keyboard buffer is 10 bytes, so do
-        not send more than 10 codes per call without pacing.
+        not send more than 10 codes per call without pacing.  The keys are
+        written starting at ``$0277`` and must fit within ``$0000-$FFFF``:
+        a longer payload raises ``ValueError`` before a connection is
+        opened or any byte is sent.
         """
         payload = text.encode("ascii") if isinstance(text, str) else bytes(text)
         if not payload:
             return
+        _refuse_span_past_ffff(0x0277, len(payload))
         opened = self._sock is None
         try:
             self._send(_CMD_KEYB, payload)
@@ -457,11 +474,17 @@ class SocketDMAClient:
 
         Payload is a 2-byte LE load address followed by program bytes.  When
         ``run=True`` the device starts execution immediately after load.
+
+        The program bytes must lie wholly within ``$0000-$FFFF``: a span
+        that ends past ``$FFFF`` raises ``ValueError`` before a connection
+        is opened or any byte is sent.
         """
         # bool first (#357): True would load at $0001, the processor port.
         refuse_bool_address(address, "DMA load address")
         if not (0 <= address <= 0xFFFF):
             raise Ultimate64Error(f"DMA load address {address:#x} out of range")
+        data = bytes(data)
+        _refuse_span_past_ffff(address, len(data))
         payload = struct.pack("<H", address) + bytes(data)
         opcode = _CMD_DMARUN if run else _CMD_DMA
         opened = self._sock is None
@@ -485,14 +508,21 @@ class SocketDMAClient:
                 self.close()
 
     def dma_write(self, address: int, data: bytes) -> None:
-        """Send 0xFF06 DMAWRITE: 2-byte LE address + data (no autostart)."""
+        """Send 0xFF06 DMAWRITE: 2-byte LE address + data (no autostart).
+
+        ``address + len(data)`` must not exceed ``$10000``; a longer span
+        raises ``ValueError`` before a connection is opened or any byte is
+        sent.
+        """
         # bool first, before the empty-data return (#357): True would write
         # $0001, the processor port.
         refuse_bool_address(address, "DMA write address")
         if not (0 <= address <= 0xFFFF):
             raise Ultimate64Error(f"DMA write address {address:#x} out of range")
+        data = bytes(data)
         if not data:
             return
+        _refuse_span_past_ffff(address, len(data))
         opened = self._sock is None
         try:
             self._send(_CMD_DMAWRITE, struct.pack("<H", address) + bytes(data))
