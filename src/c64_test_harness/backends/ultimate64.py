@@ -19,7 +19,7 @@ import logging
 import socket
 import time
 
-from .._rom_shadow import _readable_tail_span
+from .._rom_shadow import _IO_WINDOW, _readable_tail_span
 from .hardware import HardwareTransportBase
 from .u64_socket_dma import SocketDMAClient
 from .u64_video_capture import VIC_PALETTE, DEFAULT_VIDEO_PORT, VideoCapture
@@ -54,11 +54,9 @@ _SOCKET_DMA_DRAIN_FLOOR_BPS = 4096.0
 #: leaking POST form must fit under it.
 _PUT_DATA_CAP = 128
 
-#: The 6510's I/O window.  A DMAWRITE that touches it is a register write
-#: with side effects, so the fast path never re-sends such a span after a
-#: failure (issue #223 review).
-_IO_WINDOW_START = 0xD000
-_IO_WINDOW_END = 0xDFFF
+# A DMAWRITE that touches the I/O window (``_IO_WINDOW``) is a register write
+# with side effects, so the fast path never re-sends such a span after a
+# failure (issue #223 review).
 
 
 class Ultimate64Transport(HardwareTransportBase):
@@ -395,7 +393,7 @@ class Ultimate64Transport(HardwareTransportBase):
         its first failure goes straight to the REST fallback.
         """
         client = self._ensure_socket_dma_client()
-        touches_io = addr <= _IO_WINDOW_END and addr + len(data) - 1 >= _IO_WINDOW_START
+        touches_io = addr <= _IO_WINDOW[1] and addr + len(data) - 1 >= _IO_WINDOW[0]
 
         # Establish (or reuse) the connection.  ``__enter__`` runs the
         # idempotent connect + optional authenticate; a no-op if already open.

@@ -426,6 +426,17 @@ def test_tail_just_below_rom_is_verified_at_the_tail(
         (0xA000, 0x2000, None),                  # wholly BASIC
         (0x9FFF, 0x2001, (0, 1)),                # one readable byte
         (0x1000, 0, None),                       # empty
+        (0xB000, 0x1006, (0x1000, 6)),           # stops above BASIC ROM's last byte
+        (0xB000, 0x1000, None),                  # wholly BASIC
+        (0x9000, 0x1001, (0xFF0, 16)),           # last byte is BASIC's first
+        (0x9000, 0x3000, (0xFF0, 16)),           # last byte is BASIC's last
+        (0xC000, 0x1001, (0xFF0, 16)),           # last byte is I/O's first
+        (0xC000, 0x2001, (0xFF0, 16)),           # last byte is KERNAL's first
+        (0xC000, 0x2000, (0xFF0, 16)),           # last byte is I/O's last
+        (0xCFF0, 0x10, (0, 16)),                 # exactly the readable tail
+        (0xCFF8, 0x10, (0, 8)),                  # run cut by the I/O window
+        (0xB000, 0x100F, (0x1000, 15)),          # 16-byte window would start on BASIC's last byte
+        (0xFFF0, 0x20, None),                    # past $FFFF clamps to the top, which is KERNAL
     ],
 )
 def test_readable_tail_span(addr: int, length: int, expected) -> None:

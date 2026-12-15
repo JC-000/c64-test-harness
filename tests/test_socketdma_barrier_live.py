@@ -214,10 +214,15 @@ def test_transport_retry_recovers_a_dropped_connection(
     transport: Ultimate64Transport, client: Ultimate64Client,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The one retry on a fresh connection works on any firmware: the
-    reused socket is shut down from this side (what a device-side close
-    looks like to the client), so the first attempt fails and the single
-    retry still lands the write without REST."""
+    """The one retry on a fresh connection works on any firmware.
+
+    The reused socket is shut down from this side, so the next send raises
+    ``EPIPE``: this drives the *send-failure* branch (``send failed``),
+    not the barrier-EOF branch a firmware-side close would take (an
+    accepted send followed by EOF on the IDENTIFY reply), which a build
+    that never closes an idle connection cannot be made to show.  The
+    first attempt fails and the single retry lands the write without
+    REST."""
     rest_calls = _count_rest_writes(transport)
     a, b = _pattern(0x33), _pattern(0x44)
     transport.write_memory(ADDR, a)
@@ -228,30 +233,7 @@ def test_transport_retry_recovers_a_dropped_connection(
         transport.write_memory(ADDR, b)
     assert client.read_mem(ADDR, SIZE) == b
     assert rest_calls[0] == 0, "fell back to REST"
-    assert any("retrying once" in r.message for r in caplog.records), \
-        [r.message for r in caplog.records]
-
-
-@requires_mutate
-def test_write_after_idle_with_reconnect_off_lands_without_rest(
-    transport: Ultimate64Transport, client: Ultimate64Client,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """With the client's idle reconnect off, a write after a long gap lands
-    without REST either way: on a build that keeps the connection it just
-    works, on one that closes it the transport's retry covers it (a barrier
-    failure is then always followed by the retry)."""
-    rest_calls = _count_rest_writes(transport)
-    a, b = _pattern(0x55), _pattern(0x66)
-    transport.write_memory(ADDR, a)
-    sock_client = transport._socket_dma_client
-    assert sock_client is not None
-    sock_client._idle_reconnect = None
-    time.sleep(IDLE_GAP)
-    with caplog.at_level(logging.WARNING, logger="c64_test_harness"):
-        transport.write_memory(ADDR, b)
-    assert client.read_mem(ADDR, SIZE) == b
-    assert rest_calls[0] == 0, "fell back to REST"
     msgs = [r.message for r in caplog.records]
-    if any("barrier" in m.lower() or "closed by peer" in m for m in msgs):
-        assert any("retrying once" in m for m in msgs), msgs
+    assert any("send failed" in m and "retrying once" in m for m in msgs), msgs
+
+

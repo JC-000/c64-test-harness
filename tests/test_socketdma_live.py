@@ -209,13 +209,14 @@ def test_fast_path_write_ending_under_rom(
                 readable = transport.read_memory(0x9000, 0x1000)
                 assert readable == pattern[:0x1000]
     finally:
-        try:
-            if saved is not None:
-                real(0x9000, saved)
-            transport.client.resume()
-        except Exception:
-            pass
-        transport.close()
+        # Every step attempted, resume always; a failed restore or resume is
+        # raised after the finally, so it never masks a test-body failure.
+        failures = attempt_steps([
+            ("restore $9000", (lambda: real(0x9000, saved)) if saved is not None else None),
+            ("resume", transport.client.resume),
+            ("close", transport.close),
+        ])
+    raise_teardown_failures("ROM-span live test teardown", failures)
 
 
 @requires_mutate
