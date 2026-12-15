@@ -377,11 +377,15 @@ class SocketDMAClient:
         The caller is responsible for PETSCII encoding — this method writes
         the bytes verbatim.  The firmware DMAs them into ``$0277`` and sets
         the count at ``$00C6``; the C64 keyboard buffer is 10 bytes, so do
-        not send more than 10 codes per call without pacing.
+        not send more than 10 codes per call without pacing.  The keys are
+        written starting at ``$0277`` and must fit within ``$0000-$FFFF``:
+        a longer payload raises ``ValueError`` before a connection is
+        opened or any byte is sent.
         """
         payload = text.encode("ascii") if isinstance(text, str) else bytes(text)
         if not payload:
             return
+        _refuse_span_past_ffff(0x0277, len(payload))
         opened = self._sock is None
         try:
             self._send(_CMD_KEYB, payload)
@@ -480,6 +484,7 @@ class SocketDMAClient:
         refuse_bool_address(address, "DMA load address")
         if not (0 <= address <= 0xFFFF):
             raise Ultimate64Error(f"DMA load address {address:#x} out of range")
+        data = bytes(data)
         _refuse_span_past_ffff(address, len(data))
         payload = struct.pack("<H", address) + bytes(data)
         opcode = _CMD_DMARUN if run else _CMD_DMA
@@ -515,6 +520,7 @@ class SocketDMAClient:
         refuse_bool_address(address, "DMA write address")
         if not (0 <= address <= 0xFFFF):
             raise Ultimate64Error(f"DMA write address {address:#x} out of range")
+        data = bytes(data)
         if not data:
             return
         _refuse_span_past_ffff(address, len(data))

@@ -73,12 +73,10 @@ When you write a test that can point at the C64U:
   device's `write_mem_query_threshold` takes `PUT ?data=` and leaves
   nothing behind (measured exact and inclusive on the C64U: 128 B → zero
   attachments, 129 B → exactly one). The SocketDMA fast path
-  (`transport.socket_dma`, TCP 64) is **disabled pending a stability
-  review — do not enable it**; it would leave nothing behind, but that was
-  only ever reasoned from the code path rather than measured, and it is
-  not an option today, which leaves no fast bulk-write path on a C64U at
-  all. The non-leaking bulk route is `write_bytes` /
-  `run_prg_via_sys`. On an Ultimate transport these chunk at the
+  (`transport.socket_dma`, TCP 64) is opt-in, default off; it would leave
+  nothing behind, but that was only ever reasoned from the code path
+  rather than measured. Without it the non-leaking bulk route is
+  `write_bytes` / `run_prg_via_sys`. On an Ultimate transport these chunk at the
   transport's `rest_put_chunk_size` (the client threshold, capped at 128),
   so they stay on the PUT path on **every** grade (#252; on a post-safe
   device that means more, smaller requests, accepted by owner decision

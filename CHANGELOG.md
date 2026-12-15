@@ -25,9 +25,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **`SocketDMAClient.dma_write` / `dma_load` refuse a span past `$FFFF`.**
-  - *What changed:* both raise `ValueError` when `address + len(data)`
-    exceeds `$10000`, before a connection is opened or a byte is sent
+- **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
+  - *What changed:* all three raise `ValueError` when `address + len(data)`
+    exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent
     (previously only the start address was checked). `dma_jump` takes a
     two-byte target and writes no data, so it needs no span check. The
     transport's `write_memory` already enforced the same bound.

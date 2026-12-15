@@ -340,6 +340,37 @@ def test_oversized_span_one_shot_never_connects(call):
     assert c._sock is None
 
 
+def test_inject_keys_largest_payload_that_fits_is_sent(fake_server):
+    srv = fake_server()
+    data = b"\x41" * (0x10000 - 0x0277)  # $0277..$FFFF inclusive
+    with SocketDMAClient("127.0.0.1", port=srv.port, timeout=2.0) as c:
+        c.inject_keys(data)
+    for _ in range(50):
+        if srv.requests:
+            break
+        time.sleep(0.01)
+    assert srv.requests == [(0xFF03, data)]
+
+
+def test_inject_keys_one_byte_too_many_refused_never_connects():
+    c = SocketDMAClient("127.0.0.1", port=1, timeout=0.5)
+    with pytest.raises(ValueError, match=r"at \$0277 is outside \$0000-\$FFFF"):
+        c.inject_keys(b"\x41" * (0x10000 - 0x0277 + 1))
+    assert c._sock is None
+
+
+@pytest.mark.parametrize("call", ["dma_write", "dma_load"])
+def test_non_sized_iterable_data_still_accepted(fake_server, call):
+    srv = fake_server()
+    with SocketDMAClient("127.0.0.1", port=srv.port, timeout=2.0) as c:
+        getattr(c, call)(0x1000, (b for b in b"\x01\x02\x03"))
+    for _ in range(50):
+        if srv.requests:
+            break
+        time.sleep(0.01)
+    assert srv.requests[0][1] == b"\x00\x10\x01\x02\x03"
+
+
 def test_one_shot_call_outside_context_manager(fake_server):
     srv = fake_server()
     c = SocketDMAClient("127.0.0.1", port=srv.port, timeout=2.0)
