@@ -1042,17 +1042,6 @@ def test_drive_load_rom_accepts_the_two_rom_sizes(size):
     assert [r[0].get_method() for r in captured] == ["POST"]
 
 
-def test_creates_temp_attachment_docstring_cites_the_1_1_0_route_table():
-    """#417 review: the 1.1.0 table has been read; it is not 'not available'."""
-    import inspect
-    import re as _re
-
-    doc = _re.sub(r"\s+", " ", inspect.getdoc(Ultimate64Client._creates_temp_attachment) or "")
-    assert "not available" not in doc
-    for token in ("1.1.0", "route_drives.cc:149", "route_machine.cc:125", "attachment_reu"):
-        assert token in doc, token
-
-
 def test_drive_load_rom_rejects_bad_type():
     c = Ultimate64Client("h")
     with pytest.raises(TypeError):

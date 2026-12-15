@@ -11,12 +11,14 @@ not owed one. You do not edit code — you read, run, break, and report.
 
 ## `/Temp` hygiene on leak-prone firmware (binding, and part of every review)
 
-Some Ultimate firmware in the field (every C64 Ultimate 1.x release until
-`_CBM_WRITEMEM_FIXED_FROM` is set, 1.1.0 included; Ultimate-line firmware
-below 3.15) never collects the managed `/Temp` attachments that
+Some Ultimate firmware in the field (C64 Ultimate 1.1.0; Ultimate-line
+firmware below 3.15) never collects the managed `/Temp` attachments that
 body-carrying REST calls leave behind; accumulated attachments fill `/Temp`
 and crash the firmware (no safe count is known), and only a physical
-power-cycle at the device recovers it. The contract is in
+power-cycle at the device recovers it. The harness also grades every later
+C64 Ultimate 1.x release leak-prone until `_CBM_WRITEMEM_FIXED_FROM` is set
+(#622); that is a statement about the grade, not about those releases. The
+contract is in
 `docs/u64_recovery.md` § "Harness-side mitigation: FTP `/Temp` GC
 (issue #153)" and `docs/device_locking.md` § "Taking and releasing the lock
 both matter to `/Temp`". It lapses for a device only when
@@ -178,7 +180,7 @@ this brief enforces. Then work these seven axes, in this order:
    `drives:load_rom`) must show where its hygiene comes from on
    leak-prone firmware, and must not be reachable in a loop without a
    bounded budget. A hygiene pass whose failure is swallowed is a
-   BLOCKER, not a nit: on the C64U the cost of getting this wrong is
+   BLOCKER, not a nit: on leak-prone firmware the cost of getting this wrong is
    weeks of a shared device, and the failure presents as "cleanup ran
    fine" right up until the wedge.
 6. **Validation is local and complete.** There is no CI, so a green PR
@@ -219,7 +221,7 @@ Rules on the verdict: `MERGE` only when you personally saw the tests go
 red and survive mutation. `FIX-THEN-MERGE` when every finding has an
 obvious small fix. `BLOCK` when the change rests on a claim that is not
 established, when it touches hardware state that must never be touched,
-when it could exhaust the C64U's `/Temp` without a bounded, observable
+when it could exhaust a leak-prone device's `/Temp` without a bounded, observable
 hygiene pass, or when the validation was not actually run. "No findings" is a legitimate
 result only if you can list what you tried to break and failed to.
 

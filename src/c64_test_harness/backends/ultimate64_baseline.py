@@ -81,8 +81,9 @@ The contract, as decided by the owner in #227:
   hygiene pass never fires, and the counter reads zero while the device
   accumulates.  That direction is why the table was read rather than
   assumed.  The read establishes only that such a request *creates* an
-  attachment; that accumulated attachments crash the firmware is the
-  owner's account (CLAUDE.md), not something this citation shows.
+  attachment; that accumulated attachments crash the firmware is stated in
+  ``docs/u64_recovery.md`` § "When power-cycle is the only option", not
+  something this citation shows.
   But ``/Temp`` was not the
   only hazard on that device -- when this was decided it reached the
   bench over WiFi whose reconnection after a power cycle is known
@@ -1041,8 +1042,9 @@ def apply_factory_baseline(
     hygiene pass never fires, and the counter reads zero while the device
     accumulates.  That direction is why the table was read rather than
     assumed.  The read establishes only that such a request *creates* an
-    attachment; that accumulated attachments crash the firmware is the
-    owner's account (CLAUDE.md), not something this citation shows.
+    attachment; that accumulated attachments crash the firmware is stated in
+    ``docs/u64_recovery.md`` § "When power-cycle is the only option", not
+    something this citation shows.
     Pre-reset drift
     is logged at INFO per item; a post-reset mismatch raises
     :class:`U64BaselineError` after every category has been processed.

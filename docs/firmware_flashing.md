@@ -183,7 +183,7 @@ screen. Someone at the keyboard answers the prompts (`prompts_visible` is
 always `False`).
 
 **The firmware does not check a `.u64` or `.ue2` image.** It loads the
-records and jumps to them. Only a `.cfw` (from the 3.15 dev builds on; 1.1.0 has no
+records and jumps to them. Only a `.cfw` (from the build D on; 1.1.0 has no
 `.cfw` loader) is checked. So check the image on the host before
 uploading it; `flash_firmware` does.
 
@@ -205,7 +205,7 @@ have acted, so do not just repeat the call.
 
 ### What has been measured
 
-2026-11-09, both devices over ethernet on the bench 3.15a build
+2026-11-09, both devices over ethernet on bench build E
 (neither was on official 1.1.0):
 
 - `read_screen` / `wifi_status`: n=3 per device, 60×24 layout, about
@@ -217,7 +217,7 @@ have acted, so do not just repeat the call.
 - Real WiFi Disable then Enable, 3 cycles per device: each ENTER sent
   once took effect, 12 of 12.
 
-2026-11-10, U64E on a 1541ultimate printer bench build:
+2026-11-10, U64E on bench build G:
 `task_categories`, `task_items("Printer")`, dry runs, then a real Turn On,
 Flush/Eject, Reset and Turn Off. One ENTER each, every one took effect; Turn
 On/Off read back on fresh connections; 2.4-7.1 s per call. The Printer
@@ -395,7 +395,7 @@ ethernet, a SILENT bench image, unattended with the owner's authorisation.
 
 | | before | after |
 |---|---|---|
-| `git_commit_hash` | the bench 3.15a build | the next bench build |
+| `git_commit_hash` | bench build E | bench build F |
 | `unique_id` | the bench C64U's | unchanged |
 | `firmware_version` / `product` | 3.15a / Ultimate 64-II | 3.15a / Ultimate 64-II |
 
@@ -535,9 +535,9 @@ Costs and limits:
 
 **Measured** (U64E over ethernet, 2026-11-21): four tagged-then-restore
 pairs during PR #575's review, every flash `PROVEN`, 61.8-69.4 s each. Run
-4 (on `6535087`) recorded the device on a bench development build, firmware 3.15a, core
+4 (on `6535087`) recorded the device on bench build H, firmware 3.15a, core
 1.50, and exited 0; run 3 was the same device and day. The ident went
-`ESP32 WiFi Bridge V1.507` → `T<build> WiFi Bridge V1.507` → back, WiFi
+`ESP32 WiFi Bridge V1.507` → the same string with a build-specific prefix in place of `ESP32` → back, WiFi
 came back at Link Up each time, and each upload was read back byte-exact
 before the ENTER. Upstream, GideonZ/1541ultimate#1121 (issue, closed) and its fix
 #1122 (PR, merged) make the action check the image and stop reporting

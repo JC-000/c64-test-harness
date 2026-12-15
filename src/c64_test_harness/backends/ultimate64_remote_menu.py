@@ -21,7 +21,7 @@ dependencies, so the protocol is written here. 1541ultimate's
   holds it (``C64U_LOCK_PID`` naming an ancestor that is the lockfile's
   holder; ``docs/device_locking.md`` § "Lock shells"). Every call checks it
   before every connection, reads included: a telnet session is a UI session
-  on a shared device. From the 3.15 dev build on the firmware also caps them at four
+  on a shared device. From upstream #713 (29828d5aa) on the firmware also caps them at four
   (``TELNET_MAX_SESSIONS``); 1.1.0 has no cap.
 * **Nothing is sent that the UI would not read as an intended key, not
   even telnet negotiation.** The server's ``IAC`` options are parsed and
@@ -107,7 +107,7 @@ that get no answer.
 **Image validity is the caller's job.** The firmware checks almost nothing
 before it jumps (``FileTypeUpdate``, ``filetype_u2p.cc``). A file is offered
 "Run Update" when its extension is the product's update extension (``.u64``,
-``.ue2``) or, from the 3.15 dev builds on, ``.cfw``. A product image is loaded as-is
+``.ue2``) or, from the build D on, ``.cfw``. A product image is loaded as-is
 (``load_format_0``), with no header or product check. Only a ``.cfw``
 (``load_format_1``, absent from 1.1.0) is checked, and refused with "Invalid
 Update Image", "Wrong Product Family" or "Update for Wrong Product". The one
@@ -171,7 +171,7 @@ _log = logging.getLogger(__name__)
 TELNET_PORT = 23
 
 #: ``Screen_VT100::get_size_x/get_size_y`` at 1.1.0 (C64U),
-#: the 3.15 dev build and the bench 3.15a build. Both products' 2026-11-09 transcripts draw a
+#: build D and bench build E. Both products' 2026-11-09 transcripts draw a
 #: 60-column header rule.
 WIDTH = 60
 HEIGHT = 24
@@ -195,7 +195,7 @@ DISMISSABLE_MESSAGES = ("SID changed. Please review settings",)
 #: category could itself be a commit. A category goes on this list only once
 #: the source shows it always holds more than one action. Printer: Flush/Eject,
 #: Reset, Turn On, Turn Off (``IecPrinter::create_task_items``, 1.1.0 and
-#: the next bench build).
+#: bench build F).
 TASK_CATEGORIES = ("Printer",)
 
 #: Task actions whose effect a fresh connection can see: after the action,
@@ -240,7 +240,7 @@ _ESP_POPUPS = frozenset(
     (_ESP_SUCCESS, _ESP_NO_DOWNLOAD, *_ESP_FAILURES,
      "Flashing Error -4", "Flashing Error -5"))
 #: Popup texts with which ``FileTypeUpdate::load_format_1`` refuses a ``.cfw``
-#: (from the 3.15 dev builds on). A ``.u64``/``.ue2`` is never checked; its one refusal
+#: (from the build D on). A ``.u64``/``.ue2`` is never checked; its one refusal
 #: is a file-open error string.
 _CFW_REFUSALS = ("Invalid Update Image", "Wrong Product Family", "Update for Wrong Product")
 
@@ -1397,12 +1397,12 @@ class Ultimate64RemoteMenu:
 
         **What the action changes differs by product** (source-read):
 
-        * U64E and the rest of the Ultimate line (``U64 != 2``, the bench 3.15a build
+        * U64E and the rest of the Ultimate line (``U64 != 2``, bench build E
           ``network_esp32.cc`` ``set_enabled``): Disable/Enable sets the
           ``WiFi Enabled`` config item and, when the value changes, **writes
           the WiFi config store to flash** (``cfg->write()``). The choice
           survives a power cycle.
-        * C64U (``U64 == 2``, 1.1.0 and the bench 3.15a build): ``wifi.RadioOff()`` /
+        * C64U (``U64 == 2``, 1.1.0 and bench build E): ``wifi.RadioOff()`` /
           ``RadioOn()`` on the module, with no config write.
         """
         label = "Enable" if enabled else "Disable"
@@ -1711,7 +1711,7 @@ class Ultimate64RemoteMenu:
         **Turn On / Turn Off change the device's config.** They set "IEC
         printer" (``CFG_PRINTER_ENABLE``) with ``set_value``, which marks the
         store as needing a flash write (``ConfigStore::setChanged``,
-        the next bench build). Nothing here saves it, but a later save does: leaving the
+        bench build F). Nothing here saves it, but a later save does: leaving the
         config menu with Auto Save Config, or a ``save_config_to_flash``. Its
         default is Disabled, so Turn On moves the device off the factory
         baseline. Put it back (Turn Off) before you release the lock.

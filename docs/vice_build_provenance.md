@@ -183,7 +183,7 @@ and academic — nothing invokes it elevated. (The unelevated segfault matrix in
 finding 2 used the Cellar path deliberately, to name the bottle unambiguously; no
 sudo was involved there.)
 
-A from-source `--enable-ethernet` build made during this phase still existed
+A from-source `--enable-ethernet` build made during this phase was installed
 under a local prefix on the author's machine. It is **not maintained and not the harness
 target**; treat it as scratch, not as configuration.
 

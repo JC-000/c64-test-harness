@@ -520,7 +520,7 @@ class TestRecordedCategorySets:
 #: Item counts per category, literally -- duplicated from the module on
 #: purpose, like the category sets above.
 #: U64E fw 3.15: device-read 2026-09-15 (#342), identical per category to
-#: firmware source at the earlier 3.15 development build.
+#: firmware source at build C.
 _U64E_COUNTS = {
     "Audio Mixer": 21, "SID Sockets Configuration": 8,
     "UltiSID Configuration": 8, "SID Addressing": 8,

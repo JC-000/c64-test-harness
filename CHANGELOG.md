@@ -25,6 +25,16 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`CbmFixConstantStaleWarning` message ending changed.**
+  - *What changed:* the text no longer refers to a private file. It now ends
+    "until then the device keeps being graded leak-prone and its /Temp
+    hygiene stays armed." (`backends/u64_capabilities.py`).
+  - *Who is affected:* a suite that matches the old ending ("the CLAUDE.md
+    hardware-safety clause stays in force."). The warning class, its trigger
+    and the rest of the message are unchanged. "Armed" holds by default: a
+    client built with `temp_hygiene=False`, with `U64_AUTO_TEMP_GC=0` or with
+    an explicit write threshold stays disarmed.
+
 - **`run_prg_via_sys` accepts a PRG body that reaches under ROM** (issue
   #532).
   - *What changed:* the parts of the body under BASIC ROM (`$A000-$BFFF`)

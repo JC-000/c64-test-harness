@@ -480,7 +480,7 @@ def test_an_image_with_only_some_prompts_is_not_an_updater(rig, held, tmp_path, 
 
 
 def test_the_marker_with_all_three_prompts_is_a_prompting_image(rig, held, tmp_path):
-    # Non-SILENT bench builds print the marker too (update_u64ii.cc:117 at the bench 3.15a build).
+    # Non-SILENT bench builds print the marker too (update_u64ii.cc:117 at bench build E).
     content = record(LOAD, body(MARKER, *PROMPTS), LOAD)
     rec = rig.run(make_image(tmp_path, kind="dev", content=content))
     assert rec.image_silent is False and rec.reset_configuration_answer == "YES"

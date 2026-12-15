@@ -47,8 +47,8 @@ The poweroff decision is made from the /v1/info product read in step 1, under th
     decision moved to the product (the #1042 sequence). Basis, by source only: both are U64 == 1 builds that switch
     off through the same power register, and the board revision picks which name it reports. The poweroff costs no
     power-up: the board is expected to stay off after the cycle either way (above). --c64u-poweroff is refused.
-  * "C64 Ultimate", "Ultimate 64-II" (the C64U class): poweroff() is unreachable on the C64U
-    (docs/u64_recovery.md § "The poweroff guard"), so the outlet is just cut. After AC returns, its ESP32 module decides whether the
+  * "C64 Ultimate", "Ultimate 64-II" (the C64U class): no poweroff is sent by default,
+    so the outlet is just cut. After AC returns, its ESP32 module decides whether the
     machine powers up, by its power-on mode (software/u64ctrl/main/power_state.c:130-158: ON, LAST_STATE, else
     OFF). A poweroff stores last-state OFF, so after one the C64U comes back only with power-on mode ON.
     --c64u-poweroff sends it anyway, for a module known to be set to power-on mode ON; graceful=True without it is
@@ -226,11 +226,11 @@ def _decide_poweroff(uid: str, product: str | None, *, rest_up: bool, graceful: 
         return graceful is not False
     if product in C64U_PRODUCTS:
         if graceful and not c64u_poweroff:
-            raise OutletError(f"{uid} is a {product!r} (C64U class): poweroff() is unreachable there (hardware-safety "
-                              "rule 7), so a graceful cycle is refused; the outlet alone is cut by default. Pass "
+            raise OutletError(f"{uid} is a {product!r} (C64U class): a poweroff stores last-state OFF there "
+                              "(power_state.c), so a graceful cycle is refused; the outlet alone is cut by default. Pass "
                               "c64u_poweroff=True (--c64u-poweroff) only when its power-on mode is ON.")
         if not c64u_poweroff:
-            log(f"{uid} is a {product!r} (C64U class): no poweroff (rule 7), cutting the outlet")
+            log(f"{uid} is a {product!r} (C64U class): no poweroff (it would store last-state OFF), cutting the outlet")
         return c64u_poweroff
     if graceful or c64u_poweroff:
         raise OutletError(f"{uid} reports product {product!r}, for which nothing is known about a poweroff before "

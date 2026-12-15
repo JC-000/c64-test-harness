@@ -239,7 +239,7 @@ The steps above build a harness. Moving to a new Mac takes more than that: some 
 
    On 2026-10-20 at `c89f9cf`, with no live gates, no sudoers drop-in and no bridge, this run took 8 min 40 s: 7876 passed, 242 skipped, 2 xfailed, exit 0. Thirteen of the skips were the `ELEVATION REQUIRED` ones from step 5 (`bridge_iface` 8, `vice_root` 3, `bridge_scripts` 2). `verify-dev-env.sh --smoke` launched VICE, round-tripped 8 bytes and left no `x64sc` running.
 
-8. **Exercise it on hardware under the `DeviceLock`.** The C64U and the U64E are shared. Every live run holds the `DeviceLock`: pytest takes it per test and scripts take it through `hold_device_lock`. Take the lock and run once you hold it; other users queue behind you, and `device_lock_holder(host)` shows who holds it now. On leak-prone firmware (a C64 Ultimate 1.x, any Ultimate-line firmware below 3.15) the `/Temp` hygiene contract in `docs/u64_recovery.md` applies. Route upload-heavy runs to the U64E.
+8. **Exercise it on hardware under the `DeviceLock`.** The C64U and the U64E are shared. Every live run holds the `DeviceLock`: pytest takes it per test and scripts take it through `hold_device_lock`. Take the lock and run once you hold it; other users queue behind you, and `device_lock_holder(host)` shows who holds it now. On leak-prone firmware (a C64 Ultimate 1.x, any Ultimate-line firmware below 3.15) the `/Temp` hygiene contract in `docs/u64_recovery.md` applies. Route upload-heavy runs to a device on post-safe firmware (the U64E), where an upload leaves nothing in `/Temp` to sweep.
 
 Two macOS facts that trip scripts written on Linux: stock macOS has no `timeout` command (Homebrew coreutils adds `timeout` and `gtimeout`), and pytest here has no `--timeout` option.
 
@@ -451,11 +451,11 @@ per refused store:
   request arrived on. The guard that makes this a live no-op is
   6b5ffc21 (upstream #805, merged to test-merge 2026-08-27, now on GideonZ
   master and in the public v3.15 and v3.15a release tags). Every recorded U64E
-  build carries it (three 3.15 development builds of 2026-09 and `bce4535e`); the C64U's
-  1.1.0 does not. The bench baseline builds are the earlier of those 3.15 development builds and a build
+  build carries it (builds A, B and C and `bce4535e`; see "Builds named in this
+  repository's measurements" in `docs/u64_recovery.md`); the C64U's
+  1.1.0 does not. The bench baseline builds are build C and a build
   from upstream `test-merge` `bce4535e` (public v3.15 + #884; reported since
-  2026-09-15). Two of those development builds
-  are the builds behind #231's report and its re-run.
+  2026-09-15). Builds A and B are the builds behind #231's report and its re-run.
   On 1.1.0, `dhcp_stop()` runs unconditionally. So the no-op holds for the U64E
   only, and it must never be generalised to the C64U / 1.x line. On a statically addressed device the same path takes the
   `else` branch, which is why **tests must never configure a static address**.
@@ -795,12 +795,13 @@ project's local brief.
 ### `/Temp` hygiene on leak-prone firmware
 
 Every review also enforces the `/Temp` hygiene contract. Firmware that
-predates GideonZ/1541ultimate#686 (every C64 Ultimate 1.x release known so
-far, 1.1.0 included; Ultimate-line firmware below 3.15) never collects the
-managed `/Temp` attachments left by body-carrying REST calls. The
+predates GideonZ/1541ultimate#686 (C64 Ultimate 1.1.0; Ultimate-line
+firmware below 3.15) never collects the managed `/Temp` attachments left by body-carrying REST calls. The
 attachments fill `/Temp`, and a full `/Temp` crashes the device firmware,
 taking REST and the UCI bridge down together; only a physical power-cycle
-at the device recovers it. No count of uploads before that crash is
+at the device recovers it. The harness also grades every later C64 Ultimate
+1.x release leak-prone until `_CBM_WRITEMEM_FIXED_FROM` is set (#622); that
+is a statement about the harness's grade, not about those releases. No count of uploads before that crash is
 known, and none is kept (#256), so the harness sweeps before every upload to a
 leak-prone device and refuses the upload if that sweep fails (#511). So a change that adds, moves, or widens such a call
 must show where its hygiene comes from and must not be reachable in an

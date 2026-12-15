@@ -70,7 +70,7 @@ class Storage:
             self.fake.tree[d + "/"] = [e for e in self.fake.tree.get(d + "/", []) if e.name != name]
 
 
-def info(h="17995fd9c", uid="ABC123", product="Ultimate 64 Elite"):
+def info(h="9e8d7c6b5", uid="ABC123", product="Ultimate 64 Elite"):
     return {"unique_id": uid, "product": product, "git_commit_hash": h}
 
 
@@ -165,7 +165,7 @@ def no_menu(host):
 def run(env, client_script, m=None, storage=None, **kw):
     ev, img, sha = env
     fake, factory = m if m is not None else (None, no_menu)
-    args = dict(sha256=sha, expect_git_hash="17995fd9c", lock_factory=lambda n, allow_nested=False: Lock(ev, n),
+    args = dict(sha256=sha, expect_git_hash="9e8d7c6b5", lock_factory=lambda n, allow_nested=False: Lock(ev, n),
                 client_factory=Client(ev, client_script), menu_factory=factory,
                 storage=storage or Storage(ev, fake), sleep=lambda s: None, clock=ticks(), log=lambda m: None)
     args.update(kw)
@@ -179,10 +179,10 @@ def committing(fake):
 def test_success_sequence(env, menu):
     ev, img, sha = env
     fake, factory = menu()
-    rec = run(env, [info("218e36a52"), info("218e36a52"), None, info("17995fd9c")], (fake, factory))
+    rec = run(env, [info("a1b2c3d45"), info("a1b2c3d45"), None, info("9e8d7c6b5")], (fake, factory))
     assert rec["result"] == "ok" and rec["menu"][0] == "Run Update"
     assert [e[0] for e in ev] == ["acquire", "put", "delete", "release"]
-    assert ev[1] == ("put", "/USB1/rr17995f.u64", sha)
+    assert ev[1] == ("put", "/USB1/rr9e8d7c.u64", sha)
     assert fake.all_commits() == [("Run Update", "/USB1/")]
     (s,) = committing(fake)
     # Opening the context menu, then the one Run Update. Raw bytes: the fake logs no keys once the app has stopped.
@@ -235,15 +235,15 @@ def test_no_run_update_entry_aborts_and_cleans_up(env, menu):
     ev = env[0]
     fake, factory = menu()
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52")], (fake, factory), storage=Storage(ev, fake, kind="PRG"))
+        run(env, [info("a1b2c3d45")], (fake, factory), storage=Storage(ev, fake, kind="PRG"))
     assert e.value.stage == "menu" and "Run Update" in str(e.value)
-    assert ("delete", "/USB1/rr17995f.u64") in ev and fake.all_commits() == []
+    assert ("delete", "/USB1/rr9e8d7c.u64") in ev and fake.all_commits() == []
 
 
 def test_same_hash_after_restart_is_not_success(env, menu):
     t = [0.0]
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52"), None, info("218e36a52")], menu(), up_timeout=10,
+        run(env, [info("a1b2c3d45"), None, info("a1b2c3d45")], menu(), up_timeout=10,
             clock=lambda: t.__setitem__(0, t[0] + 1) or t[0])
     assert e.value.stage == "network"
 
@@ -252,11 +252,11 @@ def test_never_runs_another_file(env, menu):
     """The upload is not in the listing (it did not land, or the listing is another folder's) while another lane's
     rr file is: an exact-name search refuses, where a prefix search would have offered the neighbour."""
     ev = env[0]
-    fake, factory = menu({"/USB1/": [Entry("rr17995e.u64", "U64", "1272K"), Entry("rr17995fd.u64", "U64", "1K")]})
+    fake, factory = menu({"/USB1/": [Entry("rr9e8d7e.u64", "U64", "1272K"), Entry("rr9e8d7c6.u64", "U64", "1K")]})
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52")], (fake, factory), storage=Storage(ev, fake, listed=False))
+        run(env, [info("a1b2c3d45")], (fake, factory), storage=Storage(ev, fake, listed=False))
     assert e.value.stage == "menu" and "not in /USB1/" in str(e.value)
-    assert fake.all_commits() == [] and ("delete", "/USB1/rr17995f.u64") in ev
+    assert fake.all_commits() == [] and ("delete", "/USB1/rr9e8d7c.u64") in ev
 
 
 def test_never_runs_another_menu_entry(env, menu):
@@ -264,24 +264,24 @@ def test_never_runs_another_menu_entry(env, menu):
     ev = env[0]
     fake, factory = menu(menu_initial=2, menu_keys_swapped=True)
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52")], (fake, factory))
-    assert e.value.stage == "menu" and fake.all_commits() == [] and ("delete", "/USB1/rr17995f.u64") in ev
+        run(env, [info("a1b2c3d45")], (fake, factory))
+    assert e.value.stage == "menu" and fake.all_commits() == [] and ("delete", "/USB1/rr9e8d7c.u64") in ev
 
 
 def test_the_proof_waits_down_timeout_plus_up_timeout(env, menu):
     """The old app reads the file (down_timeout) before the new one boots (up_timeout): the expected hash first
     shows after more than up_timeout's worth of polls and within the sum, and the run passes."""
-    script = [info("218e36a52")] + [info("218e36a52")] * 8 + [info("17995fd9c")]
+    script = [info("a1b2c3d45")] + [info("a1b2c3d45")] * 8 + [info("9e8d7c6b5")]
     rec = run(env, script, menu(), down_timeout=10, up_timeout=5)
-    assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "17995fd9c"
+    assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "9e8d7c6b5"
 
 
 def test_hash_change_proves_restart_without_seeing_the_drop(env, menu):
-    rec = run(env, [info("218e36a52"), info("17995fd9c")], menu())
-    assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "17995fd9c"
+    rec = run(env, [info("a1b2c3d45"), info("9e8d7c6b5")], menu())
+    assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "9e8d7c6b5"
 
 
-@pytest.mark.parametrize("expect", ["17995fd", "17995fd9c", "17995fd9c" + "0123456789abcdef0123456789abcde"])
+@pytest.mark.parametrize("expect", ["9e8d7c6", "9e8d7c6b5", "9e8d7c6b5" + "0123456789abcdef0123456789abcde"])
 def test_a_device_already_on_the_expected_hash_is_refused_before_the_upload(env, menu, expect):
     """A same-hash RAM-run cannot be proven started: on the U64E the REST outage is shorter than any drop detector
     (live, 2026-11-13: not seen in two hash-changing runs, three same-hash runs all unproven). Refused right after the
@@ -289,7 +289,7 @@ def test_a_device_already_on_the_expected_hash_is_refused_before_the_upload(env,
     ev = env[0]
     fake, factory = menu()
     with pytest.raises(jl.JtagLoadError, match="already running") as e:
-        run(env, [info("17995fd9c")], (fake, factory), expect_git_hash=expect)   # prefix match, as /v1/info reports
+        run(env, [info("9e8d7c6b5")], (fake, factory), expect_git_hash=expect)   # prefix match, as /v1/info reports
     assert e.value.stage == "run"
     assert [x[0] for x in ev] == ["acquire", "release"] and fake.sessions == [] and fake.connect_attempts == 0
 
@@ -298,7 +298,7 @@ def lane_call(env, fake, factory, volume, client_script, **kw):
     """ram_run exactly as its callers call it: image path, sha256=,
     expect_git_hash=, volume= (and stem=); only the device stand-ins are injected."""
     ev, img, sha = env
-    return rr.ram_run("u64e", img, sha256=sha, expect_git_hash="17995fd9c", volume=volume, **kw,
+    return rr.ram_run("u64e", img, sha256=sha, expect_git_hash="9e8d7c6b5", volume=volume, **kw,
                       lock_factory=lambda n, allow_nested=False: Lock(ev, n), client_factory=Client(ev, client_script),
                       menu_factory=factory, storage=Storage(ev, fake), sleep=lambda s: None, clock=ticks(),
                       log=lambda m: None)
@@ -306,17 +306,17 @@ def lane_call(env, fake, factory, volume, client_script, **kw):
 
 def test_long_usb1_listing_from_the_failing_runs(env, menu):
     fake, factory = menu({"/USB1/": list(USB1_LONG)})
-    rec = lane_call(env, fake, factory, "USB1", [info("218e36a52"), info("17995fd9c")])
+    rec = lane_call(env, fake, factory, "USB1", [info("a1b2c3d45"), info("9e8d7c6b5")])
     assert rec["result"] == "ok"
     assert fake.all_commits() == [("Run Update", "/USB1/")]
     (s,) = committing(fake)
     assert bytes(s.raw).count(b"\r") == 2 and "PAGEDOWN" in s.keys
-    assert ("delete", "/USB1/rr17995f.u64") in env[0]
+    assert ("delete", "/USB1/rr9e8d7c.u64") in env[0]
 
 
 def test_one_file_folder(env, menu):
     fake, factory = menu({"/USB1/": [Entry("rrone", "DIR")], "/USB1/rrone/": []})
-    rec = lane_call(env, fake, factory, "USB1/rrone", [info("218e36a52"), info("17995fd9c")], stem="st1")
+    rec = lane_call(env, fake, factory, "USB1/rrone", [info("a1b2c3d45"), info("9e8d7c6b5")], stem="st1")
     assert rec["result"] == "ok"
     assert fake.all_commits() == [("Run Update", "/USB1/rrone/")]
 
@@ -336,13 +336,13 @@ def test_a_missing_file_in_a_long_listing_stops_at_the_end_of_it(env, menu):
     ev = env[0]
     fake, factory = menu({"/USB1/": list(USB1_LONG)})
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52")], (fake, factory), storage=Storage(ev, fake, listed=False))
+        run(env, [info("a1b2c3d45")], (fake, factory), storage=Storage(ev, fake, listed=False))
     assert e.value.stage == "menu" and "RemoteMenuNotFoundError" in str(e.value) and "not in /USB1/" in str(e.value)
     (s,) = fake.sessions
     pages = -(-len(USB1_LONG) // (21 // 2))           # PAGEDOWN moves half the 21-row window (tree_browser.cc)
     # 2 DOWN + RIGHT to reach /USB1, one PAGEUP that finds the top, the pages, and one PAGEDOWN that moves nothing.
     assert s.keys.count("PAGEDOWN") <= pages + 1 and len(s.keys) <= 2 + 1 + 1 + pages + 1, s.keys
-    assert fake.all_commits() == [] and ("delete", "/USB1/rr17995f.u64") in ev
+    assert fake.all_commits() == [] and ("delete", "/USB1/rr9e8d7c.u64") in ev
 
 
 def test_a_key_that_moves_nothing_stops_the_search(env, menu):
@@ -351,10 +351,10 @@ def test_a_key_that_moves_nothing_stops_the_search(env, menu):
     root = [("USB1", "Ultra Fit", "Ready"), ("Temp", "RAM Disk", "Ready"), ("Flash", "Flash Disk", "Ready")]
     fake, factory = menu({"/USB1/": [Entry("Backups", "DIR")]}, root=root, dead_keys=("DOWN",))
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52")], (fake, factory))
+        run(env, [info("a1b2c3d45")], (fake, factory))
     assert e.value.stage == "menu" and "no visible effect" in str(e.value)
     (s,) = fake.sessions
-    assert s.keys.count("DOWN") == 1 and fake.all_commits() == [] and ("delete", "/USB1/rr17995f.u64") in ev
+    assert s.keys.count("DOWN") == 1 and fake.all_commits() == [] and ("delete", "/USB1/rr9e8d7c.u64") in ev
 
 
 def _with_image(env, data):
@@ -368,7 +368,7 @@ def test_plain_update_image_is_refused_before_lock_and_upload(env):
     plain = rec(0x3000000, b"\x5a" * 256, 0x3000000)
     env = _with_image(env, plain)
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52"), info("17995fd9c")])
+        run(env, [info("a1b2c3d45"), info("9e8d7c6b5")])
     assert e.value.stage == "image"
     assert env[0] == []         # no lock, no client, no upload, no key
 
@@ -428,7 +428,7 @@ def test_ram_run_runs_under_a_verified_lock_shell_and_takes_no_lock(env, menu, m
     here, and the run goes through to the cleanup."""
     ev = env[0]
     fake_lock_shell(monkeypatch, shell_host)
-    rec = run(env, [info("218e36a52"), info("17995fd9c")], menu())
+    rec = run(env, [info("a1b2c3d45"), info("9e8d7c6b5")], menu())
     assert rec["result"] == "ok"
     assert [e[0] for e in ev] == ["put", "delete"]
 
@@ -439,7 +439,7 @@ def test_a_lock_shell_claim_that_does_not_hold_is_refused_before_anything(env, m
     ev = env[0]
     forge(monkeypatch, "u64e", kw)
     with pytest.raises(jl.JtagLoadError, match="does not hold the DeviceLock|not an ancestor") as e:
-        run(env, [info("218e36a52")], client_factory=no_client)
+        run(env, [info("a1b2c3d45")], client_factory=no_client)
     assert e.value.stage == "lock" and ev == []
 
 
@@ -447,7 +447,7 @@ def test_a_lock_shell_for_another_device_does_not_stop_ram_run(env, menu, monkey
     """The lockfile's holder is the shell for every device here, so only C64U_LOCK_HOST keeps its hold off this
     one: ram_run takes this device's lock itself."""
     fake_lock_shell(monkeypatch, "192.0.2.99")
-    rec = run(env, [info("218e36a52"), info("17995fd9c")], menu())
+    rec = run(env, [info("a1b2c3d45"), info("9e8d7c6b5")], menu())
     assert rec["result"] == "ok" and [e[0] for e in env[0]] == ["acquire", "put", "delete", "release"]
 
 
@@ -461,7 +461,7 @@ def test_a_lock_shell_for_another_device_does_not_cover_a_lock_that_cannot_be_ta
 
     fake_lock_shell(monkeypatch, "192.0.2.99")
     with pytest.raises(jl.JtagLoadError) as e:
-        run(env, [info("218e36a52")], client_factory=no_client,
+        run(env, [info("a1b2c3d45")], client_factory=no_client,
             lock_factory=lambda n, allow_nested=False: Busy(ev, n))
     assert e.value.stage == "lock" and ev == [("acquire",)]
 
@@ -479,7 +479,7 @@ def test_ram_run_joins_a_lock_this_process_already_holds(env, menu, monkeypatch,
     outer_host, outer = "u64e", locks("u64e")
     assert outer.acquire(timeout=5)
     try:
-        rec = run(env, [info("218e36a52"), info("17995fd9c")], menu(), lock_factory=locks, lock_timeout=5)
+        rec = run(env, [info("a1b2c3d45"), info("9e8d7c6b5")], menu(), lock_factory=locks, lock_timeout=5)
         assert rec["result"] == "ok" and [e[0] for e in ev] == ["put", "delete"]
         assert held_by_this_process_in_any_dir(outer_host)
     finally:
@@ -503,7 +503,7 @@ def test_a_real_ramrun_image_passes_and_runs(env, menu, monkeypatch):
     shutil.copyfile(_golden("RAMRUN_GOLDEN_IMAGE"), img)
     data = img.read_bytes()
     rr.check_ramrun_image(data)
-    rec = run((ev, img, hashlib.sha256(data).hexdigest()), [info("218e36a52"), info("17995fd9c")], menu())
+    rec = run((ev, img, hashlib.sha256(data).hexdigest()), [info("a1b2c3d45"), info("9e8d7c6b5")], menu())
     assert rec["result"] == "ok" and ev[1][0] == "put"
 
 
@@ -516,5 +516,5 @@ def test_a_real_plain_update_image_is_refused_before_anything(env):
     assert e.value.stage == "image"
     img.write_bytes(data)
     with pytest.raises(jl.JtagLoadError) as e:
-        run((ev, img, hashlib.sha256(data).hexdigest()), [info("218e36a52")])
+        run((ev, img, hashlib.sha256(data).hexdigest()), [info("a1b2c3d45")])
     assert e.value.stage == "image" and ev == []

@@ -273,7 +273,7 @@ _ERROR_ADDR    = 0xC3FF   # error flag
 #: Room in the status buffer: ``$C300`` up to the next field (``$C3F0``).
 #: The firmware may send up to ``CMD_MAX_STATUS_LEN`` = 256 status bytes
 #: (``software/io/command_interface/command_intf.h:58`` at tag ``1.1.0``,
-#: 1.1.0; ``:59`` at the earlier 3.15 development build (U64E fork build), also defined in
+#: 1.1.0; ``:59`` at build C (U64E fork build), also defined in
 #: ``command_target.h:57`` there), more than fits,
 #: so both the 6502 drain and :func:`_read_status_string` clamp here
 #: (issue #281).
@@ -2483,7 +2483,7 @@ def _execute_uci_routine(
     ``PUT machine:reset`` (no ``/Temp`` cost), which pulses the 6510 reset
     only and leaves the ``Command Interface`` config and FPGA enable alone
     (firmware ``MENU_C64_RESET`` -> ``C64::reset``, not measured; read at
-    tag ``1.1.0``, ``c64.cc:593-601``, and at the earlier 3.15 development build (the U64E's
+    tag ``1.1.0``, ``c64.cc:593-601``, and at build C (the U64E's
     earlier fork build), ``c64.cc:612-620``, ``c64_subsys.cc:217-224``,
     ``route_machine.cc:73-85``; unchanged at ``871ad034``) -- then
     sleeps :data:`_TIMEOUT_RESET_SETTLE` so the KERNAL is back at

@@ -68,7 +68,7 @@ anonymous), the same credentials the ``/Temp`` GC uses.
 
 FTP ``STOR`` writes straight to the target volume (``ftpd.cc``
 ``cmd_stor``). It is not a REST body, so it creates no ``/Temp``
-attachment (source-read at 1.1.0 and the 3.15 dev build). ``/Temp`` hygiene for REST uploads is
+attachment (source-read at 1.1.0 and build D). ``/Temp`` hygiene for REST uploads is
 separate and automatic; see ``ultimate64_temp_gc``.
 """
 
@@ -278,14 +278,14 @@ def _check_path(
         raise ValueError(f"storage path contains a control character: {path!r}")
     if "\\" in path:
         # The firmware's Path::cd treats '\\' as a separator and resolves
-        # '..' (path.cc at 1.1.0 and the 3.15 dev build), so '/USB1/..\\Temp' reaches
+        # '..' (path.cc at 1.1.0 and build D), so '/USB1/..\\Temp' reaches
         # /Temp: measured on the U64E, 2026-10-08 (SIZE and MLST of it).
         raise ValueError(f"storage path must not contain a backslash: {path!r}")
     if "%" in path:
         # 1.1.0's cmd_mlst sprintfs the entry's name and then passes the
         # result to send_msg as its *format*, so a '%' in a name reaches
         # vsprintf with no arguments (ftpd.cc; fixed upstream in #713,
-        # which the 3.15 dev build carries and 1.1.0 does not). Source-read; never
+        # which build D carries and 1.1.0 does not). Source-read; never
         # probed on a device.
         raise ValueError(f"storage path must not contain '%': {path!r}")
     if "*" in path or "?" in path:
@@ -308,7 +308,7 @@ def _check_path(
             f"storage path component longer than {MAX_COMPONENT_LEN} characters: {path!r}"
         )
     if write and any(p.startswith(".") for p in parts):
-        # FileManager::get_directory (1.1.0 and the 3.15 dev build) leaves '.'-names
+        # FileManager::get_directory (1.1.0 and build D) leaves '.'-names
         # out of every listing, so the harness must not create entries that
         # storage_list_dir cannot show and storage_rmdir cannot see.
         raise ValueError(f"refusing to write a name starting with '.': {path!r}")
@@ -364,7 +364,7 @@ def _session(host: str, operation: str, port: int, timeout: float) -> Iterator[F
         )
     ftp = FTP()
     # FatFS is built with FF_CODE_PAGE 437 and FF_LFN_UNICODE 0 (ffconf.h at
-    # 1.1.0 and the 3.15 dev build), so names go on the wire as CP437 bytes. ftplib's
+    # 1.1.0 and build D), so names go on the wire as CP437 bytes. ftplib's
     # default strict UTF-8 would raise on a name such as b"\x9abung".
     ftp.encoding = "cp437"
     try:
@@ -451,7 +451,7 @@ def _kind(ftp: FTP, path: str) -> str | None:
     """``"dir"``, ``"file"`` or ``None`` (missing), from ``MLST``.
 
     ``cmd_mlst`` stats without mounting and answers 501 for a missing path
-    (ftpd.cc at 1.1.0 and the 3.15 dev build). On the U64E (2026-10-08) a ``.d64``
+    (ftpd.cc at 1.1.0 and build D). On the U64E (2026-10-08) a ``.d64``
     read ``type=file``.
     """
     try:
@@ -552,7 +552,7 @@ def storage_list_dir(
 
     **Hidden entries are omitted.** ``FileManager::get_directory`` skips
     names starting with ``.`` and files with the hidden attribute (1.1.0
-    and the 3.15 dev build), so an empty result does not prove the directory is
+    and build D), so an empty result does not prove the directory is
     empty. A login user of ``dirs``/``into`` (container mode, set by
     ``$U64_TEMP_GC_FTP_USER``) would list disk images as directories; the
     default anonymous login lists them as files.
@@ -868,7 +868,7 @@ def _payload(data: bytes | bytearray | Path) -> bytes:
     else:
         raise TypeError("data must be bytes or a pathlib.Path to a local file")
     if not payload:
-        # the 3.15 dev build's receivefile opens the file only on the first data block,
+        # build D's receivefile opens the file only on the first data block,
         # so a zero-byte STOR creates nothing (measured on the U64E, 2026-10-08).
         raise ValueError("refusing an empty payload: the U64E firmware creates no file for it")
     return payload
@@ -915,7 +915,7 @@ def _store(
                 )
             verified = True
     except (Ultimate64StorageError, *_FTP_ALL_ERRORS) as exc:
-        # The firmware opens the target before (1.1.0) or on (the 3.15 dev build)
+        # The firmware opens the target before (1.1.0) or on (build D)
         # the first data block and answers 226 even after a dropped
         # transfer, so a failure can leave a truncated file behind.
         if kind is None:

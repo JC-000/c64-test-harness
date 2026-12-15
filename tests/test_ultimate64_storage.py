@@ -33,7 +33,7 @@ class _FakeFTPServer:
         self.log: list[str] = []
         #: listed at the root but CWD fails (an empty media slot)
         self.empty_slots: set[str] = set()
-        #: MLST of a missing path: 501 at 1.1.0, 550 at the 3.15 dev build (ftpd.cc)
+        #: MLST of a missing path: 501 at 1.1.0, 550 at build D (ftpd.cc)
         self.mlst_missing = "501 Syntax error in parameters or arguments."
         #: RNFR/RNTO answers success but leaves the file where it was
         self.rename_noop = False
@@ -63,7 +63,7 @@ class _FakeFTP:
     def cwd(self, path):
         self.server.log.append(f"CWD {path}")
         # ftpd.cc vfs_chdir opens a mountable image (find_mount_point), so
-        # CWD into a .d64 succeeds on the firmware (U64E 3.15 dev build, 2026-10-08).
+        # CWD into a .d64 succeeds on the firmware (U64E build D, 2026-10-08).
         if path in self.server.dirs or (
             path in self.server.files and path.lower().endswith(_MOUNTABLE)
         ):
@@ -118,7 +118,7 @@ class _FakeFTP:
         self.server.log.append(f"MKD {path}")
         parent = path.rsplit("/", 1)[0] or "/"
         if path in self.server.dirs or parent not in self.server.dirs:
-            # ftpd.cc cmd_mkd answers 553 (1.1.0 and the 3.15 dev build)
+            # ftpd.cc cmd_mkd answers 553 (1.1.0 and build D)
             raise ftplib.error_perm("553 Requested action not taken.")
         self.server.dirs.add(path)
         return path
@@ -149,7 +149,7 @@ class _FakeFTP:
             raise ftplib.error_temp("451 Requested action aborted")
         prefix = path.rstrip("/") + "/"
         # FileManager::get_directory skips names starting with '.' (and
-        # AM_HID entries) at 1.1.0 and the 3.15 dev build, so MLSD never shows them.
+        # AM_HID entries) at 1.1.0 and build D, so MLSD never shows them.
         for d in sorted(self.server.dirs):
             name = d[len(prefix):]
             if d.startswith(prefix) and "/" not in name and d != path and not name.startswith("."):
@@ -312,7 +312,7 @@ def test_delete_refuses_a_directory(server):
         "/USB1\\..\\Temp/x",
         "/SD/a\\b",
         # 1.1.0's cmd_mlst sprintfs the name into the format argument of
-        # send_msg (fixed upstream in #713, in the 3.15 dev build, not in 1.1.0)
+        # send_msg (fixed upstream in #713 (29828d5aa), not in 1.1.0)
         "/SD/100%s.d64",
         "/SD/a%n",
         "/SD/%",
@@ -544,7 +544,7 @@ def test_a_failed_overwrite_says_the_old_file_is_gone(server):
 
 
 def test_an_empty_payload_is_refused_before_connecting(server):
-    """The 3.15 dev build creates nothing for a zero-byte STOR (measured on the U64E)."""
+    """Build D creates nothing for a zero-byte STOR (measured on the U64E)."""
     with pytest.raises(ValueError, match="empty"):
         st.storage_put_file("dev", "/SD/x.bin", b"")
     assert server.connects == 0

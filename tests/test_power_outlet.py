@@ -223,7 +223,7 @@ def test_cli_reports_the_stay_off_outcome_with_its_record_and_its_own_exit_code(
 
 
 def test_c64u_is_never_powered_off_by_default(env):
-    """poweroff() is unreachable on the C64U (docs/u64_recovery.md, "The poweroff guard"). The outlet is just cut and restored."""
+    """No poweroff on the C64U by default (it stores last-state OFF). The outlet is just cut and restored."""
     ev = env
     plug = Plug(ev)
     rec, _ = cycle(ev, plug, Client(ev, plug, info("f1a5bed00"), info("f1a5bed00")))

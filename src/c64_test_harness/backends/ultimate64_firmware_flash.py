@@ -26,7 +26,7 @@ button and never cuts power. It never retries Run Update.
   a ``.u64`` or ``.ue2``: ``FileTypeUpdate::load_format_0`` reads raw
   ``{load, length, start}`` records into memory and jumps to the start
   address with no check (``filetype_u2p.cc``, read at 1.1.0 (C64U),
-  the 3.15 dev build and the bench 3.15a build; only a ``.cfw`` gets ``load_format_1``'s
+  build D and bench build E; only a ``.cfw`` gets ``load_format_1``'s
   checks, and 1.1.0 has none). So, before anything is uploaded or selected:
   the SHA-256 of the local file must equal the caller's record; the file
   extension (local and on the device) must be the product's update
@@ -38,7 +38,7 @@ button and never cuts power. It never retries Run Update.
   ``"official"``); one holding :data:`SILENT_MARKER` and none of them is a
   C64U *SILENT* updater (``kind="silent"``; owner, 2026-11-09). The marker
   alone says nothing: non-SILENT bench builds print it too
-  (``update_u64ii.cc:117`` at the bench 3.15a build is outside any ``#if SILENT``), so a
+  (``update_u64ii.cc:117`` at bench build E is outside any ``#if SILENT``), so a
   marked image with all three prompts is a prompting one. Anything else
   (no prompts and no marker, as in a RAM application image, or only some of
   the prompts) is **not an updater image** and is refused: Run Update would
@@ -107,7 +107,7 @@ button and never cuts power. It never retries Run Update.
 
 Evidence grades: everything here is source-read or taken from the
 2026-11-09 #543/#562 bench records, except one live flash (2026-11-09,
-n=1): the C64U over ethernet, a SILENT bench image, the bench 3.15a build -> the next bench build,
+n=1): the C64U over ethernet, a SILENT bench image, bench build E -> bench build F,
 steps ``validate`` through ``verify``, ``identity_verified=True``, unattended
 with no button press. REST answered about 125 s after the Run Update ENTER
 (``wait_seconds`` 105, counted from when the updater was seen to start;
@@ -188,14 +188,14 @@ _log = logging.getLogger(__name__)
 FIRMWARE_IMAGE_KINDS = ("silent", "dev", "official")
 
 #: The C64U bench updater prints this when it forces the module flash
-#: (``update_u64ii.cc:117``, the bench 3.15a build). It is not inside
+#: (``update_u64ii.cc:117``, bench build E). It is not inside
 #: ``#if SILENT``, so prompting bench builds carry it too: only the marker
 #: *with no prompt string* identifies a SILENT updater.
 SILENT_MARKER = b"bench: forcing module flash"
 
 #: The updater prompts a SILENT build compiles out (``update_common.h``
 #: ``check_flash_disk``/``reset_config``, ``update_u64ii.cc``/``update_u64.cc``
-#: ``do_update``; 1.1.0, the 3.15 dev build, the bench 3.15a build). Every prompting updater
+#: ``do_update``; 1.1.0, build D, bench build E). Every prompting updater
 #: holds all three; every ``update.u64``/``update.ue2`` in the 1541ultimate
 #: build trees read on 2026-11-09 did.
 PROMPT_STRINGS = (
@@ -213,7 +213,7 @@ HASH_FIELD = b"git_commit_hash"
 
 #: ``/v1/info`` ``product`` -> device family. Product names from
 #: ``product.cc`` ``product_name[]`` (1.1.0 with and without
-#: ``COMMODORE``; the 3.15 dev build; the bench 3.15a build). The bench C64U on the bench 3.15a build reports
+#: ``COMMODORE``; build D; bench build E). The bench C64U on bench build E reports
 #: ``Ultimate 64-II``; on official 1.1.0 it reports ``C64 Ultimate``. A
 #: non-COMMODORE ``U64 == 2`` build on an Ultimate 64 Elite II board would
 #: also report ``Ultimate 64-II``; both take ``.ue2`` and are mapped to
@@ -236,9 +236,9 @@ _CFW_FINGERPRINT = 0x4115ADDE
 
 #: Where both updaters are linked: ``target/u64ii/riscv/update/linker.x``
 #: ``memory : ORIGIN = 0x03000000, LENGTH = 0x01000000`` (1.1.0,
-#: the 3.15 dev build, the bench 3.15a build) and ``target/u64/nios2/updater/linker.x``
-#: ``avalon2mem_0 : ORIGIN = 0x03000000, LENGTH = 16777216`` (the 3.15 dev build,
-#: the bench 3.15a build). A record or start address outside it would be written over
+#: build D, bench build E) and ``target/u64/nios2/updater/linker.x``
+#: ``avalon2mem_0 : ORIGIN = 0x03000000, LENGTH = 16777216`` (build D,
+#: bench build E). A record or start address outside it would be written over
 #: the running application or into nothing.
 LOAD_WINDOW = (0x03000000, 0x04000000)
 
@@ -465,7 +465,7 @@ def inspect_update_image(data: bytes) -> UpdateImageInfo:
     ``{load, length, start}`` (little-endian ``uint32``, as ``hex2bin -r``
     writes them on the host), then ``length`` bytes to ``load``, until the
     file ends. It does **not** skip ``hex2bin``'s padding to 4 bytes, and
-    1.1.0 jumps to the *last header read*'s start (the 3.15 dev build to the last
+    1.1.0 jumps to the *last header read*'s start (build D to the last
     non-zero one). So an image is accepted only if:
 
     * it does not start with the ``.cfw`` fingerprint (it would be loaded as

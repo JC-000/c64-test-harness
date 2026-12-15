@@ -7,7 +7,7 @@ Reset``. It saves exactly one key, and refuses unless that key is the only
 RAM-vs-flash difference among the stores it can compare.
 
 **There is no read-only path to flash values** (source read, C64U 1.1.0
-1.1.0 and U64E 3.15 dev build):
+1.1.0 and U64E build D):
 
 * No REST route returns them. ``route_configs.cc`` ``emit_store`` reports
   RAM ``current`` and the compiled-in ``default`` only.
@@ -169,7 +169,7 @@ def _skip_reason(name: str, why_not_loaded: str) -> str:
 #:   ``NetworkInterface::effectuate_settings``, which calls ``dhcp_stop()``
 #:   unconditionally on a link-up interface (``network_interface.cc:403-407``),
 #:   clearing the address the REST connection uses and aborting every
-#:   connection on it.  U64E 3.15 dev build :427-437 guards this; the C64U does not.
+#:   connection on it.  U64E build D :427-437 guards this; the C64U does not.
 #: * WiFi settings (own page 0x57494649): the same path through
 #:   ``NetworkLWIP_WiFi::effectuate_settings`` (``network_esp32.cc:123-125``).
 #: * Network Settings (own page 0x4E455400): REST checks ``X-Password``
@@ -210,7 +210,7 @@ FLASH_DIFF_SKIPPED: dict[str, str] = {
 }
 
 #: Per-socket SID-chip stores, matched by name, never loaded and never a
-#: target, with a one-line reason.  Names re-derived from source: at the 3.15 dev build
+#: target, with a one-line reason.  Names re-derived from source: at build D
 #: ``"SID Socket %d: "`` + ``ARMSID`` (``sid_device_armsid.cc:82``),
 #: ``PDsid`` (``sid_device_pdsid.cc:25``), ``SidKick`` / ``SidKick Pico``
 #: (``sid_device_sidkick.cc:47``), ``FPGASID`` (``sid_device_fpgasid.cc:124``)
@@ -219,7 +219,7 @@ FLASH_DIFF_SKIPPED: dict[str, str] = {
 #: ``"SwinSID Ultimate in Socket %d"`` (:60).
 #:
 #: Why: ARMSID, PDsid and SidKick are custom stores with no flash page
-#: (``ConfigStore(NULL, ...)`` + ``add_custom_store``, the 3.15 dev build
+#: (``ConfigStore(NULL, ...)`` + ``add_custom_store``, build D
 #: ``sid_device_armsid.cc:88-91``, ``sid_device_pdsid.cc:28/63``,
 #: ``sid_device_sidkick.cc:50/88``) whose ``read()`` is empty
 #: (``sid_device_pdsid.h:23``, ``sid_device_sidkick.h:23``,
@@ -245,7 +245,7 @@ FLASH_DIFF_SKIPPED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 #: Flash pages that hold more than one store, from source
 #: (``u64_config.cc``: ``STORE_PAGE_ID`` ``0x55363443`` at 1.1.0 :417-825 and
-#: the 3.15 dev build :480-906). Saving any store on a page writes all of them, so
+#: build D :480-906). Saving any store on a page writes all of them, so
 #: a target on a page that also holds a skipped store is refused.
 FLASH_SHARED_PAGES: tuple[frozenset[str], ...] = (
     frozenset({
