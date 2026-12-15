@@ -25,6 +25,19 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`BASELINE_RECORDED_CATEGORY_SETS` re-read on 3.15a development builds; a second Ultimate-line record.** (#641)
+  - *What changed:* the `"ultimate"` record is now the Ultimate 64 Elite on a
+    3.15a development build based on upstream master (`SoftIEC Drive Settings`
+    4 items, `User Interface Settings` 11; totals 154 / 40 / 12 / 206) and a new
+    `"ultimate-c64u"` record covers C64 Ultimate hardware on Ultimate-line
+    firmware (`Speaker Mixer`, no `Clock Settings`, `U64 Specific Settings` 29;
+    167 / 33 / 12 / 212). New `recorded_set_for(generation, categories)`
+    selects between them by category list. Records are keyed by name, so
+    `BASELINE_NEVER_TOUCH_BY_GENERATION` gained an `"ultimate-c64u"` entry per store.
+  - *Who is affected:* code indexing `BASELINE_RECORDED_CATEGORY_SETS["ultimate"]`
+    for C64 Ultimate hardware, and anything comparing against the old 3.15
+    counts. `apply_factory_baseline` does not read the record and is unchanged.
+
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

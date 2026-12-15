@@ -486,8 +486,9 @@ took (`U64BaselineError` if it did not), logs pre-existing drift at INFO rather
 than failing on it, and accepts `exempt=[(category, item)]` for
 detection-derived values inside a covered store. Exempt items are listed under
 `report.detection_derived` and are never compared or PUT. Which stores a device
-generation lists, and how many items each has (device-read on the U64E,
-source-derived only on the C64U), is recorded in
+lists, and how many items each has (device-read on the two Ultimate-line
+records, source-derived only on the C64U 1.1.0 record), is recorded per
+hardware type in
 `BASELINE_RECORDED_CATEGORY_SETS` in the same module — cite that table by name
 rather than a figure copied out of it. Hold the device's `DeviceLock`
 when calling it: `create_manager(backend="u64")` runs it for you inside the lock
