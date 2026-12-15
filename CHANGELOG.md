@@ -25,6 +25,43 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`BASELINE_RECORDED_CATEGORY_SETS` re-read on 3.15a development builds; a second Ultimate-line record.** (#641)
+  - *What changed:* the `"ultimate"` record is now the Ultimate 64 Elite on a
+    3.15a development build based on upstream master (`SoftIEC Drive Settings`
+    4 items, `User Interface Settings` 11; totals 154 / 40 / 12 / 206) and a new
+    `"ultimate-c64u"` record covers C64 Ultimate hardware on Ultimate-line
+    firmware (`Speaker Mixer`, no `Clock Settings`, `U64 Specific Settings` 29;
+    167 / 33 / 12 / 212). New `recorded_set_for(generation, categories)`
+    selects between them by category list. Records are keyed by name, so
+    `BASELINE_NEVER_TOUCH_BY_GENERATION` gained an `"ultimate-c64u"` entry per store.
+  - *Who is affected:* code indexing `BASELINE_RECORDED_CATEGORY_SETS["ultimate"]`
+    for C64 Ultimate hardware, and anything comparing against the old 3.15
+    counts. `apply_factory_baseline` does not read the record and is unchanged.
+
+- **`run_prg_via_sys(reset=True)` no longer matches a prompt from before the reset (#633).**
+  - *What changed:* the old screen stays readable for about 2.2 s after the
+    reset call while the KERNAL RAM test runs (measured on an Ultimate 64
+    Elite and on C64 Ultimate hardware, 3.15a development builds, n=10 each:
+    the old `READY.` wait returned after about 45 ms). The function now plants
+    a sentinel byte at `$FE` before the reset and accepts `READY.` only once the
+    sentinel reads back as zero and the jiffy clock (`$A0-$A2`) is running.
+    It makes one extra one-byte write before the reset (declared as a transient
+    `HARNESS_SCRATCH` entry; it carries an `override=` reason so a `MemoryPolicy`
+    does not refuse it; the override is logged at WARNING under a non-permissive
+    policy) and polls the `$A0-$FE` window
+    (95 bytes, every 50 ms) while waiting. On timeout it still raises
+    `TimeoutError`; the message now says the reset had not finished when that
+    was the cause. The boot wait is bounded by `boot_timeout` as before, and a reset
+    now takes about 2.3 s on these devices before the program is written.
+  - *Who is affected:* callers of `run_prg_via_sys` with the default
+    `reset=True`; a transport whose memory reads return zeros for `$A0-$FE`
+    (a fake) will now time out, and so will a machine whose reset does not run
+    the KERNAL RAM test and start the jiffy clock, such as one with an
+    autostart cartridge (unmeasured): the call raises `TimeoutError` after
+    `boot_timeout`; pass `reset=False` to run under one.
+
+- **The SocketDMA write fast path verifies only bytes that read back as RAM (#649).** A span ending under BASIC or KERNAL ROM used to compare ROM contents against the tail, fail after `socket_dma_verify_timeout` (2 s) and rewrite over REST. The verify now takes the last up to 16 bytes that lie outside ROM and the I/O window; a span with no such byte is accepted on the in-band barrier alone (an INFO line says the read-back was skipped). Those bytes can lie well before the end of the span (a 44 KiB write at `$5000` verifies the bytes just below `$A000`), so the read-back is a sanity check on that part only and the IDENTIFY barrier is the proof of completion. A readable tail that mismatches still falls back to REST.
+
 - **New `Ultimate64Client.probe_readmem_zero_length()` fills `readmem_rejects_zero_length`.**
   - *What changed:* the method sends a bodyless `readmem?length=0` itself (`read_mem`
     refuses a zero length locally, so it never reached the device), maps HTTP 400 naming
@@ -68,11 +105,12 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     (`$9F00-$C100`). The skipped spans are written a second time after the
     post-`READY.` settle window, since the KERNAL RAM test leaves `$55` at
     `$A000` when it runs after the first write (first device run: the byte at
-    `$A000`, body offset `$100` in that test, read `$55`). The mechanism is
-    inferred, not measured: the RAM test runs before the screen is cleared,
-    so it can only follow the write if the `READY.` wait matched a prompt
-    from before the reset took effect (one failing run, then 3 of 3
-    passing, unpaired). The wait is also applied to a body that starts under
+    `$A000`, body offset `$100` in that test, read `$55`). The mechanism was
+    measured afterwards (#633): the RAM test runs before the screen is
+    cleared, and the old prompt stays readable about 2.19 s after the reset
+    call, so a `READY.` wait matched it; `reset=True` now waits for the
+    reset to finish before the first write, and the second write is defence
+    in depth. The wait is also applied to a body that starts under
     ROM. A body that touches the I/O window `$D000-$DFFF` is
     refused with `ValueError` before any config PUT, reset or write. Bodies
     entirely below `$A000` behave as before. The spans under ROM are
@@ -92,8 +130,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     2026-12-14) it failed once at an early head (the byte at `$A000` read
     `$55`), passed 3 of 3 at the next head, and passed 3 of 3 on the final
     head including the leg for a body starting at `$A000` with a reset.
-    Unpaired, so the mechanism stays inferred; the paired measurement is
-    #633. Not run on C64 Ultimate hardware.
+    Unpaired; the cause was measured separately (#633). Not run on C64
+    Ultimate hardware.
 
 - **`inject_joystick` on VICE now works, and needs
   `ViceConfig(joyport_io_simulation=...)`** (issue #558).
@@ -324,6 +362,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. Not measured on C64 Ultimate hardware yet.
 - **Device time zone helpers and a guarded flash save of the zone** (issue
   #631, `backends/ultimate64_time.py`, 14 root exports). `get_time_zone`,
   `set_time_zone` (validated against the device's own list) and the

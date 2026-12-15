@@ -210,7 +210,8 @@ class ScratchRegion:
     dotted path of the writer; ``configurable`` names the kwarg or
     constant that moves the address (``"hardcoded"`` when nothing
     does).  ``transient`` means the prior contents are written back
-    afterwards — nothing more.  It does NOT mean the span is safe to
+    afterwards, or wiped by the machine reset that follows (the #633
+    reset sentinel at ``$FE``) — nothing more.  It does NOT mean the span is safe to
     execute from while the operation runs (the REU staging window is
     filled by REC DMA with the CPU live, and the liveness probe only
     restores on success), and it does not undo side effects of code
@@ -319,6 +320,16 @@ HARNESS_SCRATCH: tuple[ScratchRegion, ...] = (
                 "loop also does INC $FC, leaving $FC past the last whole "
                 "page",
         configurable="hardcoded",
+    ),
+    ScratchRegion(
+        0x00FE, 0x00FF,
+        owner="execute.run_prg_via_sys",
+        purpose="reset sentinel (#633): one byte planted before the reset "
+                "and polled until the KERNAL RAM test clears it; the write "
+                "carries override=; the KERNAL's RAM test zeroes zero "
+                "page, so the previous value is not written back",
+        configurable="hardcoded",
+        transient=True,
     ),
     ScratchRegion(
         0x0277, 0x0281,
