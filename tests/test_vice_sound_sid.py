@@ -2,7 +2,7 @@
 
 Everything here is offline: ``subprocess.Popen`` is mocked, so no x64sc
 is ever spawned.  The behavioural claims about VICE come from the 3.10
-sources (``~/Documents/vice-src/3.10``) and are cited per test:
+sources (a local checkout) and are cited per test:
 
 - ``src/sid/sid.c:130-142`` (``sid_read_off``) and ``sid.c:276-284``
   (the ``val < 0`` fallback) -- with the sound core off, ``$D41B`` and

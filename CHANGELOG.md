@@ -25,6 +25,16 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`CbmFixConstantStaleWarning` message ending changed.**
+  - *What changed:* the text no longer refers to a private file. It now ends
+    "until then the device keeps being graded leak-prone and its /Temp
+    hygiene stays armed." (`backends/u64_capabilities.py`).
+  - *Who is affected:* a suite that matches the old ending ("the CLAUDE.md
+    hardware-safety clause stays in force."). The warning class, its trigger
+    and the rest of the message are unchanged. "Armed" holds by default: a
+    client built with `temp_hygiene=False`, with `U64_AUTO_TEMP_GC=0` or with
+    an explicit write threshold stays disarmed.
+
 - **`run_prg_via_sys` accepts a PRG body that reaches under ROM** (issue
   #532).
   - *What changed:* the parts of the body under BASIC ROM (`$A000-$BFFF`)
@@ -453,7 +463,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   GideonZ/1541ultimate#1167, loaded into RAM; a capture was started and
   finished on one session and a played `.tap` loaded. It also ran,
   unchanged, on a C64 Ultimate on 2026-11-30, n=2: 5 passed each time, on
-  the head of GideonZ/1541ultimate#1167 (commit `2e9ef87fb`), unmodified
+  the head of GideonZ/1541ultimate#1167, unmodified
   and loaded into RAM, which is a development build and not released C64
   Ultimate firmware. Not run on any released firmware (the C64 Ultimate's
   1.1.0 included) or on any firmware without #1167. See `docs/tape.md`.

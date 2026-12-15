@@ -689,10 +689,10 @@ def test_question_popups_are_never_answered():
 
 def test_power_cycle_from_a_jtag_image_is_proven_by_the_hash_change(env):
     ev = env[0]
-    client = FakeClient(ev, [info("42c032f42"), info("6970255d1")])     # no REST drop observed at all
-    rec = jl.power_cycle("c64u", expect_git_hash="6970255d1", lock_factory=locks(ev), client_factory=client,
+    client = FakeClient(ev, [info("5a5a5a5a5"), info("3c3c3c3c3")])     # no REST drop observed at all
+    rec = jl.power_cycle("c64u", expect_git_hash="3c3c3c3c3", lock_factory=locks(ev), client_factory=client,
                          browser_factory=lambda h: FakeBrowser(ev), sleep=lambda s: None, log=lambda m: None)
-    assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "6970255d1"
+    assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "3c3c3c3c3"
 
 
 def test_cold_load_holds_reset_from_the_fpga_load_until_upload_and_magic(env, monkeypatch):

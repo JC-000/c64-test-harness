@@ -733,7 +733,7 @@ def test_mount_disk_slot_is_a_plain_letter():
 def test_mount_disk_with_a_body_uses_post():
     """Upload-and-mount is the POST form; PUT is mount-by-device-path.
 
-    S: 1541u-315preview software/api/route_drives.cc:109 registers
+    S: pre-release 3.15 tree, software/api/route_drives.cc:109 registers
     ``API_CALL(PUT, drives, mount, NULL, ...)`` with ``image`` P_REQUIRED
     and a NULL body handler, while :141 registers
     ``API_CALL(POST, drives, mount, &attachment_writer, ...)`` which
@@ -1040,17 +1040,6 @@ def test_drive_load_rom_accepts_the_two_rom_sizes(size):
     with patch("urllib.request.urlopen", mock):
         c.drive_load_rom("a", bytes(size))
     assert [r[0].get_method() for r in captured] == ["POST"]
-
-
-def test_creates_temp_attachment_docstring_cites_the_1_1_0_route_table():
-    """#417 review: the 1.1.0 table has been read (7b628eb1); it is not 'not available'."""
-    import inspect
-    import re as _re
-
-    doc = _re.sub(r"\s+", " ", inspect.getdoc(Ultimate64Client._creates_temp_attachment) or "")
-    assert "not available" not in doc
-    for token in ("7b628eb1", "route_drives.cc:149", "route_machine.cc:125", "attachment_reu"):
-        assert token in doc, token
 
 
 def test_drive_load_rom_rejects_bad_type():

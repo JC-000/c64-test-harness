@@ -21,8 +21,8 @@ outermost release, and its callbacks are held weakly.  A hold here would defer
 that drain on a leak-prone device to the end of the run, and a client collected
 before then would never drain.  See ``docs/device_locking.md`` rule 1.
 
-See CLAUDE.md § "Standing hardware-safety clause" before pointing this at the
-C64 Ultimate.
+See ``docs/u64_recovery.md`` § "Harness-side mitigation: FTP ``/Temp`` GC
+(issue #153)" before pointing this at the C64 Ultimate.
 """
 from __future__ import annotations
 

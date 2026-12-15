@@ -4,7 +4,7 @@ What was reported: in 2/2 sessions the very first ping timed out on the
 6510 while the host's echo reply was on the wire; not the ARP effect,
 not the link, not "too soon after init".
 
-What it is (U64E fw 3.15 fork ``4011c97c``, external RR-Net cabled
+What it is (U64E fw 3.15, build B, external RR-Net cabled
 point-to-point to a macOS USB NIC, 1 MHz, ``DeviceLock`` held,
 2026-09-05, scratchpad ``exp222.py`` / ``exp222b.py``): **frames that
 arrived while nobody was reading sit in the CS8900a's RX queue, and an

@@ -80,8 +80,8 @@ _ULTIMATE_WRITEMEM_FIXED_FROM = (3, 15)
 #: **Nothing changes on its own while this is ``None``** (#248). The C64U
 #: firmware is the ``u64ii`` build of the same 1541ultimate tree, so a later
 #: release will carry #686 — but it still grades ``writemem_post_safe=False``
-#: here, keeping the device on the 128 threshold and the CLAUDE.md
-#: hardware-safety clause in force after it stopped being true. Staying on
+#: here, keeping the device on the 128 threshold and its ``/Temp`` hygiene
+#: armed after the reason for it stopped being true. Staying on
 #: 128 is safe, so the grade does not guess; instead a CBM device reporting a
 #: version above :data:`_CBM_LAST_KNOWN_UNFIXED` while this is still ``None``
 #: emits :class:`CbmFixConstantStaleWarning` (a log line alone is invisible in
@@ -158,8 +158,8 @@ def _notice_cbm_constant_stale(version: tuple[int, ...]) -> None:
         "in backends/u64_capabilities.py is still None, so it is graded "
         f"writemem_post_safe=False (threshold {THRESHOLD_POST_RISKY}) without "
         f"anyone having checked. Establish whether {_dotted(version)} carries "
-        "#686 and set that constant (#248); until then the CLAUDE.md "
-        "hardware-safety clause stays in force."
+        "#686 and set that constant (#248); until then the device keeps being "
+        "graded leak-prone and its /Temp hygiene stays armed."
     )
     # Log first: under ``-W error`` the warning raises, and the log line
     # should survive that.

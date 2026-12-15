@@ -5,9 +5,9 @@ error**. None of them raises, and all three were found by a downstream
 SID-measurement project building against this harness (issues #193, #195,
 #196). This page is the reference for what is true and what to do.
 
-Source citations marked `S` are VICE 3.10 (`~/Documents/vice-src/3.10`)
+Source citations marked `S` are VICE 3.10 (a local checkout of the source tree)
 or the Ultimate 3.15 pre-release firmware tree
-(`~/Documents/1541u-315preview`).
+(a local checkout of the pre-release source).
 
 ---
 

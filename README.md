@@ -11,7 +11,7 @@ Tests written against the `C64Transport` protocol run unchanged on either one, a
 
 Requirements: Python ≥ 3.10. The package has no runtime dependencies (`pytest` comes with the `dev` extra, `watchdog` with `notify`). The VICE backend needs **VICE 3.10** (`x64sc` and `c1541`), built with ethernet support if you want the CS8900a tests. The Ultimate backend needs only network reach to the device's REST API. VICE is not required for hardware-only use.
 
-The canonical venv lives **outside the repo**, at `~/.local/share/c64-test-harness/venv`, on both platforms. The docs and helper scripts assume that path. It is for developing this repo. Other repos and lanes that use the harness on this bench use the central venv at `~/.local/share/c64-harness/venv` instead, which the new-computer-setup repo maintains (`toolchain-brew/harness-venv.sh`).
+The canonical venv lives **outside the repo**, at `~/.local/share/c64-test-harness/venv`, on both platforms. The docs and helper scripts assume that path. It is for developing this repo. Other repos and lanes that use the harness on this bench use a separate venv of their own (harness `master` from GitHub) instead.
 
 ### macOS (Homebrew): the primary, current path
 
@@ -21,7 +21,7 @@ This is how the project's dev machine is set up. It was last checked on 2026-09-
 - Homebrew `vice` 3.10 at `/opt/homebrew/bin/x64sc` and `c1541`, where `x64sc -features` reports `HAVE_RAWNET yes` / `HAVE_PCAP yes`;
 - the venv on Homebrew `python@3.13` (3.13.13).
 
-Python is not pinned: use Homebrew's current `python` formula, whatever release it is (3.15.0 on 2026-10-21, when master passed its suite in the central `~/.local/share/c64-harness/venv` built on it with `[dev,notify]`; this repo's own dev venv was still on 3.13 then), and fix forward when it moves.
+Python is not pinned: use Homebrew's current `python` formula, whatever release it is (3.15.0 on 2026-10-21, when master passed its suite in a separate venv built on it with `[dev,notify]`; this repo's own dev venv was still on 3.13 then), and fix forward when it moves.
 
 ```bash
 brew install vice python
@@ -166,7 +166,7 @@ Hardware reading, in order:
 - **REST transport:** `Ultimate64Transport` provides memory, screen, keyboard and reset over HTTP. `Ultimate64InstanceManager` pools several devices and works with `run_parallel()`.
 - **Queue-aware device locking:** `DeviceLock` serializes access to a shared device across processes. It heartbeats while held, so a waiter queued behind a live, progressing holder keeps waiting instead of timing out. A chain of holders handing the lock on is capped (`_MAX_HOLDER_HANDOFFS`). `acquire_or_raise()` raises `DeviceLockTimeout`, whose message says whether you are queued, the holder looks wedged, or the lock is stale. `U64_DEVICE_LOCK_TIMEOUT` is a wait budget, not a gate. A device's ethernet and WiFi addresses, or a name and its IP, share one lock once they are listed in the offline alias map (`devices.toml`, #519). The optional `c64-test-harness[notify]` extra adds `watchdog`-based wakeups. Full contract in [docs/device_locking.md](docs/device_locking.md).
 - **Known state on entry:** `apply_factory_baseline()` resets the covered config categories to the firmware's defaults and asserts `current == default`. The manager runs it at `acquire()` on Ultimate-line (3.x) firmware ([below](#unified-backend-manager)).
-- **Automatic `/Temp` hygiene on leak-prone firmware** (every C64 Ultimate 1.x release until `_CBM_WRITEMEM_FIXED_FROM` is set, 1.1.0 included; any Ultimate-line < 3.15; firmware the probe could not identify):
+- **Automatic `/Temp` hygiene on leak-prone firmware** (C64 Ultimate 1.1.0, and every later 1.x release for as long as the harness grades it leak-prone, that is until `_CBM_WRITEMEM_FIXED_FROM` is set; any Ultimate-line < 3.15; a firmware version that was read but not recognised; a probe that never answered leaves hygiene unarmed until a later request re-probes, and the first attachment-creating request on such a device is decided on that stale grade, so it goes unswept):
   - The client sweeps `/Temp` over FTP before the first upload after this process takes the device's `DeviceLock` (or its first upload ever), and before every further upload once one attachment is pending (budget 1, keep 1, mounted images kept; #511). It also sweeps on `DeviceLock` release, and on `close()` while this process still holds the lock.
   - If FTP is off at that first sweep it enables FTP File Service once per process and retries. It refuses body-carrying calls, before sending anything, raising `Ultimate64TempHygieneError` (from `backends.ultimate64_client`; catch `Ultimate64Error` at the root), if the sweep still cannot run, or if this process does not hold the device's `DeviceLock`.
   - To turn FTP on yourself (for the `storage_*` helpers, say), call `enable_ftp_service(client)` while holding the `DeviceLock`. It writes only when FTP is off, verifies the write by read-back, logs a WARNING, and never saves to flash, so the setting lasts until power-on.
@@ -597,7 +597,7 @@ finally:
 
 **Large single-call `write_memory()` on hardware.**
 - `Ultimate64Client.write_mem`'s POST form has no known upper bound.
-- A controlled re-run read back 0/50 corrupted: 25 single 38,911-byte POSTs at `$0801` plus 25 sentinel-bed writes, on U64E fw 3.15 `4011c97c`, with the CPU paused and the payload below `$A000`.
+- A controlled re-run read back 0/50 corrupted: 25 single 38,911-byte POSTs at `$0801` plus 25 sentinel-bed writes, on a U64E (build B), with the CPU paused and the payload below `$A000`.
 - Issue #231 had reported one wrong byte in a 47,103-byte POST. It is closed as non-reproducing, not refuted: a running CPU and the ROM shadow above `$A000` explain it, and its build was not re-tested.
 - Any bulk read-back check must pause the CPU and stay below `$A000` (see the `write_mem` docstring).
 

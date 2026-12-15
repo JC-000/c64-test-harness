@@ -7,7 +7,7 @@ Gated on ``U64_HOST`` so it skips cleanly with no device, following
 This module exists to settle the claims that could only be read out of
 the firmware source, never observed. Each such test names the claim it
 is checking in its docstring. Written against the Ultimate 3.15
-pre-release tree (``~/Documents/1541u-315preview``); the U64E was
+pre-release tree (a local checkout); the U64E was
 reported on firmware 3.15 / FPGA 123 / core 1.4E.
 
 Nothing here changes flash: every write is in-memory only, because

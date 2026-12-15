@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run an Ultimate 64 (Elite) application from RAM, without writing flash: the "Run Update" path.
 
-The image is a RAM-run ``.u64`` (1541ultimate branch ``jtagv/u64-ramrun``: ``tools/make_ramrun.py`` around the app's
+The image is a RAM-run ``.u64`` (built by a RAM-run build tool, ``tools/make_ramrun.py``, which is not published: it wraps the app's
 ``ultimate.app`` plus ``ramrun_stub.S``). "Run Update" on a ``.u64`` (``filetype_u2p.cc`` load_format_0) copies each
 record to its load address and jumps; the stub silences the running app's DMA, copies the app to 0x0 and starts it.
 Nothing is written to flash. The flashed app comes back only with a power cycle (the U64E has no software one).
@@ -56,7 +56,7 @@ def bound_u64(host: str) -> str:
     return uid
 
 
-# tools/make_ramrun.py (1541ultimate jtagv/u64-ramrun 30cd96ff9): the stub at __updater_start, the app staged 0x1000
+# tools/make_ramrun.py (a RAM-run build tool, not published): the stub at __updater_start, the app staged 0x1000
 # above it, and "RAMR" as the first word of the stub's ramrun_params block (ramrun_stub.S:68-73), which make_ramrun.py
 # finds with rfind and fills with source, destination, length, entry.
 RAMRUN_STUB_ADDR = 0x03000000

@@ -15,8 +15,8 @@ Every entry below was reproduced on this bench and read back to the VICE
 |---|---|
 | OS | macOS 26.6.2, arm64 (Apple Silicon), at the time of the reproductions; the bench is now on macOS 27.0 and they have not been re-run there |
 | VICE | 3.10, Homebrew bottle — `/opt/homebrew/bin/x64sc` |
-| VICE | 3.10, local build with `--enable-ethernet` — `~/.local/opt/vice-3.10-ethernet/bin/x64sc` |
-| source | `~/Documents/vice-src/3.10/` (see `docs/vice_build_provenance.md`) |
+| VICE | 3.10, local build with `--enable-ethernet` |
+| source | a local extract of the VICE 3.10 source (see `docs/vice_build_provenance.md`) |
 
 Unless a bug says otherwise, it reproduces identically on **both** builds,
 which rules out a packaging fault in the bottle.

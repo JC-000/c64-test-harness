@@ -1,7 +1,7 @@
 """Every TX site SkipNows received frames when ``Rdy4TxNOW`` is clear (issue #487).
 
 ip65's ``send`` (``drivers/cs8900a.s:452-467``, source-read at
-``~/Documents/c64-https/ip65``) bids, then checks BusST bit 8
+the c64-https project's ip65 checkout) bids, then checks BusST bit 8
 (``Rdy4TxNOW``) up to 8 times, and on each clear read issues SkipNow
 (RxCFG ``|= $40``) to free a received frame from the shared buffer.
 It gives up after the 8.  The harness only polled, and on silicon a chip starved by unread RX frames
@@ -33,7 +33,7 @@ from test_cs8900a_drain import _ChipThatAnswersLater, _echo_reply_for, _stale
 LOAD, TX_BUF, ARP_BUF, RX_BUF, RESULT = 0x4000, 0x5000, 0x5080, 0x5100, 0x5300
 BIG_BUF = 0x7000        # build_tx_code frames up to 1514 B: clear of RESULT
 MAC_C64 = bytes.fromhex("02c640000001")
-MAC_HOST = bytes.fromhex("c05627b11638")
+MAC_HOST = bytes.fromhex("02005e100001")
 IP_C64, IP_HOST = bytes([10, 0, 66, 201]), bytes([10, 0, 66, 1])
 TRIES = 8               # ip65's count; bp.CS8900A_TX_SKIP_TRIES must equal it
 

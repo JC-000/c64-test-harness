@@ -34,7 +34,7 @@ from cs8900a_sim import Cpu6502, Cs8900aSim
 
 LOAD, TX_BUF, ARP_BUF, RX_BUF, RESULT = 0x4000, 0x5000, 0x5080, 0x5100, 0x5300
 MAC_A = bytes.fromhex("02c640000001")
-MAC_B = bytes.fromhex("c05627b11638")
+MAC_B = bytes.fromhex("02005e100001")
 IP_A, IP_B = bytes([10, 0, 66, 201]), bytes([10, 0, 66, 1])
 
 BUILDERS = {

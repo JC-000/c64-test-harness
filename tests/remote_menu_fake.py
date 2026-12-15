@@ -6,8 +6,8 @@ here touches a device.
 
 What it models, and where each behaviour comes from:
 
-* **Wire format** (``Screen_VT100``, ``socket_gui.cc``, read at 7b628eb1 /
-  3a1ff9ff / 7b15448a7): ``IAC DONT LINEMODE, IAC WILL ECHO`` then ``ESC c``
+* **Wire format** (``Screen_VT100``, ``socket_gui.cc``, read at 1.1.0 /
+  build D / bench build E): ``IAC DONT LINEMODE, IAC WILL ECHO`` then ``ESC c``
   on connect; ``ESC[r;cH`` positioning; ``ESC[<sgr>m ESC[27m`` colour;
   ``ESC(0``/``ESC(B`` around line-drawing glyphs; 60x24.
 * **Screens** follow the 2026-11-09 transcripts of the 1541ultimate lane
@@ -36,7 +36,7 @@ What it models, and where each behaviour comes from:
   application, so the session goes silent without closing and new
   connections get no answer (modelled by :meth:`FakeUltimate.connector`).
 
-* **Task menu** (``TaskMenu``/``TaskSubMenu``, 584250385): F5 opens it on
+* **Task menu** (``TaskMenu``/``TaskSubMenu``, bench build F): F5 opens it on
   the Ultimate line and F1 on the framed ``COMMODORE`` layout; the other key
   pages the listing. A window 30 columns wide, at least 8 rows, centred; a
   category opened with RIGHT or ENTER draws its submenu inside that window,
@@ -1251,7 +1251,7 @@ class _Session:
         submenu (ContextMenu::init) sits inside it at its right edge, its top
         border one row above the chosen category (``y_offs = y - 1``) and a
         hook on its left edge at that category's row, as on the U64E
-        (178517dec, 2026-11-10)."""
+        (bench build G, 2026-11-10)."""
         names = [c for c, _ in self.tasks]
         rows = max(8, min(len(names) + 2, HEIGHT - 4))
         top = (HEIGHT - rows) // 2

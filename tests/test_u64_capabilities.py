@@ -314,7 +314,7 @@ def test_the_threshold_keys_on_is_true_even_if_validation_is_bypassed():
 
 @pytest.mark.parametrize("grade", [True, False, None])
 def test_the_transport_single_request_path_agrees_with_the_threshold(grade):
-    """The coupling that still guards something (CLAUDE.md 2c after #294/#252).
+    """The coupling that still guards something (after #294/#252).
 
     ``Ultimate64Transport.write_memory`` sends one request, POST-eligible,
     only when ``_rest_write_is_post_safe()``; otherwise it chunks onto PUT.

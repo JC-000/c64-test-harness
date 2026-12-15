@@ -246,11 +246,10 @@ transport it is also the only route that avoids a leak — leak
 
 The large POST form itself carries an unresolved question
 ([#231](https://github.com/JC-000/c64-test-harness/issues/231)). A 47,103-byte
-single-call write at `$0801` on the U64E (fork build
-`71480a9d`), with the machine running from `READY.`, read back
+single-call write at `$0801` on the U64E (build A), with the machine running from `READY.`, read back
 with exactly one wrong byte in both of n=2 trials, at offsets 2715 and
 3181. The same bytes written in 84-byte chunks were byte-exact 2/2. A
-controlled re-run on the U64E at `4011c97c` (range `$0801-$9FFF`, single
+controlled re-run on the U64E on build B (range `$0801-$9FFF`, single
 POST, 25 trials into a sentinel bed) found 0/50 corrupted writes, 25
 payload and 25 bed, with the CPU paused. With the CPU running, the
 payloads were 0/25 corrupted, but one bed write showed 2 bad bytes just
@@ -288,7 +287,7 @@ anything is sent. Neither applies to a post-safe grade, even when
   unlocked process had uploaded 20 times with no sweep). A `close()`
   after the lock is gone does not sweep or write config either. The free
   `liveness_probe` is refused the same way. This was a supervisor
-  ruling on the #513 review, following CLAUDE.md rule 4 and #264. Every
+  ruling on the #513 review, following the rule that hygiene runs only while holding the lock (`docs/device_locking.md`) and #264. Every
   in-repo uploader already holds the lock: scripts via
   `hold_device_lock`, pytest via the conftest guard, and
   `run_u64_parallel_locked.py`'s children through that guard.
@@ -934,3 +933,32 @@ not an ancestor of bce4535e; a `u64ii` release cut from `master` after
 - Issue [#153](https://github.com/JC-000/c64-test-harness/issues/153) — automatic FTP `/Temp` GC to defuse the writemem-accumulation wedge before it starts
 
 - [`src/c64_test_harness/backends/ultimate64_temp_gc.py`](../src/c64_test_harness/backends/ultimate64_temp_gc.py) — `gc_temp_folder`, `TempGCResult`, `auto_gc_override`, `hygiene_required`, `leak_budget`
+
+## Builds named in this repository's measurements
+
+Measurements in these docs, in code comments and in the skill name the
+firmware they ran on. Where that build is not a public upstream commit, it
+is named by one of the labels below, used identically everywhere. The
+package's recorded data (for example the `firmware=` fields of the
+entry-baseline records and a few error messages) still carries the original
+build identifiers, so a reader can map those strings to a label here. Dates
+are commit dates verified against the public repository where it has the
+commit, and otherwise the date of the measurement.
+
+| label | what it was | date | public base |
+|---|---|---|---|
+| Build A | U64E 3.15 development build | commit dated 2026-08-28 | not on any upstream branch or tag |
+| Build B | U64E 3.15 development build | commit dated 2026-09-04 | a merge of upstream `test-merge` into the head of public PR GideonZ/1541ultimate#835 |
+| Build C | U64E 3.15 development build, the U64E's firmware until 2026-09-15 | in service by 2026-09-02 (commit date not verifiable) | none verifiable |
+| Build D | U64E 3.15 development build | commit dated 2026-10-04 | upstream master `a1a1f44d` (2026-10-03, merge of #950) plus GideonZ/1541ultimate#835 (a public, unmerged PR) |
+| `bce4535e` | U64E 3.15 | commit dated 2026-09-11 | public: tip of upstream `test-merge` (merge of #884 onto v3.15) |
+| 1.1.0 | C64 Ultimate release 1.1.0 | n/a | the Commodore C64U source at tag 1.1.0, not on upstream |
+| Bench build E | bench 3.15a development build, both bench devices | 2026-11-09 | none verifiable |
+| Bench build F | the bench build the C64U reported after the 2026-11-09 flash | 2026-11-09 | none verifiable |
+| Bench build G | bench build with the IEC printer task menu, U64E | 2026-11-10 | none verifiable |
+| Bench build H | bench 3.15a development build on which the 2026-11-21 flash runs recorded the U64E | 2026-11-21 | none verifiable |
+
+No ordering between builds A, B and C is claimed beyond the dates above.
+Where a cited fact is upstream's own, the text cites the upstream change
+instead of a build (for example the four-session telnet cap is upstream #713,
+commit `29828d5aa`).

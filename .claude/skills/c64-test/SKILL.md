@@ -129,9 +129,9 @@ When you write a test that can point at the C64U:
 - **Do not touch the device at all** when the C64U is not the point of
   your task. Live gates stay unset by default — keep them that way.
 
-Full statement, and the switch that retires this clause
-(`DeviceCapabilities.writemem_post_safe`), in CLAUDE.md § "Standing
-hardware-safety clause" and `docs/u64_recovery.md`.
+The contract is stated in `docs/u64_recovery.md` § "Harness-side mitigation: FTP `/Temp` GC (issue #153)"
+and `docs/device_locking.md` § "Taking and releasing the lock both matter to `/Temp`". It applies to a device until
+`DeviceCapabilities.writemem_post_safe` is `True` for it.
 
 Device *state* in CLAUDE.md — which device is up, wedged, or reachable —
 can lag reality; the firmware-conditional rules above do not. REST

@@ -9,7 +9,7 @@ Two platforms are covered:
 
 `scripts/verify-dev-env.sh` is the read-only diagnostic for both.
 
-Both platforms use the same canonical venv, **outside the repo**, at `~/.local/share/c64-test-harness/venv`. Do not create a venv inside the repo or a worktree. That venv is for developing this repo; other repos and lanes on this bench use the central venv at `~/.local/share/c64-harness/venv`, maintained by the new-computer-setup repo (`toolchain-brew/harness-venv.sh`).
+Both platforms use the same canonical venv, **outside the repo**, at `~/.local/share/c64-test-harness/venv`. Do not create a venv inside the repo or a worktree. That venv is for developing this repo; other repos and lanes on this bench use a separate venv of their own (harness `master` from GitHub).
 
 The package has no runtime dependencies. The extras are `dev` (`pytest`) and `notify` (`watchdog`, for filesystem-event wakeups in `DeviceLock`). VICE 3.10 is needed only for the emulator backend. The package imports and drives Ultimate hardware without `x64sc`/`c1541` installed. `verify-dev-env.sh` still treats VICE as critical, so a hardware-only machine reports NOT READY.
 
@@ -26,7 +26,7 @@ The setup is manual and short:
 
 1. **Install Homebrew** if you don't have it yet: <https://brew.sh>. Never run `brew` as root.
 
-2. **Install VICE 3.10 and Homebrew's Python.** The `vice` bottle ships `x64sc` and `c1541` with ethernet support already compiled in, so no source build is needed. Python is not pinned: take the unversioned `python` formula, whatever release it is (3.15.0 on 2026-10-21, when master passed its suite in the central `~/.local/share/c64-harness/venv` built on it with `[dev,notify]`; this repo's own dev venv was still on 3.13 then), and fix forward when it moves:
+2. **Install VICE 3.10 and Homebrew's Python.** The `vice` bottle ships `x64sc` and `c1541` with ethernet support already compiled in, so no source build is needed. Python is not pinned: take the unversioned `python` formula, whatever release it is (3.15.0 on 2026-10-21, when master passed its suite in a separate venv built on it with `[dev,notify]`; this repo's own dev venv was still on 3.13 then), and fix forward when it moves:
 
    ```bash
    brew install vice python
@@ -227,9 +227,9 @@ The steps above build a harness. Moving to a new Mac takes more than that: some 
    - ChmodBPF;
    - a BPF-patched VICE that runs unprivileged.
 
-   All three are supported. Run `./scripts/build-vice-eth.sh` ([VICE ethernet without root](#vice-ethernet-without-root-the-patched-build)) and VICE ethernet needs no sudo. Install the root-owned bridge copies with digest-pinned, argument-free rules (step 8, "Bridge lifecycle") and the harness uses them in preference to the repo's. Without any rule the bridge tests skip with an `ELEVATION REQUIRED` notice, and nothing else is affected. Known gap, measured once (2026-10-20): the hardened cleanup copy installed here counted a killed but unreaped x64sc (a zombie) as a survivor and exited 1. That happens only while the launcher is alive and not reaping; the patched VICE is the launcher's direct child, where stock VICE was sudo's. Its owner fixed it in new-computer-setup `67e5a4e`, and the fix applies once that copy is reinstalled with its new digest. The live cleanup test reaps the bridge VICEs itself.
+   All three are supported. Run `./scripts/build-vice-eth.sh` ([VICE ethernet without root](#vice-ethernet-without-root-the-patched-build)) and VICE ethernet needs no sudo. Install the root-owned bridge copies with digest-pinned, argument-free rules (step 8, "Bridge lifecycle") and the harness uses them in preference to the repo's. Without any rule the bridge tests skip with an `ELEVATION REQUIRED` notice, and nothing else is affected. Known gap, measured once (2026-10-20): the hardened cleanup copy installed here counted a killed but unreaped x64sc (a zombie) as a survivor and exited 1. That happens only while the launcher is alive and not reaping; the patched VICE is the launcher's direct child, where stock VICE was sudo's. Its maintainer has fixed that, and the fix applies once the copy is reinstalled with its new digest. The live cleanup test reaps the bridge VICEs itself.
 
-6. **Mind the editable installs of other projects.** Other projects install this checkout editable into their own venvs; on 2026-10-20 the 1541ultimate lane did. Every source change, and every branch switch in the main checkout, then reaches their next run at once. Point them at the central venv (`~/.local/share/c64-harness/venv`, harness `master` from GitHub) instead where you can. Keep the main checkout on `master` while they work, and do branch work in a worktree with `PYTHONPATH=<worktree>/src`.
+6. **Mind the editable installs of other projects.** Other projects install this checkout editable into their own venvs; on 2026-10-20 the 1541ultimate lane did. Every source change, and every branch switch in the main checkout, then reaches their next run at once. Point them at a venv with harness `master` from GitHub instead where you can. Keep the main checkout on `master` while they work, and do branch work in a worktree with `PYTHONPATH=<worktree>/src`.
 
 7. **Exercise it offline.** Run `./scripts/verify-dev-env.sh --no-u64`, then `--smoke` (one headless VICE), then the full suite with no live gates set:
 
@@ -239,7 +239,7 @@ The steps above build a harness. Moving to a new Mac takes more than that: some 
 
    On 2026-10-20 at `c89f9cf`, with no live gates, no sudoers drop-in and no bridge, this run took 8 min 40 s: 7876 passed, 242 skipped, 2 xfailed, exit 0. Thirteen of the skips were the `ELEVATION REQUIRED` ones from step 5 (`bridge_iface` 8, `vice_root` 3, `bridge_scripts` 2). `verify-dev-env.sh --smoke` launched VICE, round-tripped 8 bytes and left no `x64sc` running.
 
-8. **Exercise it on hardware, only when the device is handed over.** The C64U and the U64E are shared, and another lane may be flashing either of them. Ask whoever is using them, wait for the handover, and check `device_lock_holder(host)` before you start. Every live run holds the `DeviceLock`: pytest takes it per test and scripts take it through `hold_device_lock`. On the C64U (fw 1.1.0, leak-prone), the CLAUDE.md hardware-safety clause applies in full. Route upload-heavy runs to the U64E.
+8. **Exercise it on hardware under the `DeviceLock`.** The C64U and the U64E are shared. Every live run holds the `DeviceLock`: pytest takes it per test and scripts take it through `hold_device_lock`. Take the lock and run once you hold it; other users queue behind you, and `device_lock_holder(host)` shows who holds it now. On leak-prone firmware (a C64 Ultimate 1.x, any Ultimate-line firmware below 3.15) the `/Temp` hygiene contract in `docs/u64_recovery.md` applies. Route upload-heavy runs to a device on post-safe firmware (the U64E), where an upload leaves nothing in `/Temp` to sweep.
 
 Two macOS facts that trip scripts written on Linux: stock macOS has no `timeout` command (Homebrew coreutils adds `timeout` and `gtimeout`), and pytest here has no `--timeout` option.
 
@@ -451,11 +451,11 @@ per refused store:
   request arrived on. The guard that makes this a live no-op is
   6b5ffc21 (upstream #805, merged to test-merge 2026-08-27, now on GideonZ
   master and in the public v3.15 and v3.15a release tags). Every recorded U64E
-  build carries it (`71480a9d`, `7f6fcb51`, `4011c97c`, `bce4535e`); the C64U's
-  1.1.0 does not. The bench baseline builds are fork build `7f6fcb51` and a build
+  build carries it (builds A, B and C and `bce4535e`; see "Builds named in this
+  repository's measurements" in `docs/u64_recovery.md`); the C64U's
+  1.1.0 does not. The bench baseline builds are build C and a build
   from upstream `test-merge` `bce4535e` (public v3.15 + #884; reported since
-  2026-09-15). `71480a9d` and `4011c97c`
-  are the builds behind #231's report and its re-run.
+  2026-09-15). Builds A and B are the builds behind #231's report and its re-run.
   On 1.1.0, `dhcp_stop()` runs unconditionally. So the no-op holds for the U64E
   only, and it must never be generalised to the C64U / 1.x line. On a statically addressed device the same path takes the
   `else` branch, which is why **tests must never configure a static address**.
@@ -632,7 +632,7 @@ resets, RAM writes and stream start/stop are outside it and not scanned.
 | `UCI_UDP_LIVE=1` (*mutate*) | `tests/test_uci_udp_send_live.py`, `tests/test_uci_udp_send_large_live.py` | UCI enabled, `reset()` + 3 s settle | one `uci_socket_write` = one datagram, no firmware coalescing; the 892-byte write ceiling. Enables `Command Interface` and puts back the value it read first (#268) |
 | `RRNET_UDP_LIVE=1` | `tests/test_rrnet_udp_send_live.py` | VICE + bridge (no U64) | VICE-side RR-Net UDP TX of a 256-byte frame (the largest the pre-#404 8-bit copy loop sent; `build_tx_code` now takes even lengths up to 1514, which the simulated chip pins and U64E silicon delivered, but this test does not cover frames above 256, #304), received by a host socket |
 | `U64_DESTRUCTIVE=1` | `tests/test_ultimate64_transport_live.py` | — | **the one `reset(scope='machine')` test** — a C64-level reset, ~8 s to come back; it also needs `U64_ALLOW_MUTATE=1`, for the same CPU-speed writes. The `set_speed`/`get_speed` tests and the device-touching `reset(scope='cpu'\|'drive')` tests need `U64_ALLOW_MUTATE=1` for the CPU-speed writes of `speed_baseline`, not for the reset (#268, #333); the read-only tests run on `U64_HOST` alone |
-| `TAPE_LIVE=1` | `tests/test_tape_live.py` | a device that offers tape capture and the TAP player (`docs/tape.md` § "Supported products"; the fixture skips when it offers neither, and fails, naming both causes, when it has a player but offers no capture); `TAPE_LIVE_DIR`: an existing device directory below a volume (never `/Temp`, `/Flash` or a volume root; no default, unset skips) in which the module creates one subdirectory of its own, deletes exactly what it created, and touches nothing else; "Telnet Remote Menu" and "FTP File Service" enabled (no config writes, so no `U64_ALLOW_MUTATE`); resets the C64 and leaves it reset, except that nothing is reset, written or read over REST while the device reads "recording" (checked over telnet first) | tape capture of the pulse stimulus (file size, TAP header, pulse lengths) and a `LOAD` from a played `.tap` (#584). No REST memory access between a capture's start and its Finish, or while a tape plays; the capture is started and finished on one Remote Menu session (GideonZ/1541ultimate#1166). Run on an Ultimate 64 Elite, 2026-11-30, n=2 (two separate runs): 5 passed each time, about 162 s each, no skips, on a work-in-progress firmware build carrying the fix from GideonZ/1541ultimate#1167, loaded into RAM; the `TAPE_LIVE_DIR` listing was identical before and after. Run, unchanged, on a C64 Ultimate, 2026-11-30, n=2 (two separate runs, under the `DeviceLock`, on its SD volume): 5 passed each time, about 145 s each, no skips, on the head of GideonZ/1541ultimate#1167 (commit `2e9ef87fb`), unmodified, loaded into RAM, nothing flashed (a development build, not released C64 Ultimate firmware); the `TAPE_LIVE_DIR` listing was the same before and after. Not run on any released firmware (the C64 Ultimate's 1.1.0 included), on any firmware without #1167, or on the C64 Ultimate's USB volume. See `docs/tape.md` § "Evidence grade" |
+| `TAPE_LIVE=1` | `tests/test_tape_live.py` | a device that offers tape capture and the TAP player (`docs/tape.md` § "Supported products"; the fixture skips when it offers neither, and fails, naming both causes, when it has a player but offers no capture); `TAPE_LIVE_DIR`: an existing device directory below a volume (never `/Temp`, `/Flash` or a volume root; no default, unset skips) in which the module creates one subdirectory of its own, deletes exactly what it created, and touches nothing else; "Telnet Remote Menu" and "FTP File Service" enabled (no config writes, so no `U64_ALLOW_MUTATE`); resets the C64 and leaves it reset, except that nothing is reset, written or read over REST while the device reads "recording" (checked over telnet first) | tape capture of the pulse stimulus (file size, TAP header, pulse lengths) and a `LOAD` from a played `.tap` (#584). No REST memory access between a capture's start and its Finish, or while a tape plays; the capture is started and finished on one Remote Menu session (GideonZ/1541ultimate#1166). Run on an Ultimate 64 Elite, 2026-11-30, n=2 (two separate runs): 5 passed each time, about 162 s each, no skips, on a work-in-progress firmware build carrying the fix from GideonZ/1541ultimate#1167, loaded into RAM; the `TAPE_LIVE_DIR` listing was identical before and after. Run, unchanged, on a C64 Ultimate, 2026-11-30, n=2 (two separate runs, under the `DeviceLock`, on its SD volume): 5 passed each time, about 145 s each, no skips, on the head of GideonZ/1541ultimate#1167, unmodified, loaded into RAM, nothing flashed (a development build, not released C64 Ultimate firmware); the `TAPE_LIVE_DIR` listing was the same before and after. Not run on any released firmware (the C64 Ultimate's 1.1.0 included), on any firmware without #1167, or on the C64 Ultimate's USB volume. See `docs/tape.md` § "Evidence grade" |
 | `READ_BYTES_STRESS=1` | `tests/test_read_bytes_stress_live.py` | VICE | the issue #88 `read_bytes` corruption reproducer; iteration counts and the wall cap are themselves env knobs |
 | `INPUT_ROUTE_LIVE=1` | `tests/test_input_route_live.py` | firmware with the input route (upstream GideonZ/1541ultimate#698) on Ultimate 64-class hardware; a build without the route, or hardware without the block, skips the module with a named reason | the input route `/v1/machine:input` (#605): press / release / `release_all` for every joystick input on both ports, compared in the route's state and on CIA1; taps accepted; `fire2` / `fire3` on the POT lines; a held key in the state; tapped keys typed at the BASIC prompt. No config write, so no `U64_ALLOW_MUTATE`; it reads `Joystick Swapper` and skips the port-specific tests when it reads anything but `Normal` (a failed read does not skip). It pauses and resumes the machine around each read-back, **resets the machine** once for the keyboard test, and its teardown releases every hold (or resets, if the release is refused). The POSTs are counted as `/Temp` attachments. Run on an Ultimate 64 Elite on upstream master 9709c50b2, 2026-11-30, n=2 runs, all passed and none skipped |
 | `MENU_HEAP_LIVE=1` | `tests/test_menu_screen_heap_live.py` | — | `get_heap_stats` figures are ordered (`0 < min_ever_free <= free <= total`); `get_menu_screen` is `None` with the menu closed, a 40 by 25 screen with text after `menu_button()`, and `None` again once closed (#606). Bodyless requests only (GETs and the `menu_button` PUT), so no `/Temp` cost and no `U64_ALLOW_MUTATE`. Both routes are in firmware v3.15, so on such a device the menu test **presses the menu button**; it skips unless `User Interface Settings` / `Interface Type` reads `Freeze` (a bodyless GET), when a menu screen is already on show, or when the build lacks the route. Presses go through `tests/menu_button_guard.py`: one per transition, only on a reading that shows the state to change, a close confirmed by a second reading. If a press's effect is never seen, the test and the teardown fail with "State unknown: the menu may be OPEN at the device" and send nothing more (likewise when a closed menu comes back by itself; the guard's 15 s and 1 s waits are unmeasured choices), so on a device it has not run on before, make the first run with someone able to reach it. Run on an Ultimate 64 Elite on upstream master 9709c50b2, 2026-11-30, n=2 runs, all passed and none skipped (`Interface Type` `Freeze`; not the `Overlay` type, a C64 Ultimate, a released firmware build or a build without the routes) |
@@ -792,25 +792,26 @@ proof, serialised VICE runs, the `DeviceLock`, closing issues with a
 comment that names the test — are in the `c64-test` skill and in the
 project's local brief.
 
-### Standing hardware-safety clause: the C64U's `/Temp`
+### `/Temp` hygiene on leak-prone firmware
 
-Every review also enforces the C64U wedge clause. The C64 Ultimate
-(on ethernet since 2026-10-13, fw 1.1.0) predates GideonZ/1541ultimate#686 and never
-collects the managed `/Temp` attachments left by body-carrying REST
-calls. The attachments fill `/Temp`, and a full `/Temp` crashes the device
-firmware, taking REST and the UCI bridge down together; only a physical
-power-cycle recovers it, by the owner at the bench. No count of
-uploads before that crash is known, and none is kept (owner ruling,
-2026-09-15; #256), so the harness sweeps before every upload to a
+Every review also enforces the `/Temp` hygiene contract. Firmware that
+predates GideonZ/1541ultimate#686 (C64 Ultimate 1.1.0; Ultimate-line
+firmware below 3.15) never collects the managed `/Temp` attachments left by body-carrying REST calls. The
+attachments fill `/Temp`, and a full `/Temp` crashes the device firmware,
+taking REST and the UCI bridge down together; only a physical power-cycle
+at the device recovers it. The harness also grades every later C64 Ultimate
+1.x release leak-prone until `_CBM_WRITEMEM_FIXED_FROM` is set (#622); that
+is a statement about the harness's grade, not about those releases. No count of uploads before that crash is
+known, and none is kept (#256), so the harness sweeps before every upload to a
 leak-prone device and refuses the upload if that sweep fails (#511). So a change that adds, moves, or widens such a call
 must show where its hygiene comes from and must not be reachable in an
 unbounded loop, and a hygiene pass whose failure is swallowed is a
-blocker rather than a nit. Reviewers do not run live hardware
-themselves; live checks are serialised by the supervisor under the
-`DeviceLock`.
+blocker rather than a nit. Reviewers do not contact a device themselves
+unless their brief says so; live checks run under the `DeviceLock`, by
+whoever holds it.
 
-The clause is in force until `DeviceCapabilities.writemem_post_safe`
-reports `True` for that device. **It does not lapse on its own.** That
+The contract is in force for a device until
+`DeviceCapabilities.writemem_post_safe` reports `True` for it. **It does not lapse on its own.** That
 needs `_CBM_WRITEMEM_FIXED_FROM` (in
 `src/c64_test_harness/backends/u64_capabilities.py`) set to the first
 fixed C64U version: it is `None` today, and
@@ -826,5 +827,6 @@ escalate it with `-W error::c64_test_harness.CbmFixConstantStaleWarning`)
 and a WARNING log line, once per version per process. The grade stays
 `False`, and the threshold stays 128, until the constant is edited.
 The warning landed in #248; establishing the first fixed release and setting the constant is #622.
-Full statement in CLAUDE.md § "Standing hardware-safety clause" and
-`docs/u64_recovery.md`.
+The contract itself is stated in `docs/u64_recovery.md` § "Harness-side
+mitigation: FTP `/Temp` GC (issue #153)" and `docs/device_locking.md` §
+"Taking and releasing the lock both matter to `/Temp`".

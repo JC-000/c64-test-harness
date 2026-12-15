@@ -701,8 +701,8 @@ reach VICE's emulated one.**  On the U64, `transport.write_memory(0xDE02,
 path, which does not present the access on the expansion port: the bytes
 a read returns are not meaningful and not reproducible (one session read
 a constant `0A` x16; another read values that changed between
-back-to-back reads and a write that did not round-trip -- U64E fw 3.15
-`4011c97c`, `Cartridge Preference = Auto`, no PRG, at READY, cartridge
+back-to-back reads and a write that did not round-trip -- U64E 3.15
+development build, `Cartridge Preference = Auto`, no PRG, at READY, cartridge
 fitted and linked; n=4 reads, n=1 write, with a control write to RAM at
 `$0340` round-tripping normally; c64-wireguard project measurement).
 Under VICE the same host path goes through bank `default`, which is the

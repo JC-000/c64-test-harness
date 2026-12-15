@@ -15,6 +15,6 @@ build/
 # README.md + docs/. Don't track CLAUDE.md.
 CLAUDE.md
 
-# Client-side git hooks — installed per-machine by new-computer-setup.
+# Client-side git hooks — installed per-machine.
 .githooks/
 .serena/
