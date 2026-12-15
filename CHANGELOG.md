@@ -25,6 +25,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **The SocketDMA write fast path verifies only bytes that read back as RAM (#649).** A span ending under BASIC or KERNAL ROM used to compare ROM contents against the tail, fail after `socket_dma_verify_timeout` (2 s) and rewrite over REST. The verify now takes the last up to 16 bytes below ROM and the I/O window; a span with no such byte is accepted on the in-band barrier alone (an INFO line says the read-back was skipped). A readable tail that mismatches still falls back to REST.
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

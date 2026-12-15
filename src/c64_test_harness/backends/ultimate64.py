@@ -366,7 +366,9 @@ class Ultimate64Transport(HardwareTransportBase):
 
         Returns ``True`` when the payload was sent, the in-band
         ``IDENTIFY`` completion barrier confirmed the device consumed
-        every chunk, and the tail verified via the REST read path;
+        every chunk, and the last bytes that read back as RAM verified via
+        the REST read path (bytes under ROM or in the I/O window cannot be
+        read back, so a span wholly there rests on the barrier);
         ``False`` (with a WARNING logged) when the caller should fall
         back to the REST ``write_mem`` for this write.  A connect
         failure additionally latches the fast path off for this
