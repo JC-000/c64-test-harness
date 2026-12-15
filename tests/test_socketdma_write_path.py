@@ -337,6 +337,115 @@ def test_verify_mismatch_falls_back_no_latch(
 
 
 # ---------------------------------------------------------------------------
+# Verify under ROM (#649)
+# ---------------------------------------------------------------------------
+
+
+def _rom_verify(mock_client, install_fake, addr, n, caplog=None):
+    """Run one write; the REST read returns ROM junk for any shadowed byte."""
+    fake, _ = install_fake
+    data = _payload(n)
+
+    def read_mem(a: int, ln: int) -> bytes:
+        out = bytearray()
+        for i in range(ln):
+            x = a + i
+            shadowed = 0xA000 <= x <= 0xBFFF or 0xD000 <= x <= 0xFFFF
+            out.append(0xEE if shadowed else data[x - addr])
+        return bytes(out)
+
+    mock_client.read_mem.side_effect = read_mem
+    t = Ultimate64Transport(host="h", client=mock_client, socket_dma=True)
+    t.socket_dma_verify_timeout = 0.05
+    t.write_memory(addr, data)
+    return fake, data
+
+
+def test_tail_under_basic_rom_verifies_readable_bytes(
+    mock_client: MagicMock, install_fake
+) -> None:
+    # 32 KiB at $4000 ends at $BFFF: the tail is under BASIC ROM.
+    fake, data = _rom_verify(mock_client, install_fake, 0x4000, 0x8000)
+    assert fake.dma_calls == [(0x4000, data)]
+    mock_client.write_mem.assert_not_called()
+    # The last readable bytes are the 16 before $A000.
+    mock_client.read_mem.assert_called_once_with(0x9FF0, 16)
+
+
+def test_span_wholly_under_rom_accepts_barrier_alone(
+    mock_client: MagicMock, install_fake, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("INFO"):
+        fake, data = _rom_verify(mock_client, install_fake, 0xA000, 0x2000)
+    assert fake.dma_calls == [(0xA000, data)]
+    assert fake.events[-1] == "identify"
+    mock_client.read_mem.assert_not_called()
+    mock_client.write_mem.assert_not_called()
+    assert any("read-back skipped" in r.message for r in caplog.records)
+
+
+def test_short_readable_run_before_rom_is_verified_whole(
+    mock_client: MagicMock, install_fake
+) -> None:
+    # Only 4 bytes ($9FFC-$9FFF) precede BASIC ROM.
+    fake, data = _rom_verify(mock_client, install_fake, 0x9FFC, 0x2004)
+    mock_client.write_mem.assert_not_called()
+    mock_client.read_mem.assert_called_once_with(0x9FFC, 4)
+
+
+def test_readable_tail_mismatch_still_falls_back(
+    mock_client: MagicMock, install_fake
+) -> None:
+    fake, _ = install_fake
+    data = _payload(0x8000)
+    mock_client.read_mem.return_value = b"\x00" * 16
+    t = Ultimate64Transport(host="h", client=mock_client, socket_dma=True)
+    t.socket_dma_verify_timeout = 0.05
+    t.write_memory(0x4000, data)
+    mock_client.write_mem.assert_called_once_with(0x4000, data)
+
+
+def test_tail_just_below_rom_is_verified_at_the_tail(
+    mock_client: MagicMock, install_fake
+) -> None:
+    # Ends at $9FFF, one byte below BASIC ROM: the plain tail, no shift.
+    _rom_verify(mock_client, install_fake, 0x2000, 0x8000)
+    mock_client.write_mem.assert_not_called()
+    mock_client.read_mem.assert_called_once_with(0x9FF0, 16)
+
+
+@pytest.mark.parametrize(
+    "addr, length, expected",
+    [
+        (0x4000, 0x8000, (0x5FF0, 16)),          # ends under BASIC: $9FF0
+        (0xC000, 0x1000, (0xFF0, 16)),           # plain RAM tail
+        (0xC000, 0x2000, (0xFF0, 16)),           # tail in I/O window -> $CFF0
+        (0xC000, 0x4000, (0xFF0, 16)),           # KERNAL + I/O tail -> $CFF0
+        (0xD000, 0x1000, None),                  # wholly I/O
+        (0xE000, 0x2000, None),                  # wholly KERNAL
+        (0xA000, 0x2000, None),                  # wholly BASIC
+        (0x9FFF, 0x2001, (0, 1)),                # one readable byte
+        (0x1000, 0, None),                       # empty
+        (0xB000, 0x1006, (0x1000, 6)),           # stops above BASIC ROM's last byte
+        (0xB000, 0x1000, None),                  # wholly BASIC
+        (0x9000, 0x1001, (0xFF0, 16)),           # last byte is BASIC's first
+        (0x9000, 0x3000, (0xFF0, 16)),           # last byte is BASIC's last
+        (0xC000, 0x1001, (0xFF0, 16)),           # last byte is I/O's first
+        (0xC000, 0x2001, (0xFF0, 16)),           # last byte is KERNAL's first
+        (0xC000, 0x2000, (0xFF0, 16)),           # last byte is I/O's last
+        (0xCFF0, 0x10, (0, 16)),                 # exactly the readable tail
+        (0xCFF8, 0x10, (0, 8)),                  # run cut by the I/O window
+        (0xB000, 0x100F, (0x1000, 15)),          # 16-byte window would start on BASIC's last byte
+        (0xFFF0, 0x20, None),                    # past $FFFF clamps to the top, which is KERNAL
+    ],
+)
+def test_readable_tail_span(addr: int, length: int, expected) -> None:
+    from c64_test_harness._rom_shadow import _readable_tail_span
+
+    assert _readable_tail_span(addr, length) == expected
+
+
+# ---------------------------------------------------------------------------
 # Completion barrier (in-band IDENTIFY)
 # ---------------------------------------------------------------------------
 

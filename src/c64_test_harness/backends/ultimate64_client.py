@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from .ultimate64_input import (
@@ -36,6 +37,10 @@ from .ultimate64_input import (
     encode_input_events,
     joystick_event,
     keyboard_event,
+    mouse_buttons_event,
+    mouse_move_event,
+    mouse_path_event,
+    mouse_wheel_event,
     parse_input_state,
     release_all_event,
 )
@@ -2384,16 +2389,17 @@ class Ultimate64Client:
         """POST /v1/machine:input -- apply a batch of input events.
 
         *events* is a list of 1..64 event dicts (build them with
-        ``joystick_event`` / ``keyboard_event`` / ``release_all_event`` in
+        ``joystick_event`` / ``keyboard_event`` / ``mouse_*_event`` /
+        ``release_all_event`` in
         ``backends/ultimate64_input.py``, or use the ``joystick_*`` /
         ``keyboard_*`` methods here for a single event).  They are applied
         in order and the resulting state is returned, as from
         :meth:`get_input_state`.
 
         The batch is validated here first, the way the firmware validates
-        it -- kinds, ports, input names, transitions, the event count and a
-        body under 4096 bytes -- and a ``ValueError`` means nothing was
-        sent.  ``mouse`` events are refused locally for now (#605).  A
+        it -- kinds, ports, input names, transitions, mouse fields and ranges,
+        the event count and a body under 4096 bytes -- and a ``ValueError``
+        means nothing was sent.  A
         batch the firmware still rejects comes back as ``Ultimate64Error``
         with ``status`` 400 and the device's message in ``body``, and has
         changed nothing.  A build without the route raises
@@ -2474,9 +2480,59 @@ class Ultimate64Client:
         Check ``get_menu_screen() is None`` before sending keys."""
         return self.send_input_events([keyboard_event(keys, "tap")])
 
+    def mouse_press(self, *buttons: str) -> dict:
+        """Hold mouse *buttons* (``left`` ``right`` ``middle``) until
+        released.  The buttons are control port 1 lines: ``left`` fire,
+        ``right`` up, ``middle`` down (measured on an Ultimate 64 Elite and
+        on C64 Ultimate hardware, 2026-12-15; ``ultimate64_input`` module
+        docstring).  The first mouse event attaches the route's mouse.
+        Returns the state."""
+        return self.send_input_events([mouse_buttons_event(buttons, "press")])
+
+    def mouse_release(self, *buttons: str) -> dict:
+        """Let go of mouse *buttons*.  Returns the state."""
+        return self.send_input_events([mouse_buttons_event(buttons, "release")])
+
+    def mouse_tap(self, *buttons: str) -> dict:
+        """Press and let go of mouse *buttons*.  Like a joystick tap it
+        cannot be seen from the host; it does attach the mouse."""
+        return self.send_input_events([mouse_buttons_event(buttons, "tap")])
+
+    def mouse_move(self, x: int | None = None, y: int | None = None) -> dict:
+        """Move the mouse by *x* / *y* counts (-127..127 each; positive y is
+        down).  Relative to a position the firmware keeps and nothing
+        resets: read POT before and after
+        (``ultimate64_input.mouse_position_delta``), after
+        ``mouse.pending`` has fallen to 0.  Returns the state.
+
+        A single step above 31 counts is ambiguous on read-back: a POT
+        reading repeats every 64 counts (``+127`` reads back as ``-1``; see
+        ``mouse_position_delta``), and by source the firmware paces POT
+        movement (at most 63 counts per 24 ms), so ``mouse.pending == 0``
+        does not mean POT already shows the final position (source-read,
+        not measured).  Use several steps of at most 31 for a read-back."""
+        return self.send_input_events([mouse_move_event(x, y)])
+
+    def mouse_wheel(self, vertical: int | None = None, horizontal: int | None = None) -> dict:
+        """Turn the mouse wheel by whole detents (-64..64).  At the default
+        ``Mouse Mode`` it moves the pointer (measured); see the
+        ``ultimate64_input`` docstring.  Returns the state."""
+        return self.send_input_events([mouse_wheel_event(vertical, horizontal)])
+
+    def mouse_path(self, steps: Any, interval_ms: int | None = None) -> dict:
+        """Replay 1..256 ``[x, y]`` steps, at least 20 ms apart
+        (*interval_ms* 20..1000).  Returns at once with ``mouse.pending``
+        counting the reports left; a batch needing more than the firmware's
+        1024-report queue is refused with HTTP 429.  By source POT movement
+        is paced (at most 63 counts per 24 ms), so ``mouse.pending == 0``
+        does not mean the POT lines show the final position yet; settle
+        before reading (not measured)."""
+        return self.send_input_events([mouse_path_event(steps, interval_ms)])
+
     def input_release_all(self) -> dict:
         """Drop everything the input route is holding: keys, joystick
-        inputs and the route's mouse.  Returns the (empty) state."""
+        inputs and the route's mouse (buttons released, mouse detached; its
+        position is kept).  Returns the (empty) state."""
         return self.send_input_events([release_all_event()])
 
     # ------------------------------------------------------------ streams
@@ -2551,6 +2607,54 @@ class Ultimate64Client:
                 f"expected {length}"
             )
         return data
+
+    def probe_readmem_zero_length(self) -> bool | None:
+        """Ask the device whether ``readmem?length=0`` is refused, and record it.
+
+        :meth:`read_mem` raises ``ValueError`` for a zero length before
+        sending anything, so it cannot show what the firmware does; this
+        sends the bodyless ``GET`` itself (no ``/Temp`` cost).  Result:
+
+        * ``True`` -- HTTP 400 whose body names the length (upstream #760's
+          ``Invalid length``);
+        * ``False`` -- the device answered 2xx (the older empty-200 handler);
+        * ``None`` -- inconclusive: another status, or a 400 that does not
+          mention the length (an address-format refusal, say).  Nothing is
+          recorded.
+
+        A conclusive answer is stored in the cached grade
+        (``readmem_rejects_zero_length``), replacing the ``None`` that the
+        version string leaves on the Ultimate 3.15 line.  A transport
+        failure propagates; it says nothing about the firmware.
+
+        When the client's grade is unknown (``firmware_version`` is
+        ``None``: the construct-time probe failed) the observed value is
+        returned but **not** cached, because a later re-probe rebuilds the
+        grade and would drop it.  The grade is re-read just before the
+        store, so a re-probe that lands during the request is not
+        overwritten with a stale snapshot.
+        """
+        self.capabilities  # make sure a grade exists before the request
+        try:
+            self._request(
+                "GET", "/v1/machine:readmem",
+                query={"address": _wire_hex16(0x0400), "length": "0"},
+            )
+            result: bool | None = False
+        except Ultimate64TimeoutError:
+            raise
+        except Ultimate64Error as exc:
+            if exc.status == 400 and "length" in (exc.body or "").lower():
+                result = True
+            else:
+                result = None
+        if result is not None:
+            current = self.cached_capabilities
+            if current is not None and current.firmware_version is not None:
+                self._capabilities = replace(
+                    current, readmem_rejects_zero_length=result
+                )
+        return result
 
     #: Override for the raw-byte threshold above which :meth:`write_mem`
     #: switches from the ``PUT ?data=<hex>`` form to the ``POST`` form.

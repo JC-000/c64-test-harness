@@ -5,7 +5,10 @@ GideonZ/1541ultimate master at commit 9709c50b2, unmodified (it reports
 3.15a), 2026-11-30, n=2 runs under the ``DeviceLock``, together with
 ``tests/test_menu_screen_heap_live.py``: 32 passed, 0 skipped, both runs,
 about 18 s each.  The port-specific tests ran and were not skipped, and no
-POT line read as a held button at rest.  Not run on: a C64 Ultimate, any released
+POT line read as a held button at rest.  The mouse tests were added on
+2026-12-15 and ran, with the rest, on an Ultimate 64 Elite on a 3.15a
+development build based on upstream master: 41 passed (see the "Mouse"
+paragraph).  Not run on: any released
 firmware build (``v3.15`` / ``v3.15a`` as shipped), swapped ports, or a
 build without the route (the skip path below has not been taken).
 
@@ -34,11 +37,20 @@ What it does:
 * **Keyboard**: holds ``left_shift`` and checks the state only; then blanks
   the screen, resets the machine to BASIC, taps a short word and reads it
   off the screen.  By source, keys sent while the Ultimate menu is open go
-  to the menu; this module does not check that the menu is closed before
-  it sends keys (#611).
+  to the menu; the keyboard tests skip when the menu is already open before
+  the test starts, and fail when it is open after the reset (#611).
 
-Not here: mouse events (the harness does not send them yet), swapped ports,
-a running program reading the ports.  Also not here: a ``/Temp`` listing
+* **Mouse** (2026-12-15 rows, see ``ultimate64_input``): each button on its
+  control-port-1 CIA line (``left`` fire, ``right`` up, ``middle`` down),
+  port 2 untouched; ``move`` / ``path`` seen as a POT change of the commanded
+  counts (compared as a change, because the firmware keeps one position that
+  nothing resets, Y inverted, wrapping every 64 counts); the wheel moves the
+  pointer; ``release_all`` detaches the mouse (POT ``$FF``/``$FF``) and keeps
+  the position; a tap attaches.  The movement tests skip, naming the
+  setting, when ``Mouse Mode`` / ``Mouse Sensitivity`` / ``Mouse
+  Acceleration`` / ``Paddle Override`` are not at the values the rows were taken under.
+
+Not here: swapped ports, a running program reading the ports.  Also not here: a ``/Temp`` listing
 across a POST (#605 item 4).  A post-safe device collects attachments
 itself, so ``/Temp`` unchanged there says nothing; only a leak-prone device
 with a positive control in the same session could answer it, and that is a
@@ -95,12 +107,17 @@ from c64_test_harness.backends.ultimate64_client import (
 )
 from c64_test_harness.backends.ultimate64_input import (
     JOYSTICK_CIA_INPUTS,
+    MOUSE_BUTTONS,
+    decode_cia_mouse_buttons,
     decode_pot_buttons,
     input_release_all_or_reset,
     input_session,
     joystick_event,
     joystick_inputs_held,
     keyboard_event,
+    mouse_inputs_held,
+    mouse_pending,
+    mouse_position_delta,
     read_joystick_cia,
     read_joystick_pots,
 )
@@ -136,6 +153,24 @@ _SCREEN_BASE = 0x0400
 _SCREEN_CELLS = 1000
 
 _PORTS = (1, 2)
+
+#: The mouse settings the expectations below were measured under (2026-12-15),
+#: as (category, item, expected): ``Mouse Mode`` ``Mouse``, ``Mouse
+#: Sensitivity`` 8 and ``Mouse Acceleration`` ``Off`` in ``U64 Specific
+#: Settings``; ``Paddle Override`` ``Enabled`` in ``SID Addressing`` (by
+#: source it enables the paddle/POT lines the mouse drives; with it Disabled
+#: the movement tests would fail misleadingly rather than skip).  A device
+#: with another value, or one that does not serve the item, skips the
+#: movement tests rather than being changed.
+_MOUSE_SETTINGS = (
+    ("U64 Specific Settings", "Mouse Mode", "Mouse"),
+    ("U64 Specific Settings", "Mouse Sensitivity", 8),
+    ("U64 Specific Settings", "Mouse Acceleration", "Off"),
+    ("SID Addressing", "Paddle Override", "Enabled"),
+)
+
+#: How long to wait for the route's mouse queue to empty (20 ms per report).
+_MOUSE_QUEUE_SECONDS = 10.0
 
 
 @pytest.fixture(scope="module")
@@ -202,6 +237,41 @@ def unswapped(client: Ultimate64Client) -> None:
             f"{_SWAP_ITEM} is {value!r}, not {_SWAP_NORMAL!r}: an event would land "
             f"on the other port; set it back before running this module"
         )
+
+
+def _require_menu_closed(client: Ultimate64Client, *, skip: bool = False) -> None:
+    """Refuse to type while the Ultimate menu is open (#611).
+
+    By source (``route_input.cc``) keyboard events go to the menu while it
+    is open, so a tapped RETURN could pick a menu item.  ``get_menu_screen``
+    returns ``None`` when no user interface is both on screen and readable:
+    the menu is closed, but also a menu open only on a Telnet Remote Menu or
+    on a screen the firmware cannot read (its docstring lists them).  So
+    ``None`` here means "no menu screen the harness can see", which is what
+    the route's keys would not reach either way; a screen means open.
+
+    *skip*: a menu already open before the test is device state, so the test
+    skips (as for the other device-state preconditions).  The check after the
+    reset fails instead: by source the reset closes the menu, so an open one
+    there is a finding.
+    """
+    screen = client.get_menu_screen()
+    if screen is not None:
+        message = (
+            "the Ultimate menu is open: keyboard events would go to the menu, "
+            "not to the C64 (a tapped RETURN could select a menu item); close "
+            "the menu before running the keyboard tests"
+        )
+        if skip:
+            pytest.skip(message)
+        pytest.fail(message)
+
+
+@pytest.fixture
+def menu_closed(released: Ultimate64Client) -> Ultimate64Client:
+    """``released`` plus the menu-closed precondition for keyboard tests."""
+    _require_menu_closed(released, skip=True)
+    return released
 
 
 def _other(port: int) -> int:
@@ -314,15 +384,16 @@ def test_fire2_and_fire3_pull_their_pot_lines(
 
 
 # ------------------------------------------------------------------ keyboard
-def test_a_held_key_shows_in_the_state_until_released(released: Ultimate64Client) -> None:
+def test_a_held_key_shows_in_the_state_until_released(menu_closed: Ultimate64Client) -> None:
     """State only: nothing here reads the matrix."""
+    released = menu_closed
     assert released.keyboard_press("left_shift")["keyboard"]["inputs"] == ["left_shift"]
     assert released.get_input_state()["keyboard"]["inputs"] == ["left_shift"]
     assert released.keyboard_release("left_shift")["keyboard"]["inputs"] == []
     assert released.get_input_state()["keyboard"]["inputs"] == []
 
 
-def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -> None:
+def test_tapped_keys_are_typed_at_the_basic_prompt(menu_closed: Ultimate64Client) -> None:
     """Resets to BASIC, taps a word one key at a time and reads the screen.
 
     The screen is blanked before the reset (spaces over screen RAM with
@@ -336,6 +407,7 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -
     REST memory read stops the 6510 (#573), and the taps are being scanned
     by it.
     """
+    released = menu_closed
     transport = Ultimate64Transport(host=_HOST, client=released)
     write_bytes(transport, _SCREEN_BASE, b"\x20" * _SCREEN_CELLS)
     released.reset()
@@ -343,6 +415,7 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -
         transport, "READY.", timeout=25.0, poll_interval=0.5, verbose=False
     ), "BASIC did not come up after the reset"
     time.sleep(_BASIC_SETTLE_SECONDS)
+    _require_menu_closed(released)
     released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
     time.sleep(_TYPING_SECONDS)
     grid = wait_for_text(
@@ -350,3 +423,170 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -
     )
     assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
     assert released.get_input_state()["keyboard"]["inputs"] == []
+
+
+# --------------------------------------------------------------------- mouse
+@pytest.fixture(scope="module")
+def mouse_settings(client: Ultimate64Client) -> None:
+    """Skip movement tests unless the mouse settings are the measured ones."""
+    for category, item, expected in _MOUSE_SETTINGS:
+        try:
+            value = client.get_config_value(category, item)
+        except Ultimate64Error as exc:
+            pytest.skip(
+                f"{item} ({category}) is not served by this device ({exc}): "
+                f"the measured counts cannot be checked against its setting"
+            )
+        if value != expected:
+            pytest.skip(
+                f"{item} is {value!r}, not {expected!r}: the measured counts "
+                f"would not apply; set it back before running this module"
+            )
+
+
+def _wait_mouse_idle(client: Ultimate64Client) -> dict:
+    """Wait until the route has sent every queued mouse report."""
+    deadline = time.monotonic() + _MOUSE_QUEUE_SECONDS
+    while True:
+        state = client.get_input_state()
+        if mouse_pending(state) == 0:
+            return state
+        assert time.monotonic() < deadline, f"mouse.pending stayed above 0: {state['mouse']}"
+        time.sleep(0.05)
+
+
+def _port1_pot(client: Ultimate64Client) -> tuple[int, int]:
+    pots = read_joystick_pots(client)
+    return pots[1]
+
+
+@pytest.fixture
+def mouse(released: Ultimate64Client, unswapped: None) -> Ultimate64Client:
+    """``released`` with port 1 idle: no joystick or mouse line already low."""
+    cia, seen = _cia(released)
+    if cia.held(1) != () or cia.held(2) != ():
+        pytest.skip(f"a control port reads a held line with nothing pressed ({seen})")
+    return released
+
+
+@pytest.mark.parametrize("button, line", (("left", "fire"), ("right", "up"), ("middle", "down")))
+def test_a_mouse_button_pulls_its_port_1_line(mouse: Ultimate64Client, button: str, line: str) -> None:
+    # The POST answers before the queued report is sent (measured: its
+    # ``mouse.inputs`` was still empty), so read the state once it drained.
+    mouse.mouse_press(button)
+    state = _wait_mouse_idle(mouse)
+    assert state["mouse"]["attached"] is True
+    assert mouse_inputs_held(state) == (button,)
+    # Mouse buttons are not in the joystick list of the state.
+    assert joystick_inputs_held(state, 1) == ()
+    cia, seen = _cia(mouse)
+    assert cia.held(1) == (line,), seen
+    assert cia.held(2) == (), seen
+    assert decode_cia_mouse_buttons(cia.port_b) == (button,), seen
+
+    mouse.mouse_release(button)
+    assert mouse_inputs_held(_wait_mouse_idle(mouse)) == ()
+    cia, seen = _cia(mouse)
+    assert cia.held(1) == (), seen
+
+
+def test_three_mouse_buttons_together_and_release_all(mouse: Ultimate64Client) -> None:
+    mouse.mouse_press(*MOUSE_BUTTONS)
+    _wait_mouse_idle(mouse)
+    cia, seen = _cia(mouse)
+    assert decode_cia_mouse_buttons(cia.port_b) == MOUSE_BUTTONS, seen
+    state = mouse.input_release_all()
+    assert mouse_inputs_held(state) == ()
+    assert state["mouse"]["attached"] is False
+    cia, seen = _cia(mouse)
+    assert cia.held(1) == (), seen
+
+
+def test_a_mouse_tap_attaches_the_mouse_and_is_not_left_held(mouse: Ultimate64Client) -> None:
+    """No line read-back: a tap cannot be seen from the host."""
+    mouse.mouse_tap("left")
+    assert _wait_mouse_idle(mouse)["mouse"]["attached"] is True
+    time.sleep(_TAP_GONE_SECONDS)
+    assert mouse_inputs_held(mouse.get_input_state()) == ()
+    cia, seen = _cia(mouse)
+    assert cia.held(1) == (), seen
+
+
+def test_a_detached_mouse_leaves_both_pot_pairs_idle(mouse: Ultimate64Client, record_property) -> None:
+    pots = read_joystick_pots(mouse)
+    record_property("pots_detached", _row(pots))
+    assert pots == {1: (0xFF, 0xFF), 2: (0xFF, 0xFF)}, _row(pots)
+
+
+def test_moves_show_as_a_pot_change_of_the_commanded_counts(
+    mouse: Ultimate64Client, mouse_settings: None, record_property
+) -> None:
+    mouse.mouse_move(x=1)                      # attaches
+    _wait_mouse_idle(mouse)
+    base = _port1_pot(mouse)
+    record_property("pot_after_attach", "${:02X}/${:02X}".format(*base))
+    assert base != (0xFF, 0xFF), "the mouse did not attach: POT still reads idle"
+    assert read_joystick_pots(mouse)[2] == (0xFF, 0xFF)
+    # Within +-31 per step (a POT reading repeats every 64 counts), chosen
+    # to cross the wrap in both directions over the run.
+    for x, y in ((7, 3), (-20, 10), (30, -25), (-30, 0), (0, 30), (-3, -3), (-30, 29)):
+        mouse.mouse_move(x, y)
+        _wait_mouse_idle(mouse)
+        after = _port1_pot(mouse)
+        got = mouse_position_delta(base, after)
+        print(f"POT row: move ({x},{y}): ${base[0]:02X}/${base[1]:02X} -> ${after[0]:02X}/${after[1]:02X}")
+        assert got == (x, y), (base, after)
+        base = after
+
+
+def test_a_path_moves_the_sum_of_its_steps(mouse: Ultimate64Client, mouse_settings: None) -> None:
+    mouse.mouse_move(x=1)
+    _wait_mouse_idle(mouse)
+    base = _port1_pot(mouse)
+    answer = mouse.mouse_path([[3, 1]] * 5, interval_ms=20)
+    assert answer["mouse"]["pending"] >= 0
+    _wait_mouse_idle(mouse)
+    assert mouse_position_delta(base, _port1_pot(mouse)) == (15, 5)
+
+
+def test_a_slow_path_is_queued_then_played_out(mouse: Ultimate64Client, mouse_settings: None) -> None:
+    mouse.mouse_move(x=1)
+    _wait_mouse_idle(mouse)
+    base = _port1_pot(mouse)
+    started = time.monotonic()
+    answer = mouse.mouse_path([[1, 0]] * 6, interval_ms=100)
+    assert mouse_pending(answer) > 0
+    _wait_mouse_idle(mouse)
+    elapsed = time.monotonic() - started
+    assert elapsed >= 0.4, f"six reports 100 ms apart took only {elapsed:.2f} s"
+    assert mouse_position_delta(base, _port1_pot(mouse)) == (6, 0)
+
+
+def test_the_wheel_moves_the_pointer_at_the_default_mode(
+    mouse: Ultimate64Client, mouse_settings: None, record_property
+) -> None:
+    mouse.mouse_move(x=1)
+    _wait_mouse_idle(mouse)
+    base = _port1_pot(mouse)
+    mouse.mouse_wheel(vertical=1)
+    _wait_mouse_idle(mouse)
+    time.sleep(0.5)    # a detent becomes pulses only as the firmware polls
+    after = _port1_pot(mouse)
+    delta = mouse_position_delta(base, after)
+    record_property("wheel_vertical_1_delta", str(delta))
+    print(f"POT row: wheel vertical +1: {delta}")
+    assert delta != (0, 0), (base, after)
+
+
+def test_release_all_detaches_the_mouse_and_keeps_its_position(
+    mouse: Ultimate64Client, mouse_settings: None
+) -> None:
+    mouse.mouse_move(x=9)
+    _wait_mouse_idle(mouse)
+    before = _port1_pot(mouse)
+    state = mouse.input_release_all()
+    assert state["mouse"]["attached"] is False
+    assert read_joystick_pots(mouse)[1] == (0xFF, 0xFF)
+    mouse.mouse_move(x=2)
+    _wait_mouse_idle(mouse)
+    assert mouse_position_delta(before, _port1_pot(mouse)) == (2, 0)
