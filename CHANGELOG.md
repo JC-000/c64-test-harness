@@ -363,6 +363,20 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 ### Additions
 
 - `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. Not measured on C64 Ultimate hardware yet.
+- **Mouse events on the firmware input route** (issue #605,
+  `backends/ultimate64_input.py`). `send_input_events` no longer refuses
+  `mouse` events locally (they raised `ValueError` before): new
+  `client.mouse_press` / `mouse_release` / `mouse_tap` / `mouse_move` /
+  `mouse_wheel` / `mouse_path`, builders `mouse_buttons_event` /
+  `mouse_move_event` / `mouse_wheel_event` / `mouse_path_event`, read-back
+  helpers `mouse_position_delta`, `decode_cia_mouse_buttons`,
+  `mouse_inputs_held`, `mouse_pending`, and constants `MOUSE_*`. Measured on
+  an Ultimate 64 Elite and C64 Ultimate hardware (3.15a development builds
+  based on upstream master, defaults): the virtual mouse is on control port 1;
+  `left` / `right` / `middle` pull fire / up / down; POT reads
+  `(2 * position) & $7F`, Y inverted, one position that `release_all` does not
+  reset (compare changes, not values); the POST answers before the queue
+  drains (`mouse.pending`). Callers that relied on the refusal: none known.
 - **Device time zone helpers and a guarded flash save of the zone** (issue
   #631, `backends/ultimate64_time.py`, 14 root exports). `get_time_zone`,
   `set_time_zone` (validated against the device's own list) and the
@@ -454,8 +468,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   Package-root exports: `Ultimate64InputUnavailableError`, `input_session`,
   `read_joystick_cia`, `read_joystick_pots`, `JoystickCiaRead`. The POST is
   counted as a `/Temp` attachment, so on leak-prone firmware it needs the
-  `DeviceLock` like every body-carrying call. Mouse events are refused
-  locally for now. Live module `tests/test_input_route_live.py`
+  `DeviceLock` like every body-carrying call. Mouse events were refused
+  locally in this first form; the entry "Mouse events on the firmware input
+  route" above lifts that. Live module `tests/test_input_route_live.py`
   (`INPUT_ROUTE_LIVE=1`): run on an Ultimate 64 Elite running upstream
   GideonZ/1541ultimate master 9709c50b2 unmodified (it reports 3.15a),
   2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64

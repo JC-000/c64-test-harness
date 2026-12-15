@@ -89,6 +89,13 @@ class FakeInputDevice:
         self.ram[0xDC00] = 0x7F   # the KERNAL's idle row select
         self.ram[0xDC02] = 0xFF   # DDRA: outputs
         self.ram[0xDC03] = 0x12   # DDRB: not the default, so a restore shows
+        #: The route's virtual mouse (rows measured 2026-12-15): attached
+        #: flag, buttons, and one position (x right, y *up*, so POT Y rises
+        #: with it) that release_all and detaching keep.
+        self.mouse_attached = False
+        self.mouse_buttons: list[str] = []
+        self.mouse_x = 0
+        self.mouse_y = 0
         self.paused = False
         self.settled = False
         self.log: list[tuple] = []
@@ -125,7 +132,11 @@ class FakeInputDevice:
                 {"port": 1, "inputs": [n for n in inp.JOYSTICK_INPUTS if n in self.joy[1]]},
                 {"port": 2, "inputs": [n for n in inp.JOYSTICK_INPUTS if n in self.joy[2]]},
             ],
-            "mouse": {"attached": False, "inputs": [], "pending": 0},
+            "mouse": {
+                "attached": self.mouse_attached,
+                "inputs": [n for n in inp.MOUSE_BUTTONS if n in self.mouse_buttons],
+                "pending": 0,
+            },
             "errors": [],
         }
 
@@ -134,6 +145,27 @@ class FakeInputDevice:
         if kind == "release_all":
             self.joy = {1: [], 2: []}
             self.keys = []
+            self.mouse_attached = False
+            self.mouse_buttons = []
+            return
+        if kind == "mouse":
+            self.mouse_attached = True
+            if "inputs" in event:
+                for name in event["inputs"]:
+                    if event["transition"] == "press" and name not in self.mouse_buttons:
+                        self.mouse_buttons.append(name)
+                    elif event["transition"] == "release" and name in self.mouse_buttons:
+                        self.mouse_buttons.remove(name)
+            elif "move" in event:
+                self.mouse_x += event["move"].get("x", 0)
+                self.mouse_y -= event["move"].get("y", 0)
+            elif "path" in event:
+                for dx, dy in event["path"]:
+                    self.mouse_x += dx
+                    self.mouse_y -= dy
+            elif "wheel" in event:
+                self.mouse_x -= 16 * event["wheel"].get("horizontal", 0)
+                self.mouse_y += 20 * event["wheel"].get("vertical", 0)
             return
         held = self.joy[event["port"]] if kind == "joystick" else self.keys
         for name in event["inputs"]:
@@ -145,8 +177,11 @@ class FakeInputDevice:
 
     def _lines(self, port: int) -> int:
         value = 0xFF
+        lines = list(self.joy[port])
+        if port == 1:
+            lines += [inp.MOUSE_CIA_LINES[b] for b in self.mouse_buttons]
         for bit, name in enumerate(inp.JOYSTICK_CIA_INPUTS):
-            if name in self.joy[port]:
+            if name in lines:
                 value &= ~(1 << bit)
         return value & 0xFF
 
@@ -166,6 +201,8 @@ class FakeInputDevice:
             if not self.settled:
                 return 0xEE   # sampled before the SID caught up
             port = 1 if select == 0x40 else 2
+            if port == 1 and self.mouse_attached:
+                return (2 * (self.mouse_x if addr == 0xD419 else self.mouse_y)) & 0x7F
             own, other = ("fire2", "fire3") if addr == 0xD419 else ("fire3", "fire2")
             if own in self.joy[port]:
                 return 0x00
@@ -197,6 +234,8 @@ class FakeInputDevice:
             # By source a reset releases everything the route holds.
             self.joy = {1: [], 2: []}
             self.keys = []
+            self.mouse_attached = False
+            self.mouse_buttons = []
             return _Resp(b"{}")
         if path == "/v1/machine:resume":
             self.paused = False
@@ -334,7 +373,16 @@ def test_a_batch_holds_one_to_sixty_four_events():
         ("release_all", "each event must be a dict"),
         ({"kind": "paddle"}, "kind must be one of"),
         ({}, "kind must be one of"),
-        ({"kind": "mouse", "move": {"x": 1}}, "mouse events are not sent by the harness yet"),
+        ({"kind": "mouse"}, "needs exactly one of"),
+        ({"kind": "mouse", "move": {"x": 1}, "inputs": ["left"], "transition": "tap"}, "needs exactly one of"),
+        ({"kind": "mouse", "inputs": ["left"]}, "needs 'transition'"),
+        ({"kind": "mouse", "move": {"x": 1}, "transition": "tap"}, "'transition' is only valid with 'inputs'"),
+        ({"kind": "mouse", "move": {"x": 1}, "interval_ms": 20}, "'interval_ms' is only valid with 'path'"),
+        ({"kind": "mouse", "move": {"x": 128}}, "move x must be an integer -127..127"),
+        ({"kind": "mouse", "move": {}}, "needs x or y"),
+        ({"kind": "mouse", "move": {"z": 1}}, "unknown field 'z'"),
+        ({"kind": "mouse", "wheel": {"vertical": 0}}, "at least one wheel"),
+        ({"kind": "mouse", "path": [[1, 2]], "port": 1}, "unknown field 'port'"),
         ({"kind": "release_all", "port": 1}, "unknown field 'port'"),
         ({"kind": "keyboard", "port": 1, "inputs": ["a"], "transition": "tap"}, "unknown field 'port'"),
         ({"kind": "joystick", "port": 1, "inputs": ["up"], "transition": "tap", "ms": 5}, "unknown field 'ms'"),
@@ -439,7 +487,13 @@ def test_press_holds_until_release_and_release_all_empties(device, host):
         lambda c: c.joystick_press(1),
         lambda c: c.keyboard_press("restore"),
         lambda c: c.send_input_events([]),
-        lambda c: c.send_input_events([{"kind": "mouse", "inputs": ["left"], "transition": "tap"}]),
+        lambda c: c.send_input_events([{"kind": "mouse", "inputs": ["fire"], "transition": "tap"}]),
+        lambda c: c.mouse_move(),
+        lambda c: c.mouse_move(200, 0),
+        lambda c: c.mouse_move(True, 0),
+        lambda c: c.mouse_wheel(65),
+        lambda c: c.mouse_path([[1, 2, 3]]),
+        lambda c: c.mouse_path([[1, 2]], interval_ms=19),
     ],
 )
 def test_an_invalid_call_sends_nothing(device, host, call):
@@ -993,3 +1047,234 @@ def test_the_package_root_exports_the_same_objects():
     for name in ("Ultimate64InputUnavailableError", "read_joystick_cia",
                  "read_joystick_pots", "JoystickCiaRead", "input_session"):
         assert name in c64_test_harness.__all__
+
+
+# ------------------------------------------------------------------- mouse
+def test_mouse_events_are_the_firmwares_shape():
+    assert inp.mouse_buttons_event(["left", "middle"], "press") == {
+        "kind": "mouse", "inputs": ["left", "middle"], "transition": "press",
+    }
+    # Only the axes given are sent: a firmware that sees an axis acts on it.
+    assert inp.mouse_move_event(x=-3) == {"kind": "mouse", "move": {"x": -3}}
+    assert inp.mouse_move_event(0, 127) == {"kind": "mouse", "move": {"x": 0, "y": 127}}
+    assert inp.mouse_wheel_event(vertical=-64) == {"kind": "mouse", "wheel": {"vertical": -64}}
+    assert inp.mouse_path_event([(1, 2), [-127, 127]], 1000) == {
+        "kind": "mouse", "path": [[1, 2], [-127, 127]], "interval_ms": 1000,
+    }
+    assert "interval_ms" not in inp.mouse_path_event([[1, 1]])
+
+
+@pytest.mark.parametrize(
+    "build, match",
+    [
+        (lambda: inp.mouse_buttons_event([], "tap"), r"1\.\.3 entries"),
+        (lambda: inp.mouse_buttons_event(["left", "left"], "tap"), "more than once"),
+        (lambda: inp.mouse_buttons_event(["fire"], "tap"), "'fire' is not a valid mouse input"),
+        (lambda: inp.mouse_buttons_event(["left"], "hold"), "transition must be one of"),
+        (lambda: inp.mouse_move_event(-128, 0), "move x must be an integer -127..127"),
+        (lambda: inp.mouse_move_event(0, 128), "move y must be an integer -127..127"),
+        (lambda: inp.mouse_move_event(1.0, 0), "move x must be an integer"),
+        (lambda: inp.mouse_wheel_event(0, 0), "at least one wheel"),
+        (lambda: inp.mouse_wheel_event(horizontal=-65), "wheel horizontal must be"),
+        (lambda: inp.mouse_path_event([]), r"1\.\.256 steps, got 0"),
+        (lambda: inp.mouse_path_event([[0, 0]] * 257), r"1\.\.256 steps, got 257"),
+        (lambda: inp.mouse_path_event([[0, 128]]), r"path\[0\] y must be"),
+        (lambda: inp.mouse_path_event([[0]]), r"path\[0\] must be an \[x, y\] pair"),
+        (lambda: inp.mouse_path_event("ab"), "list of"),
+        (lambda: inp.mouse_path_event([[0, 0]], 19), "interval_ms must be an integer 20..1000"),
+        (lambda: inp.mouse_path_event([[0, 0]], 1001), "interval_ms must be an integer 20..1000"),
+    ],
+)
+def test_a_bad_mouse_event_is_refused(build, match):
+    with pytest.raises(ValueError, match=match):
+        build()
+
+
+def test_the_edges_of_every_mouse_range_are_accepted():
+    inp.mouse_move_event(-127, 127)
+    inp.mouse_wheel_event(64, -64)
+    assert len(inp.mouse_path_event([[-127, -127]] * 256, 20)["path"]) == 256
+    # 256 widest steps still fit the body limit, so one call can carry them.
+    inp.encode_input_events([inp.mouse_path_event([[-127, -127]] * 256, 1000)])
+
+
+def test_a_raw_mouse_dict_is_checked_like_the_builders():
+    raw = {"kind": "mouse", "path": [[1, 2]], "interval_ms": 40}
+    assert inp.validate_input_events([raw]) == [raw]
+    assert inp.validate_input_events(
+        [{"kind": "mouse", "wheel": {"vertical": 2, "horizontal": -1}}]
+    )[0]["wheel"] == {"vertical": 2, "horizontal": -1}
+
+
+def test_a_wheel_event_with_one_axis_zero_is_accepted():
+    """The firmware accepts one zero axis; only both zero is refused."""
+    assert inp.mouse_wheel_event(vertical=2, horizontal=0) == {
+        "kind": "mouse", "wheel": {"vertical": 2, "horizontal": 0},
+    }
+    raw = {"kind": "mouse", "wheel": {"vertical": 2, "horizontal": 0}}
+    assert inp.validate_input_events([raw]) == [raw]
+    assert inp.validate_input_events(
+        [{"kind": "mouse", "wheel": {"vertical": 0, "horizontal": -3}}]
+    )[0]["wheel"] == {"vertical": 0, "horizontal": -3}
+
+
+@pytest.mark.parametrize(
+    "event, match",
+    [
+        ({"kind": "mouse", "move": {"x": None, "y": 3}}, "move x must be an integer"),
+        ({"kind": "mouse", "move": {"x": 3, "y": None}}, "move y must be an integer"),
+        ({"kind": "mouse", "move": {"x": None}}, "move x must be an integer"),
+        ({"kind": "mouse", "wheel": {"vertical": None, "horizontal": 1}}, "wheel vertical must be"),
+        ({"kind": "mouse", "wheel": {"vertical": 1, "horizontal": None}}, "wheel horizontal must be"),
+        ({"kind": "mouse", "path": [[1, 2]], "interval_ms": None}, "interval_ms must be an integer"),
+        ({"kind": "mouse", "path": None}, "list of"),
+        ({"kind": "mouse", "move": "x"}, "must be an object"),
+        ({"kind": "mouse", "move": [1, 2]}, "must be an object"),
+        ({"kind": "mouse", "wheel": 3}, "must be an object"),
+    ],
+)
+def test_a_raw_mouse_dict_with_an_explicit_null_or_non_object_is_refused(event, match):
+    """The firmware answers 400 to a null; the local check must not drop it."""
+    with pytest.raises(ValueError, match=match):
+        inp.validate_input_events([event])
+
+
+def test_the_builders_still_omit_an_axis_that_is_not_given():
+    assert inp.mouse_move_event(y=2) == {"kind": "mouse", "move": {"y": 2}}
+    assert inp.mouse_wheel_event(horizontal=1) == {"kind": "mouse", "wheel": {"horizontal": 1}}
+    assert "interval_ms" not in inp.mouse_path_event([[1, 1]], None)
+
+
+@pytest.mark.parametrize(
+    "call, expected",
+    [
+        (lambda c: c.mouse_press("left"), {"kind": "mouse", "inputs": ["left"], "transition": "press"}),
+        (lambda c: c.mouse_release("right", "middle"),
+         {"kind": "mouse", "inputs": ["right", "middle"], "transition": "release"}),
+        (lambda c: c.mouse_tap("left"), {"kind": "mouse", "inputs": ["left"], "transition": "tap"}),
+        (lambda c: c.mouse_move(5, -6), {"kind": "mouse", "move": {"x": 5, "y": -6}}),
+        (lambda c: c.mouse_wheel(vertical=1), {"kind": "mouse", "wheel": {"vertical": 1}}),
+        (lambda c: c.mouse_path([[1, 1], [2, 2]], 50),
+         {"kind": "mouse", "path": [[1, 1], [2, 2]], "interval_ms": 50}),
+    ],
+)
+def test_each_mouse_call_sends_its_one_event(device, host, call, expected):
+    call(_client(host))
+    assert device.posted_events() == [[expected]]
+
+
+# Rows measured 2026-12-15 on an Ultimate 64 Elite and on C64 Ultimate
+# hardware (POT X / POT Y of port 1 after each step; the first value is the
+# reading before the step).
+_MEASURED_POT_STEPS = [
+    ((0x00, 0x00), (0x02, 0x00), (1, 0)),        # x +1
+    ((0x5A, 0x00), (0x1E, 0x00), (-30, 0)),      # x -30
+    ((0x00, 0x00), (0x76, 0x00), (-5, 0)),       # x -5 wraps below zero
+    ((0x6C, 0x00), (0x6C, 0x7E), (0, 1)),        # y +1 lowers POT Y
+    ((0x6C, 0x6A), (0x6C, 0x7E), (0, -10)),     # y -10
+    ((0x7E, 0x74), (0x1C, 0x6A), (15, 5)),       # path of five [3, 1]
+]
+
+
+@pytest.mark.parametrize("before, after, delta", _MEASURED_POT_STEPS)
+def test_mouse_position_delta_reads_the_measured_rows(before, after, delta):
+    assert inp.mouse_position_delta(before, after) == delta
+
+
+def test_mouse_position_delta_folds_exactly_32_counts_to_minus_32():
+    """The documented fold is -32..31: +32 counts reads back as -32 (and
+    -32 as -32), so dy, being negated, is +32."""
+    assert inp.mouse_position_delta((0x00, 0x00), (0x40, 0x40)) == (-32, 32)
+    assert inp.mouse_position_delta((0x40, 0x40), (0x00, 0x00)) == (-32, 32)
+    assert inp.mouse_position_delta((0x00, 0x00), (0x3E, 0x3E)) == (31, -31)
+
+
+def test_mouse_position_delta_refuses_a_port_with_no_mouse():
+    with pytest.raises(ValueError, match="no mouse attached"):
+        inp.mouse_position_delta((0xFF, 0xFF), (0x02, 0x00))
+    with pytest.raises(ValueError, match="no mouse attached"):
+        inp.mouse_position_delta((0x02, 0x00), (0xFF, 0xFF))
+    with pytest.raises(ValueError, match="pots must be"):
+        inp.mouse_position_delta((1,), (0, 0))
+
+
+@pytest.mark.parametrize(
+    "value, held",
+    [
+        (0xFF, ()),
+        (0xEF, ("left",)),
+        (0xFE, ("right",)),
+        (0xFD, ("middle",)),
+        (0xEC, ("left", "right", "middle")),
+        (0xFB, ()),    # joystick left is not a mouse button
+    ],
+)
+def test_decode_cia_mouse_buttons_follows_the_measured_lines(value, held):
+    assert inp.decode_cia_mouse_buttons(value) == held
+
+
+def test_mouse_buttons_reach_the_state_and_the_cia_not_the_joystick_list(device, host):
+    c = _client(host)
+    state = c.mouse_press("left", "middle")
+    assert inp.mouse_inputs_held(state) == ("left", "middle")
+    assert inp.joystick_inputs_held(state, 1) == ()
+    cia = inp.read_joystick_cia(c)
+    assert cia.port_b == 0xED and cia.port_a == 0xFF
+    assert inp.decode_cia_mouse_buttons(cia.port_b) == ("left", "middle")
+    c.mouse_release("left")
+    assert inp.read_joystick_cia(c).port_b == 0xFD
+
+
+def test_a_mouse_button_and_a_joystick_press_share_a_line(device, host):
+    c = _client(host)
+    c.joystick_press(1, "fire")
+    c.mouse_press("left")
+    c.joystick_release(1, "fire")
+    assert inp.read_joystick_cia(c).port_b == 0xEF
+
+
+def test_mouse_movement_reads_back_as_a_pot_change_with_wrap(device, host):
+    c = _client(host)
+    c.mouse_tap("left")   # attach
+    base = inp.read_joystick_pots(c)[1]
+    for move, expect in (((7, 3), (7, 3)), ((-20, 10), (-20, 10)), ((30, -25), (30, -25))):
+        c.mouse_move(*move)
+        after = inp.read_joystick_pots(c)[1]
+        assert inp.mouse_position_delta(base, after) == expect
+        base = after
+    c.mouse_path([[3, 1]] * 5)
+    after = inp.read_joystick_pots(c)[1]
+    assert inp.mouse_position_delta(base, after) == (15, 5)
+    # The other port never sees the mouse.
+    assert inp.read_joystick_pots(c)[2] == (0xFF, 0xFF)
+
+
+def test_release_all_detaches_the_mouse_and_keeps_its_position(device, host):
+    c = _client(host)
+    c.mouse_move(9, 0)
+    held = inp.read_joystick_pots(c)[1]
+    state = c.input_release_all()
+    assert state["mouse"]["attached"] is False
+    assert inp.read_joystick_pots(c)[1] == (0xFF, 0xFF)
+    c.mouse_move(1, 0)
+    after = inp.read_joystick_pots(c)[1]
+    assert inp.mouse_position_delta(held, after) == (1, 0)
+
+
+def test_mouse_state_helpers_tolerate_a_state_without_mouse(device, host):
+    device.input_reply = (
+        b'{"keyboard": {"inputs": []}, "joysticks": '
+        b'[{"port": 1, "inputs": []}, {"port": 2, "inputs": []}], "errors": []}'
+    )
+    state = _client(host).get_input_state()
+    assert inp.mouse_inputs_held(state) == ()
+    assert inp.mouse_pending(state) == 0
+
+
+def test_mouse_pending_reads_the_state(device, host):
+    state = dict(device.state())
+    state["mouse"] = {"attached": True, "inputs": [], "pending": 12}
+    assert inp.mouse_pending(state) == 12
+    state["mouse"] = {"attached": True, "inputs": [], "pending": -1}
+    with pytest.raises(ValueError, match="mouse.pending"):
+        inp.mouse_pending(state)
