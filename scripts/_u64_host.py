@@ -7,7 +7,7 @@ not fail cleanly when run without arguments — they talked to *whatever
 answers at that address on whatever network the machine is on*, which may be
 someone else's hardware. Two of them (``stress_u64_queue.py``,
 ``run_u64_parallel_locked.py``) exist to put sustained parallel load on a
-device. Device addresses live in CLAUDE.md and the operator's environment,
+device. Device addresses live in the operator's environment,
 never in source: pinning one here is how the last default got written.
 
 The rule, applied identically everywhere:
@@ -19,8 +19,9 @@ The rule, applied identically everywhere:
 
 ``U64_HOST`` is a live gate: setting it is what puts a real device in play,
 so a script only exports it (``export=True``) when it has to hand the gate to
-a child — the pytest runners. See CLAUDE.md § "Standing hardware-safety
-clause" before pointing any of this at the C64 Ultimate.
+a child — the pytest runners. See `docs/u64_recovery.md` § "Harness-side
+mitigation: FTP `/Temp` GC (issue #153)" before pointing any of this at the
+C64 Ultimate.
 
 Issue #244 adds the second half: naming a device is consent to drive it,
 not permission to drive it *while someone else is*. :func:`hold_device_lock`

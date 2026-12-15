@@ -128,7 +128,7 @@ def test_post_safe_small_write_is_one_put() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Unknown grade chunks (CLAUDE.md rule 1a trap: explicit threshold, unprobed)  #
+# Unknown grade chunks (docs/u64_recovery.md trap: explicit threshold, unprobed)  #
 # --------------------------------------------------------------------------- #
 
 def test_unprobed_client_chunks_and_issues_no_probe() -> None:

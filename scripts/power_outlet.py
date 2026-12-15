@@ -47,8 +47,8 @@ The poweroff decision is made from the /v1/info product read in step 1, under th
     decision moved to the product (the #1042 sequence). Basis, by source only: both are U64 == 1 builds that switch
     off through the same power register, and the board revision picks which name it reports. The poweroff costs no
     power-up: the board is expected to stay off after the cycle either way (above). --c64u-poweroff is refused.
-  * "C64 Ultimate", "Ultimate 64-II" (the C64U class): poweroff() is unreachable on the C64U (CLAUDE.md,
-    hardware-safety rule 7), so the outlet is just cut. After AC returns, its ESP32 module decides whether the
+  * "C64 Ultimate", "Ultimate 64-II" (the C64U class): poweroff() is unreachable on the C64U
+    (docs/u64_recovery.md § "The poweroff guard"), so the outlet is just cut. After AC returns, its ESP32 module decides whether the
     machine powers up, by its power-on mode (software/u64ctrl/main/power_state.c:130-158: ON, LAST_STATE, else
     OFF). A poweroff stores last-state OFF, so after one the C64U comes back only with power-on mode ON.
     --c64u-poweroff sends it anyway, for a module known to be set to power-on mode ON; graceful=True without it is

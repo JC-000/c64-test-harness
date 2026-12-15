@@ -190,7 +190,7 @@ DEFAULT_KEEP = 1
 #:
 #: **A reservation larger than the budget still goes through whole** when
 #: nothing is pending (``Ultimate64Client._before_temp_attachment``), so
-#: ``liveness_probe``'s two POSTs (rule 3a) are not made impossible. They
+#: ``liveness_probe``'s two POSTs (``docs/u64_recovery.md``) are not made impossible. They
 #: follow a sweep, and the next attachment-creating request sweeps them.
 #: Resident managed files peak at 3 during a probe.
 #:
@@ -664,7 +664,8 @@ def lock_held_for(host: str) -> bool:
     The ``/Temp`` handover gate (#511) sweeps, and may write config, only
     for a process that is in the device's queue. That means one holding the
     lock: supervisor ruling on the #513 review, following the owner's "when
-    the device queue advances to the next user" and CLAUDE.md rule 4.
+    the device queue advances to the next user" and the rule that hygiene runs
+    while holding the lock (``docs/device_locking.md``).
     ``False`` without ``device_lock`` (no fcntl), so the gate refuses.
     """
     try:

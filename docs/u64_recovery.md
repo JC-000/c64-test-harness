@@ -288,7 +288,7 @@ anything is sent. Neither applies to a post-safe grade, even when
   unlocked process had uploaded 20 times with no sweep). A `close()`
   after the lock is gone does not sweep or write config either. The free
   `liveness_probe` is refused the same way. This was a supervisor
-  ruling on the #513 review, following CLAUDE.md rule 4 and #264. Every
+  ruling on the #513 review, following the rule that hygiene runs only while holding the lock (`docs/device_locking.md`) and #264. Every
   in-repo uploader already holds the lock: scripts via
   `hold_device_lock`, pytest via the conftest guard, and
   `run_u64_parallel_locked.py`'s children through that guard.

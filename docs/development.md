@@ -239,7 +239,7 @@ The steps above build a harness. Moving to a new Mac takes more than that: some 
 
    On 2026-10-20 at `c89f9cf`, with no live gates, no sudoers drop-in and no bridge, this run took 8 min 40 s: 7876 passed, 242 skipped, 2 xfailed, exit 0. Thirteen of the skips were the `ELEVATION REQUIRED` ones from step 5 (`bridge_iface` 8, `vice_root` 3, `bridge_scripts` 2). `verify-dev-env.sh --smoke` launched VICE, round-tripped 8 bytes and left no `x64sc` running.
 
-8. **Exercise it on hardware, only when the device is handed over.** The C64U and the U64E are shared, and another lane may be flashing either of them. Ask whoever is using them, wait for the handover, and check `device_lock_holder(host)` before you start. Every live run holds the `DeviceLock`: pytest takes it per test and scripts take it through `hold_device_lock`. On the C64U (fw 1.1.0, leak-prone), the CLAUDE.md hardware-safety clause applies in full. Route upload-heavy runs to the U64E.
+8. **Exercise it on hardware under the `DeviceLock`.** The C64U and the U64E are shared. Every live run holds the `DeviceLock`: pytest takes it per test and scripts take it through `hold_device_lock`. Take the lock and run once you hold it; other users queue behind you, and `device_lock_holder(host)` shows who holds it now. On leak-prone firmware (a C64 Ultimate 1.x, any Ultimate-line firmware below 3.15) the `/Temp` hygiene contract in `docs/u64_recovery.md` applies. Route upload-heavy runs to the U64E.
 
 Two macOS facts that trip scripts written on Linux: stock macOS has no `timeout` command (Homebrew coreutils adds `timeout` and `gtimeout`), and pytest here has no `--timeout` option.
 
@@ -792,25 +792,25 @@ proof, serialised VICE runs, the `DeviceLock`, closing issues with a
 comment that names the test — are in the `c64-test` skill and in the
 project's local brief.
 
-### Standing hardware-safety clause: the C64U's `/Temp`
+### `/Temp` hygiene on leak-prone firmware
 
-Every review also enforces the C64U wedge clause. The C64 Ultimate
-(on ethernet since 2026-10-13, fw 1.1.0) predates GideonZ/1541ultimate#686 and never
-collects the managed `/Temp` attachments left by body-carrying REST
-calls. The attachments fill `/Temp`, and a full `/Temp` crashes the device
-firmware, taking REST and the UCI bridge down together; only a physical
-power-cycle recovers it, by the owner at the bench. No count of
-uploads before that crash is known, and none is kept (owner ruling,
-2026-09-15; #256), so the harness sweeps before every upload to a
+Every review also enforces the `/Temp` hygiene contract. Firmware that
+predates GideonZ/1541ultimate#686 (every C64 Ultimate 1.x release known so
+far, 1.1.0 included; Ultimate-line firmware below 3.15) never collects the
+managed `/Temp` attachments left by body-carrying REST calls. The
+attachments fill `/Temp`, and a full `/Temp` crashes the device firmware,
+taking REST and the UCI bridge down together; only a physical power-cycle
+at the device recovers it. No count of uploads before that crash is
+known, and none is kept (#256), so the harness sweeps before every upload to a
 leak-prone device and refuses the upload if that sweep fails (#511). So a change that adds, moves, or widens such a call
 must show where its hygiene comes from and must not be reachable in an
 unbounded loop, and a hygiene pass whose failure is swallowed is a
-blocker rather than a nit. Reviewers do not run live hardware
-themselves; live checks are serialised by the supervisor under the
-`DeviceLock`.
+blocker rather than a nit. Reviewers do not contact a device themselves
+unless their brief says so; live checks run under the `DeviceLock`, by
+whoever holds it.
 
-The clause is in force until `DeviceCapabilities.writemem_post_safe`
-reports `True` for that device. **It does not lapse on its own.** That
+The contract is in force for a device until
+`DeviceCapabilities.writemem_post_safe` reports `True` for it. **It does not lapse on its own.** That
 needs `_CBM_WRITEMEM_FIXED_FROM` (in
 `src/c64_test_harness/backends/u64_capabilities.py`) set to the first
 fixed C64U version: it is `None` today, and
@@ -826,5 +826,6 @@ escalate it with `-W error::c64_test_harness.CbmFixConstantStaleWarning`)
 and a WARNING log line, once per version per process. The grade stays
 `False`, and the threshold stays 128, until the constant is edited.
 The warning landed in #248; establishing the first fixed release and setting the constant is #622.
-Full statement in CLAUDE.md § "Standing hardware-safety clause" and
-`docs/u64_recovery.md`.
+The contract itself is stated in `docs/u64_recovery.md` § "Harness-side
+mitigation: FTP `/Temp` GC (issue #153)" and `docs/device_locking.md` §
+"Taking and releasing the lock both matter to `/Temp`".

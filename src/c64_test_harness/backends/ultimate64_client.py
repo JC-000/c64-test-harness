@@ -1350,7 +1350,7 @@ class Ultimate64Client:
             if not self._temp_lock_held():
                 # Only lock holders are in the device queue, so an unlocked
                 # process neither sweeps other lanes' /Temp nor writes config:
-                # it is refused (#513 review; CLAUDE.md rule 4).
+                # it is refused (#513 review; docs/device_locking.md).
                 self._refuse_unlocked(operation)
                 return
             if self._temp_ledger.handover_sweep_due():
