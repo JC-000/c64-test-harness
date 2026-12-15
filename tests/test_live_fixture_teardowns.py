@@ -1881,7 +1881,15 @@ class TestSocketDmaReuRestoresDefaults:
         module.Ultimate64Transport = lambda **_kw: SimpleNamespace(
             close=lambda: client._do("transport.close"),
             socket_dma_reu_write=refuse,
+            # The reset-and-wait-for-idle prologue (#648): the fake machine
+            # is idle at once, so the waiters are stubbed to match and the
+            # settle sleep to zero.
+            write_memory=lambda *_a, **_kw: None,
+            reset=lambda: None,
         )
+        module.wait_for_memory = lambda *_a, **_kw: b"\x20"
+        module.wait_for_text = lambda *_a, **_kw: object()
+        module._IDLE_SETTLE_SECONDS = 0.0
         return _fixture_body(module, self.NAME, "test_reuwrite_byte_fidelity")
 
     def test_the_fidelity_test_restores_the_defaults(self, probe) -> None:
