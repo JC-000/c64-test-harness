@@ -60,6 +60,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     autostart cartridge (unmeasured): the call raises `TimeoutError` after
     `boot_timeout`; pass `reset=False` to run under one.
 
+- **The SocketDMA write fast path verifies only bytes that read back as RAM (#649).** A span ending under BASIC or KERNAL ROM used to compare ROM contents against the tail, fail after `socket_dma_verify_timeout` (2 s) and rewrite over REST. The verify now takes the last up to 16 bytes that lie outside ROM and the I/O window; a span with no such byte is accepted on the in-band barrier alone (an INFO line says the read-back was skipped). Those bytes can lie well before the end of the span (a 44 KiB write at `$5000` verifies the bytes just below `$A000`), so the read-back is a sanity check on that part only and the IDENTIFY barrier is the proof of completion. A readable tail that mismatches still falls back to REST.
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

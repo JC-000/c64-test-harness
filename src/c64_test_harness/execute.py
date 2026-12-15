@@ -947,40 +947,11 @@ def _reset_has_booted(window: bytes) -> bool:
 
 _MISMATCH_CONTEXT_BYTES = 8
 
-#: Address ranges where the host's read-back sees ROM, not the RAM it wrote,
-#: in the default memory map (``$01`` = ``$37``, the state at ``READY.``).  A
-#: write there still lands in the RAM underneath, but a read cannot confirm it
-#: (issue #532).  ``(first, last, name)``, inclusive.
-_ROM_SHADOWED_RANGES = (
-    (0xA000, 0xBFFF, "BASIC ROM"),
-    (0xE000, 0xFFFF, "KERNAL ROM"),
+from ._rom_shadow import (  # noqa: E402  (shared with the SocketDMA verify)
+    _IO_WINDOW,
+    _ROM_SHADOWED_RANGES,
+    _rom_shadow_plan,
 )
-
-#: The I/O window: at the default map a host write here reaches chip
-#: registers (VIC/SID/CIA/colour RAM), not RAM, so a PRG body there is refused.
-_IO_WINDOW = (0xD000, 0xDFFF)
-
-
-def _rom_shadow_plan(load_addr: int, length: int):
-    """Split a body at *load_addr* into ROM-shadowed spans.
-
-    Returns ``(io_overlap, skipped)``.  *io_overlap* is the ``(first, last)``
-    overlap with the I/O window or ``None``; *skipped* lists
-    ``(first, last, name)`` for each ROM-shadowed range the body touches,
-    clipped to the body.  Pure: no I/O.
-    """
-    if length <= 0:
-        return None, []
-    lo, hi = load_addr, min(load_addr + length - 1, 0xFFFF)
-    io = None
-    if lo <= _IO_WINDOW[1] and hi >= _IO_WINDOW[0]:
-        io = (max(lo, _IO_WINDOW[0]), min(hi, _IO_WINDOW[1]))
-    skipped = [
-        (max(lo, a), min(hi, b), name)
-        for a, b, name in _ROM_SHADOWED_RANGES
-        if lo <= b and hi >= a
-    ]
-    return io, skipped
 
 
 def _refuse_io_window_body(load_addr: int, length: int) -> None:
