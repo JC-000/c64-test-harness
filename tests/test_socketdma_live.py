@@ -44,13 +44,17 @@ What the mutating tests touch:
   restored afterwards), writes a 96 KiB pattern into REU memory via the
   SocketDMA ``REUWRITE`` snapshot-restore path, reads it back through the
   32 KB staging window at ``$0800-$87FF`` (stashed and restored around the
-  extract; the machine is paused/resumed via REST), and compares
-  byte-for-byte.  This is the deferred live validation for issue #134 —
+  extract), and compares byte-for-byte.  The machine is reset first and
+  the test waits for ``READY.`` and settles, because the extract cannot
+  park the CPU on hardware and a program writing inside the window
+  corrupts the capture (#648; the extract also raises
+  ``REUExtractUnstableError`` on a window that changes between two reads).  This is the deferred live validation for issue #134 —
   REUWRITE is accepted by C64U fw 1.1.0 but byte fidelity has not been
   hardware-verified until this passes.
 
-Never: ``save_config_to_flash``, ``poweroff``, ``reboot``, or a machine
-reset.
+Never: ``save_config_to_flash``, ``poweroff`` or ``reboot``.  The one
+machine reset is the idle-state reset in ``test_reuwrite_byte_fidelity``
+(RAM only; the test leaves the machine at ``READY.``).
 """
 from __future__ import annotations
 
@@ -59,6 +63,8 @@ import time
 
 import pytest
 
+from c64_test_harness.memory import wait_for_memory
+from c64_test_harness.screen import wait_for_text
 from c64_test_harness.backends.device_lock import DeviceLock, DeviceLockTimeout
 from c64_test_harness.backends.u64_socket_dma import SocketDMAClient
 from c64_test_harness.backends.ultimate64 import Ultimate64Transport
@@ -100,6 +106,12 @@ requires_mutate = pytest.mark.skipif(
     reason="U64_ALLOW_MUTATE not set — skipping mutating SocketDMA/REU test",
 )
 
+# Reset, wait for the new READY., then settle about 5 s: the U64 has been
+# observed to zero $0801/$0802 2-5 s after the banner (#216), inside this
+# window.  On an Ultimate 64 Elite (3.15a development build, n=10 resets) the
+# zeroing came 2.33 s after the reset call, once, and 13 later writes never
+# changed; that is one device and one firmware, so the figure stays at 5 s.
+_IDLE_SETTLE_SECONDS = 5.0
 _CAT_CART = "C64 and Cartridge Settings"
 
 
@@ -351,6 +363,24 @@ def test_reuwrite_byte_fidelity(client: Ultimate64Client) -> None:
     failures: list = []
     try:
         set_reu(client, True, size="128 KB")
+        # An idle machine: the extract cannot park the CPU on hardware, so
+        # a running program writing in $0800-$87FF corrupts the capture
+        # (#648).  The screen from before the reset still shows READY. for
+        # about 2.2 s after the reset call, so a bare wait for READY. can
+        # match the OLD prompt.  Mark the last screen cell first: the
+        # reset's screen clear overwrites it with a space, and only a
+        # READY. seen after that is the new prompt.  (A reset helper that
+        # waits for the new prompt itself, #654, will make this
+        # unnecessary.)
+        transport.write_memory(0x07E7, b"\x01")
+        transport.reset()
+        assert wait_for_memory(
+            transport, 0x07E7, 0x20, timeout=10.0, poll_interval=0.1
+        ) is not None, "the reset's screen clear was not seen within 10 s"
+        assert wait_for_text(
+            transport, "READY.", timeout=25.0, poll_interval=0.3, verbose=False
+        ) is not None, "machine did not reach READY. within 25 s of the reset"
+        time.sleep(_IDLE_SETTLE_SECONDS)
         try:
             transport.socket_dma_reu_write(0, pattern)
         except Ultimate64Error as exc:

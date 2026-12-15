@@ -138,6 +138,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Snapshot",
+    "REUExtractUnstableError",
     "SnapshotFormatError",
     "SnapshotRestoreError",
     "extract_reu_contents",
@@ -252,6 +253,51 @@ class SnapshotRestoreError(RuntimeError):
     Raised instead of silently skipping a layer — e.g. REU contents on a
     transport without the SocketDMA REUWRITE path.
     """
+
+
+class REUExtractUnstableError(RuntimeError):
+    """The staging window changed between two reads during an REU extract.
+
+    Raised by :func:`extract_reu_contents` on a transport that does not
+    halt the CPU on access (Ultimate hardware): the window is read twice
+    per bank and the two reads differ, so a running program is writing inside ``$0800-$87FF`` and the
+    capture would have been silently wrong.  The window has been restored
+    to the bytes stashed BEFORE the extract before this is raised, so the
+    program's own writes to the window during the extract are rewound
+    (as on every extract).  ``bank`` is the 0-based 32 KB bank,
+    ``reu_offset`` the bank's first REU offset, ``staging_addresses`` the
+    first (up to eight) differing C64 addresses, ``reu_offsets`` the REU
+    offsets they map to and ``total_differing`` how many bytes differ in
+    all.
+    """
+
+    def __init__(
+        self,
+        bank: int,
+        reu_offset: int,
+        staging_addresses: list[int],
+        reu_offsets: list[int],
+        total_differing: int,
+    ) -> None:
+        self.bank = bank
+        self.reu_offset = reu_offset
+        self.staging_addresses = list(staging_addresses)
+        self.reu_offsets = list(reu_offsets)
+        self.total_differing = total_differing
+        shown = ", ".join(
+            f"${a:04X} (REU {o:#x})"
+            for a, o in zip(self.staging_addresses, self.reu_offsets)
+        )
+        super().__init__(
+            f"REU extract bank {bank}: the staging window changed between "
+            f"two reads ({total_differing} byte(s) differ, first {shown}); a "
+            f"program is writing inside ${_REU_STAGING_BASE:04X}-"
+            f"${_REU_STAGING_BASE + _REU_STAGING_SIZE - 1:04X}. Bring the "
+            "machine to an idle state (reset, wait for the new READY. "
+            "prompt, then settle about 5 s: the U64 has been observed to "
+            "zero $0801/$0802 2-5 s after the banner, issue #216) before "
+            "the extract, or pass check_stable=False to accept the risk."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -494,6 +540,7 @@ def extract_snapshot(
     include_reu: bool = False,
     reu_size_bytes: int | None = None,
     reu_settle: float = 0.05,
+    reu_check_stable: bool = True,
 ) -> Snapshot:
     """Read RAM + CPU port out of any ``C64Transport``-conforming backend.
 
@@ -515,7 +562,9 @@ def extract_snapshot(
     is taken from *reu_size_bytes*, or auto-detected from the device
     config when the transport exposes an Ultimate 64 ``client``.
     *reu_settle* is the per-bank settle delay forwarded to the staging
-    extract.
+    extract; *reu_check_stable* is forwarded as its ``check_stable`` (on
+    hardware the extract raises :class:`REUExtractUnstableError` when the
+    staging window changes between two reads; ``False`` accepts the risk).
     """
     ram = transport.read_memory(0x0000, 65536)
     if len(ram) != 65536:
@@ -527,7 +576,8 @@ def extract_snapshot(
         if reu_size_bytes is None:
             reu_size_bytes = _detect_reu_size(transport)
         reu_contents = extract_reu_contents(
-            transport, reu_size_bytes, settle=reu_settle
+            transport, reu_size_bytes, settle=reu_settle,
+            check_stable=reu_check_stable,
         )
     # CPU port registers are at $00 (direction) and $01 (data) — already
     # included in the RAM read, but we mirror them into the dedicated
@@ -632,6 +682,7 @@ def extract_reu_contents(
     *,
     settle: float = 0.05,
     pause: bool = False,
+    check_stable: bool = True,
 ) -> bytes:
     """Read *size_bytes* of REU expansion memory via the staging window.
 
@@ -692,6 +743,38 @@ def extract_reu_contents(
     The REC register file itself is clobbered (its state is not part of
     the snapshot).
 
+    **Stability check (``check_stable``, default on).**  On a transport that
+    does not halt the CPU on access (Ultimate hardware) a program that
+    writes inside the window during the extract corrupts the capture
+    without any error (measured on an Ultimate 64 Elite: a stub
+    incrementing eight window bytes corrupted 10 of 10 extracts, 0 of 10 on
+    an idle machine, #648).  So each bank is read twice and, if the two
+    reads differ, :class:`REUExtractUnstableError` is raised after the
+    window has been restored (to the bytes stashed before the extract: a
+    running program's own writes to the window during the extract are
+    rewound, as before).  A short second read is a ``RuntimeError`` like a
+    short first read.  Reset first and let the machine idle: reset, wait for
+    the new ``READY.``, then settle about 5 s, because the U64 has been
+    observed to zero ``$0801/$0802`` 2-5 s after the banner (#216).  On an
+    Ultimate 64 Elite (a 3.15a development build based on upstream master)
+    a run that wrote non-zero bytes right after the new ``READY.`` and
+    sampled them for 10 s (n=10 resets) saw them zeroed at 2.33 s after the
+    reset call when written before that instant (3 of 10) and unchanged
+    otherwise, and six later writes (+0.5, +1.5, +3 s) never changed; an
+    earlier n=13 sampling of ``$0800-$0810`` that pre-set the bytes before
+    the reset could not have seen a write of the same value.  That says
+    nothing about other firmware.  The
+    check **cannot prove** the capture clean when the reads agree: a writer
+    slower than the gap between the two reads, or one that writes the same
+    value, slips through, and a write that lands between the DMA and the
+    first read is invisible to it.  **Not protected:** a transport that halts the CPU
+    on access (VICE; or a halting transport that cannot park): the CPU is
+    stopped through both reads so the check could never fire, and the hazard
+    there, writes while the CPU runs between the commands before the first
+    read, is not detected (VICE parks the CPU, which covers it; other
+    halting transports are unprotected).  Those make no second read.  ``check_stable=False`` skips
+    the check; it costs one extra window read per bank.
+
     Cost: ~30 s / 16 MB at native speed on U64 hardware (turbo helps);
     on VICE ~1.67 PAL frames of emulated time per 32 KB bank (32768
     stolen cycles), spent parked.
@@ -730,6 +813,26 @@ def extract_reu_contents(
                         f"staging window read returned {len(bank)} bytes, "
                         f"expected {n} (REU offset {reu_offset:#x})"
                     )
+                if check_stable and not halts:
+                    again = transport.read_memory(_REU_STAGING_BASE, n)
+                    if len(again) != n:
+                        raise RuntimeError(
+                            f"staging window second read returned "
+                            f"{len(again)} bytes, expected {n} "
+                            f"(REU offset {reu_offset:#x})"
+                        )
+                    if bytes(again) != bytes(bank):
+                        diff = [
+                            i for i in range(min(len(again), n))
+                            if again[i] != bank[i]
+                        ]
+                        raise REUExtractUnstableError(
+                            reu_offset // _REU_STAGING_SIZE,
+                            reu_offset,
+                            [_REU_STAGING_BASE + i for i in diff[:8]],
+                            [reu_offset + i for i in diff[:8]],
+                            len(diff),
+                        )
                 out += bank
             if unpark is not None:
                 _drain_stale_monitor_traps(transport)
