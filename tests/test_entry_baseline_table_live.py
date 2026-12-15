@@ -1,8 +1,8 @@
 """Live, read-only: a device against its recorded category/item-count table (#342).
 
 ``BASELINE_RECORDED_CATEGORY_SETS`` in
-``src/c64_test_harness/backends/ultimate64_baseline.py`` records, per device
-generation, the category list ``GET /v1/configs`` returns and the item count
+``src/c64_test_harness/backends/ultimate64_baseline.py`` records, per
+hardware type, the category list ``GET /v1/configs`` returns and the item count
 of every category, with each count's basis.  Those are compile-time
 properties of a firmware build, so this module exists to make the next
 firmware flash show up as a failing test with a diff, rather than as a
@@ -80,6 +80,11 @@ pytestmark = [
 ]
 
 
+def recorded_set_for_candidates(generation: str) -> list[RecordedCategorySet]:
+    return [r for r in BASELINE_RECORDED_CATEGORY_SETS.values()
+            if r.generation == generation]
+
+
 def record_for(
     generation: str | None,
     categories: list[str] | None = None,
@@ -102,6 +107,12 @@ def record_for(
         )
     record = recorded_set_for(generation, categories)
     if record is None:
+        if generation and len(recorded_set_for_candidates(generation)) > 1:
+            return None, (
+                f"ambiguous: generation {generation!r} has several records "
+                f"and the device's category list {sorted(categories or [])!r} "
+                f"does not pick one"
+            )
         return None, f"no recorded table for generation {generation!r}"
     return record, ""
 
@@ -112,8 +123,8 @@ def firmware_mismatch(record: RecordedCategorySet, reported: Any) -> str:
     Compares the **version string only** -- the first word of
     ``record.firmware`` against ``GET /v1/info``'s ``firmware_version``,
     whitespace-stripped -- **not the build**.  The record's build suffix
-    (``"3.15 (fork build 7f6fcb51)"``) is not something the device reports,
-    so a reflashed self-built U64E that still reads ``"3.15"`` is not
+    (``"3.15a (development build ...)"``) is not something the device
+    reports, so a different build that still reads ``"3.15a"`` is not
     flagged here; the per-category count comparison is what catches a new
     build.  Pure (no I/O) so it is unit-tested without a device.
     """
@@ -179,6 +190,8 @@ def record(info: dict[str, Any], listed: list[str]) -> RecordedCategorySet:
         generation, listed, c64u_allowed=bool(os.environ.get(C64U_ENV))
     )
     if rec is None:
+        if why.startswith("ambiguous"):
+            pytest.fail(why)
         pytest.skip(why)
     return rec
 

@@ -42,13 +42,12 @@ Never: ``save_config_to_flash``, ``load_config_from_flash``, the global
 than a GET, ``reset``, ``reboot``, ``poweroff``.
 
 Item counts are not restated here.  How many items each covered store
-has, per device generation and with each count's basis (device-read and
-source-derived on the U64E, source-derived only on the C64U), is recorded
-in ``BASELINE_RECORDED_CATEGORY_SETS`` in
+has, per recorded device and with each count's basis (device-read on the
+two Ultimate-line records, source-derived only on the C64U 1.1.0 record),
+is recorded in ``BASELINE_RECORDED_CATEGORY_SETS`` in
 ``src/c64_test_harness/backends/ultimate64_baseline.py``, together with
-the covered / never-touch / neither / all totals and the unexplained #292
-residual against #276's compared-item count.  The covered total for the
-device's generation is the number of item GETs one
+the covered / never-touch / neither / all totals.  The covered total for
+the device's record is the number of item GETs one
 ``apply_factory_baseline`` makes there.
 ``tests/test_entry_baseline_table_live.py`` (``BASELINE_TABLE_LIVE=1``,
 read-only) compares a device against its record.  The figure used to live

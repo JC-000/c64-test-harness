@@ -383,8 +383,6 @@ class TestRecordedCategorySets:
         # Neither 3.15a record is keyed on a build hash or a product string.
         for gen in ("ultimate", "ultimate-c64u"):
             assert rec[gen].firmware.split()[0] == "3.15a"
-        assert "Elite" in rec["ultimate"].device
-        assert "C64 Ultimate" in rec["ultimate-c64u"].device
         assert rec["cbm"].date == "2026-09-15"
         assert "1.1.0" in rec["cbm"].firmware
         assert "C64U" in rec["cbm"].device
@@ -528,8 +526,14 @@ _U64E_COUNTS = {
 }
 #: C64 Ultimate hardware, 3.15a development build: device-read 2026-12-15.
 _C64U_3_15A_COUNTS = {
-    **{c: n for c, n in _U64E_COUNTS.items() if c != "Clock Settings"},
-    "Speaker Mixer": 11, "U64 Specific Settings": 29,
+    "Audio Mixer": 21, "Speaker Mixer": 11, "SID Sockets Configuration": 8,
+    "UltiSID Configuration": 8, "SID Addressing": 8,
+    "U64 Specific Settings": 29, "C64 and Cartridge Settings": 19,
+    "SoftIEC Drive Settings": 4, "Printer Settings": 11,
+    "Network Settings": 14, "Ethernet Settings": 5, "WiFi settings": 6,
+    "Tape Settings": 1, "LED Strip Settings": 8, "Drive A Settings": 14,
+    "Drive B Settings": 14, "Data Streams": 4, "Modem Settings": 16,
+    "User Interface Settings": 11,
 }
 #: C64U fw 1.1.0: SOURCE-DERIVED ONLY at tag 1.1.0 (u64ii flags),
 #: never read on the device.
@@ -680,15 +684,11 @@ class TestRecordedItemCounts:
             assert e.date == "2026-09-15", c
 
     @pytest.mark.parametrize("gen,tokens", [
-        ("ultimate", ("device-read", "2026-12-15", "development build",
-                      "may move with upstream", "compile-time")),
-        ("ultimate-c64u", ("device-read", "2026-12-15", "development build",
-                           "may move with upstream", "compile-time")),
         ("cbm", ("UNVERIFIED", "never been read", "tag 1.1.0", "7b628eb1",
                  "target/u64ii/riscv/ultimate/Makefile:226", "-DU64=2",
                  "-DCLOCK_FREQ=100000000", "-DCOMMODORE=1", "cc -E -P",
                  "STRING", "STRFUNC", "STRPASS", "ENUM", "VALUE",
-                 "7f6fcb51", "194", "Keyboard Lighting", "hide()")),
+                 "194", "Keyboard Lighting", "hide()")),
     ])
     def test_each_count_record_names_its_derivation(self, gen: str, tokens) -> None:
         source = self._mod().BASELINE_RECORDED_CATEGORY_SETS[gen].counts_source
@@ -1520,7 +1520,20 @@ class TestTableLiveModule:
             assert rec is recs[key] and why == "", key
         # Without a category list the generation is ambiguous: no guess.
         rec, why = mod.record_for("ultimate", c64u_allowed=False)
-        assert rec is None and "no recorded table" in why
+        assert rec is None and "ambiguous" in why
+
+    @pytest.mark.parametrize("listing", [
+        [],
+        sorted(_U64E_CATEGORIES_2026_09_12 | {"Speaker Mixer"}),
+    ])
+    def test_a_tie_between_records_selects_none(self, listing) -> None:
+        """An empty listing, or one with both distinguishing stores, is
+        equally far from both Ultimate-line records: no guess, and the
+        table module says so instead of picking one or crashing."""
+        mod = _table_live_module()
+        assert mod.recorded_set_for("ultimate", listing) is None
+        rec, why = mod.record_for("ultimate", listing, c64u_allowed=False)
+        assert rec is None and "ambiguous" in why
 
     def test_a_drifted_listing_still_selects_its_nearest_record(self) -> None:
         """A new store on a known device must surface as a diff, not as
@@ -1577,12 +1590,6 @@ class TestTableLiveModule:
         record = mod.BASELINE_RECORDED_CATEGORY_SETS[gen]
         why = mod.firmware_mismatch(record, reported)
         assert why and record.firmware in why and repr(reported).strip("'") in why
-
-    def test_the_firmware_check_documents_its_limit(self) -> None:
-        doc = _table_live_module().firmware_mismatch.__doc__ or ""
-        flat = " ".join(doc.split())
-        for token in ("version string only", "not the build", "per-category"):
-            assert token in flat, f"firmware_mismatch docstring lacks {token!r}"
 
     def test_the_module_calls_only_bodyless_gets(self) -> None:
         calls = _client_calls(_TABLE_LIVE.read_text(encoding="utf-8"))

@@ -186,8 +186,10 @@ def test_bare_client_warns_once_per_process(
         assert str(device_lock_path(NOTICE_HOST)) in after_first[0]
         # The notice names the device by its lock key (the alias-folded
         # one when an alias map lists this address), not by the address
-        # the caller typed (#643).
-        assert device_key(NOTICE_HOST) in after_first[0]
+        # the caller typed (#643).  The lockfile path above already
+        # contains the key, so assert the parts only the naming produces.
+        assert f"for {device_key(NOTICE_HOST)} " in after_first[0]
+        assert f"DeviceLock({device_key(NOTICE_HOST)!r})" in after_first[0]
         assert after_second == after_first, (
             "second construction in the same process warned again; the "
             "once-per-process dedupe is broken"

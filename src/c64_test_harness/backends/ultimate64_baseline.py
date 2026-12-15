@@ -208,7 +208,7 @@ BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION: dict[str, bool] = {
 #: write-back path.  The C64U entry reset stays off by default, so they are
 #: reset only on a run that opts in with ``U64_BASELINE_ON_ENTRY=1``.
 #:
-#: Per-store item counts, per generation and with their basis, are in
+#: Per-store item counts, per recorded device and with their basis, are in
 #: :data:`BASELINE_RECORDED_CATEGORY_SETS`.
 #: ``SID Sockets Configuration`` and ``Clock Settings`` are **not** here
 #: and can never be — see :data:`BASELINE_NEVER_TOUCH`.
@@ -405,7 +405,7 @@ class RecordedCategorySet:
     """One device's ``GET /v1/configs`` category list and item counts.
 
     The category set and the item counts are compile-time properties of a
-    firmware build, so a record is per generation *and* firmware: a store
+    firmware build, so a record is per hardware type *and* firmware: a store
     appearing in a newer build's list, or an item count moving, is exactly
     what these records exist to make visible.
 
@@ -429,22 +429,21 @@ class RecordedCategorySet:
 
 
 #: **The one place the entry baseline's category lists and item counts
-#: live, per device generation.**  Docs cite this table by name instead of
+#: live, per hardware type (a record per device, keyed by name; a generation
+#: can have more than one).**  Docs cite this table by name instead of
 #: restating its figures: the item count moved four times in three days
 #: while it lived only in prose (#286, #288, #292; #342).
 #:
 #: Each record has its category list and source, then per category an item
 #: count with basis, firmware and date, then the covered / never-touch /
-#: neither / all totals.  The C64U category list is a device listing taken
-#: verbatim, never projected from source; the U64E names were read directly
-#: on 2026-09-15 (and earlier reconstructed from a per-category read and
-#: cross-checked against an older listing and the firmware source -- its
-#: ``source`` says which).  The U64E counts are device-read and match
-#: source; the C64U counts are **source-derived only, unverified** until a
-#: per-category read succeeds.  The counts are a derivation, not a
-#: literal to copy: re-derive them with the method each record's
-#: ``counts_source`` names (and a device read) rather than trusting the
-#: literal copies in the tests, which only catch an edit, not a wrong count.
+#: neither / all totals.  The category lists are device listings taken
+#: verbatim, never projected from source.  The two Ultimate-line records
+#: (``ultimate``, ``ultimate-c64u``) are device-read on 3.15a development
+#: builds; the ``cbm`` record's counts are **source-derived only,
+#: unverified** until a per-category read succeeds.  Re-read the counts
+#: from a device (and, for a derivation, with the method the record's
+#: ``counts_source`` names) rather than trusting the literal copies in the
+#: tests, which only catch an edit, not a wrong count.
 #:
 #: ``tests/test_entry_baseline.py`` asserts that every name in every record
 #: is classified (in :data:`BASELINE_CATEGORIES`, :data:`BASELINE_NEVER_TOUCH`
@@ -467,8 +466,7 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
             "an Ultimate 64 Elite running a 3.15a development build based on "
             "upstream master (GET /v1/info: product 'Ultimate 64 Elite', "
             "firmware_version 3.15a, core 1.51), DeviceLock held, zero /Temp "
-            "cost, n=1: 19 categories, the same names as the earlier 3.15 "
-            "record.  The firmware's item counts are a compile-time property "
+            "cost, n=1: 19 categories.  The firmware's item counts are a compile-time property "
             "of the build and were read from a development build, so they "
             "may move with upstream"
         ),
@@ -624,19 +622,13 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
             "-DCOMMODORE=1; no DEVELOPER), counting the five REST-visible types "
             "STRING, STRFUNC, STRPASS, ENUM and VALUE.  Drive A and Drive B "
             "each copy the one c1541_config array (drive/c1541.cc:44-65; the "
-            "constructor edits defaults, not the item list).  The same script "
-            "reproduces the U64E record exactly at 7f6fcb51, per category.  "
+            "constructor edits defaults, not the item list).  "
             "The 194 quoted for this device before #342 was the same projection "
             "with Keyboard Lighting (7 items, u64/bling_board.cc:42-51) left "
             "out: that store calls cfg->hide(), which hides it from the "
             "on-device menu only -- emit_store and GET /v1/configs do not "
             "consult it, so it is REST-visible and counts.  The flags matter: "
             "without -DCOMMODORE=1 User Interface Settings has 8 items, not 6"
-        ),
-        residuals=(
-            "This record's all-category total equals #276's U64E figure in the "
-            "#292 residual by coincidence -- a different device, firmware and "
-            "basis -- and bears on that residual not at all"
         ),
     ),
 }
@@ -651,11 +643,11 @@ def recorded_set_for(
     (which lists ``Speaker Mixer`` instead), and the generation alone does
     not tell them apart.  Records are keyed by name; this picks, among those
     whose ``generation`` matches, the one whose category list differs least
-    from *categories* (ties go to the first in table order), so a new or
-    missing store on a known device still selects its record and shows up as
-    a diff rather than as "no record".  With *categories* ``None`` the answer
-    is the generation's record only when there is exactly one.  ``None`` when
-    the generation has no record.  Pure: no I/O.
+    from *categories*, so a new or missing store on a known device still
+    selects its record and shows up as a diff rather than as "no record".
+    A tie for least is ambiguous and answers ``None`` (no guess), as does
+    *categories* ``None`` when the generation has more than one record.
+    ``None`` also when the generation has no record.  Pure: no I/O.
     """
     candidates = [r for r in BASELINE_RECORDED_CATEGORY_SETS.values()
                   if r.generation == (generation or "")]
@@ -664,7 +656,11 @@ def recorded_set_for(
     if categories is None:
         return candidates[0] if len(candidates) == 1 else None
     listed = frozenset(str(c) for c in categories)
-    return min(candidates, key=lambda r: len(r.categories ^ listed))
+    distance = sorted(candidates, key=lambda r: len(r.categories ^ listed))
+    if len(distance) > 1 and (len(distance[0].categories ^ listed)
+                              == len(distance[1].categories ^ listed)):
+        return None
+    return distance[0]
 
 
 #: Categories a recorded device lists that are **in neither list**: not in
@@ -684,9 +680,10 @@ BASELINE_UNCLASSIFIED_CATEGORIES: dict[str, str] = {
     ),
 }
 
-#: Per never-touch store, per generation: whether the store exists there
-#: and what its reason was read against, keyed by *record* name (a key of
-#: :data:`BASELINE_RECORDED_CATEGORY_SETS`, not only a generation).  Every value starts with
+#: Per never-touch store, per recorded device: whether the store exists there
+#: and what its reason was read against.  The inner keys are *record* names
+#: (keys of :data:`BASELINE_RECORDED_CATEGORY_SETS`), not generations; the
+#: ``_BY_GENERATION`` in the name is historical and kept for API stability.  Every value starts with
 #: ``"present"`` or ``"absent"``, and ``tests/test_entry_baseline.py``
 #: checks that word against :data:`BASELINE_RECORDED_CATEGORY_SETS`.  All
 #: five reasons in :data:`BASELINE_NEVER_TOUCH` were written from the 3.15
