@@ -25,6 +25,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`SocketDMAClient.dma_write` / `dma_load` refuse a span past `$FFFF`.**
+  - *What changed:* both raise `ValueError` when `address + len(data)`
+    exceeds `$10000`, before a connection is opened or a byte is sent
+    (previously only the start address was checked). `dma_jump` takes a
+    two-byte target and writes no data, so it needs no span check. The
+    transport's `write_memory` already enforced the same bound.
+  - *Docs:* the SocketDMA write fast path (`transport.socket_dma = True`)
+    is described as opt-in, default off, throughout README, skill and docs.
+
 - **`CbmFixConstantStaleWarning` message ending changed.**
   - *What changed:* the text no longer refers to a private file. It now ends
     "until then the device keeps being graded leak-prone and its /Temp

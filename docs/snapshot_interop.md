@@ -95,21 +95,14 @@ Neither backend banks out I/O for host memory access — the VICE binary monitor
 
 So the RAM round-trip guarantee is `$0000–$CFFF`, color RAM `$D800–$DBFF`, and `$E000–$FFFF` — **not** the full 64 KB. `restore_snapshot` writes those three slices, then re-asserts the CPU port bytes at `$0000`/`$0001`.
 
-### SocketDMA writes are disabled pending a stability review
+### SocketDMA writes are opt-in
 
-Everything below describes the SocketDMA (TCP/64) path as implemented, and it
-is accurate as a description of the code. **It is not current operating
-procedure.** Bulk `write_memory` over SocketDMA is disabled pending a
-stability review: do not set `transport.socket_dma = True`, and do not
-re-enable it on the strength of the performance figures in this section.
-`Ultimate64Transport`'s `socket_dma` already defaults to `False`, so the
-default configuration is the correct one and nothing has to be changed to comply — this note exists so that a
-reader who finds the fast path described here does not switch it on.
+Bulk `write_memory` over SocketDMA (TCP/64) is opt-in: set
+`transport.socket_dma = True` (the default is `False`). A write must lie
+wholly within `$0000-$FFFF`.
 
-The REU restore path is the exception in the code, not in the rule:
 `Ultimate64Transport.socket_dma_reu_write` does not consult the
-`socket_dma` master switch because REU memory has no REST fallback at all. Treat a REU restore as a deliberate, supervised operation rather than
-something to reach for casually.
+`socket_dma` master switch because REU memory has no REST fallback at all.
 
 ### REU layer status (wired — issue #134)
 

@@ -117,6 +117,20 @@ class _SendFailed(Ultimate64Error):
     """A command's bytes may have been partly sent (the socket is closed)."""
 
 
+def _refuse_span_past_ffff(address: int, nbytes: int) -> None:
+    """Refuse a write whose bytes would not all land in ``$0000-$FFFF``.
+
+    Called before a connection is opened or a byte is sent, so a refused
+    span costs nothing on the wire (same message as the transport's
+    ``write_memory`` check).
+    """
+    if address + nbytes > 0x10000:
+        raise ValueError(
+            f"span of {nbytes} bytes at ${address:04X} is outside "
+            f"$0000-$FFFF; refused before any byte was sent"
+        )
+
+
 class SocketDMAClient:
     """Client for the U64 SocketDMA binary protocol on TCP 64.
 
@@ -457,11 +471,16 @@ class SocketDMAClient:
 
         Payload is a 2-byte LE load address followed by program bytes.  When
         ``run=True`` the device starts execution immediately after load.
+
+        The program bytes must lie wholly within ``$0000-$FFFF``: a span
+        that ends past ``$FFFF`` raises ``ValueError`` before a connection
+        is opened or any byte is sent.
         """
         # bool first (#357): True would load at $0001, the processor port.
         refuse_bool_address(address, "DMA load address")
         if not (0 <= address <= 0xFFFF):
             raise Ultimate64Error(f"DMA load address {address:#x} out of range")
+        _refuse_span_past_ffff(address, len(data))
         payload = struct.pack("<H", address) + bytes(data)
         opcode = _CMD_DMARUN if run else _CMD_DMA
         opened = self._sock is None
@@ -485,7 +504,12 @@ class SocketDMAClient:
                 self.close()
 
     def dma_write(self, address: int, data: bytes) -> None:
-        """Send 0xFF06 DMAWRITE: 2-byte LE address + data (no autostart)."""
+        """Send 0xFF06 DMAWRITE: 2-byte LE address + data (no autostart).
+
+        ``address + len(data)`` must not exceed ``$10000``; a longer span
+        raises ``ValueError`` before a connection is opened or any byte is
+        sent.
+        """
         # bool first, before the empty-data return (#357): True would write
         # $0001, the processor port.
         refuse_bool_address(address, "DMA write address")
@@ -493,6 +517,7 @@ class SocketDMAClient:
             raise Ultimate64Error(f"DMA write address {address:#x} out of range")
         if not data:
             return
+        _refuse_span_past_ffff(address, len(data))
         opened = self._sock is None
         try:
             self._send(_CMD_DMAWRITE, struct.pack("<H", address) + bytes(data))

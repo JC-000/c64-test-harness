@@ -307,6 +307,39 @@ def test_dma_write_packs_address(fake_server):
     assert srv.requests[0] == (0xFF06, b"\x00\xC0\x12\x34")
 
 
+@pytest.mark.parametrize("call", ["dma_write", "dma_load"])
+def test_span_ending_at_ffff_is_sent(fake_server, call):
+    srv = fake_server()
+    data = b"\xA5" * 0x100  # $FF00..$FFFF inclusive
+    with SocketDMAClient("127.0.0.1", port=srv.port, timeout=2.0) as c:
+        getattr(c, call)(0xFF00, data)
+    for _ in range(50):
+        if srv.requests:
+            break
+        time.sleep(0.01)
+    assert len(srv.requests) == 1
+    assert srv.requests[0][1] == b"\x00\xFF" + data
+
+
+@pytest.mark.parametrize("call", ["dma_write", "dma_load"])
+def test_span_one_byte_past_ffff_refused_before_anything_sent(fake_server, call):
+    srv = fake_server()
+    with SocketDMAClient("127.0.0.1", port=srv.port, timeout=2.0) as c:
+        with pytest.raises(ValueError, match=r"outside \$0000-\$FFFF"):
+            getattr(c, call)(0xFF00, b"\xA5" * 0x101)
+    time.sleep(0.1)
+    assert srv.requests == []
+
+
+@pytest.mark.parametrize("call", ["dma_write", "dma_load"])
+def test_oversized_span_one_shot_never_connects(call):
+    # No server on this port: a refusal must precede the connect attempt.
+    c = SocketDMAClient("127.0.0.1", port=1, timeout=0.5)
+    with pytest.raises(ValueError, match=r"outside \$0000-\$FFFF"):
+        getattr(c, call)(0xFFFF, b"\x01\x02")
+    assert c._sock is None
+
+
 def test_one_shot_call_outside_context_manager(fake_server):
     srv = fake_server()
     c = SocketDMAClient("127.0.0.1", port=srv.port, timeout=2.0)
