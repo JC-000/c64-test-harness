@@ -346,6 +346,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. Not measured on C64 Ultimate hardware yet.
 - **Device time zone helpers and a guarded flash save of the zone** (issue
   #631, `backends/ultimate64_time.py`, 14 root exports). `get_time_zone`,
   `set_time_zone` (validated against the device's own list) and the
