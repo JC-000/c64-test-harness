@@ -47,6 +47,7 @@ from c64_test_harness.backends.ultimate64_client import (
 )
 from c64_test_harness.backends.ultimate64_helpers import (
     CAT_U64_SPECIFIC,
+    _cpu_speed_presets,
     get_turbo_enabled,
     get_turbo_mhz,
     restore_state,
@@ -79,23 +80,35 @@ pytestmark = [
 # Device-generation profiles                                                  #
 # --------------------------------------------------------------------------- #
 
-# product string (from GET /v1/info) -> (native_mhz, foreign_mhz)
-#   native  : a speed valid on THIS generation (used for the round-trip).
-#   foreign : a speed valid on the OTHER generation but absent here — the
-#             value whose firmware-side handling this test exists to probe.
-_DEVICE_PROFILES: dict[str, tuple[int, int]] = {
-    "Ultimate 64 Elite": (2, 64),  # U64E fw 3.14: has " 5", lacks "64"
-    "C64 Ultimate": (2, 5),        # C64U fw 1.1.0: has "64", lacks " 5"
-}
+# The two speeds the generations disagree on: " 5" is on the Elite's list and
+# not on stock 1.1.0's, "64" the other way round. What a test needs is a speed
+# this device offers (the round-trip) and one it lacks (the foreign-speed
+# contract), so both come from the device's own probed CPU Speed presets, never
+# from the product string: C64 Ultimate hardware on an Ultimate-line build
+# reports "Ultimate 64-II" and has no profile of its own.
+_NATIVE_MHZ = 2
+_DISPUTED_MHZ = (5, 64)
 
 
-def _profile_for(info: dict) -> tuple[str, int, int]:
-    """Resolve (product, native_mhz, foreign_mhz) or skip on an unknown device."""
+def _profile_for(client: Ultimate64Client) -> tuple[str, int, int]:
+    """Resolve (product, native_mhz, foreign_mhz) from the probed presets.
+
+    Skips when the presets cannot be read or the device offers every disputed
+    speed (nothing is foreign to it).
+    """
+    info = client.get_info()
     product = str(info.get("product", ""))
-    profile = _DEVICE_PROFILES.get(product)
-    if profile is None:
-        pytest.skip(f"unrecognized U64 product — get_info()={info!r}")
-    return product, profile[0], profile[1]
+    presets = _cpu_speed_presets(client)
+    if presets is None:
+        pytest.skip(f"CPU Speed presets not probeable — get_info()={info!r}")
+    offered = {cpu_speed_enum(m) for m in (_NATIVE_MHZ, *_DISPUTED_MHZ)} & set(presets)
+    assert cpu_speed_enum(_NATIVE_MHZ) in offered, (
+        f"device does not offer {_NATIVE_MHZ} MHz; presets={presets!r}"
+    )
+    foreign = [m for m in _DISPUTED_MHZ if cpu_speed_enum(m) not in presets]
+    if not foreign:
+        pytest.skip(f"device offers every disputed speed; presets={presets!r}")
+    return product, _NATIVE_MHZ, foreign[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -138,9 +151,8 @@ def test_turbo_contract_smoke(client: Ultimate64Client) -> None:
     Read-only: gated only by TURBO_CONTRACT_LIVE + U64_HOST so it can run
     as a cheap pre-flight before the double-gated mutating test.
     """
-    info = client.get_info()
-    product, _native, _foreign = _profile_for(info)
-    assert product in _DEVICE_PROFILES
+    product, native, foreign = _profile_for(client)
+    assert product and native != foreign
 
     mhz = get_turbo_mhz(client)
     assert mhz is None or isinstance(mhz, int)
@@ -166,8 +178,7 @@ def test_foreign_speed_contract(
     silent-behavior branches xfail so the observation is preserved without
     turning a firmware quirk into a red build.
     """
-    info = client.get_info()
-    product, native, foreign = _profile_for(info)
+    product, native, foreign = _profile_for(client)
     record_property("product", product)
     record_property("native_mhz", native)
     record_property("foreign_mhz", foreign)
@@ -315,8 +326,7 @@ def test_native_speed_sweep(
     is itself a finding: it is recorded as a mismatch and the sweep
     continues.
     """
-    info = client.get_info()
-    product, native, foreign = _profile_for(info)
+    product, native, foreign = _profile_for(client)
     record_property("product", product)
     record_property("foreign_mhz", foreign)
 

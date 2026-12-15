@@ -25,6 +25,18 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **New `Ultimate64Client.probe_readmem_zero_length()` fills `readmem_rejects_zero_length`.**
+  - *What changed:* the method sends a bodyless `readmem?length=0` itself (`read_mem`
+    refuses a zero length locally, so it never reached the device), maps HTTP 400 naming
+    the length to `True` and a 2xx to `False`, and stores a conclusive answer in the
+    cached grade. Anything else returns `None` and records nothing. Measured on an
+    Ultimate 64 Elite and on C64 Ultimate hardware, both on a 3.15a development build
+    based on upstream master: HTTP 400 `Invalid length`.
+  - *Who is affected:* nobody by default; no grade changes unless the method is called.
+    `uci_socket_read_multiblock` and `uci_sockets_close_on_reset` stay `None` on every
+    Ultimate 3.15+ grade (the version string cannot tell, and their probes need the
+    Command Interface), settable by `overrides=` as before.
+
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

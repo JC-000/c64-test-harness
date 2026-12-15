@@ -324,3 +324,53 @@ def test_the_in_client_scan_fires_on_a_planted_reader(body):
 def test_the_in_client_scan_ignores_stores_accessors_and_prose(body):
     planted = f"class C:\n    def helper(self):\n        {body}\n"
     assert _private_reads_by_function(planted) == {}
+
+
+# ------------------------------------------------ readmem zero-length probe
+class _HTTPErr(Exception):
+    pass
+
+
+def _probe_client(readmem_reply):
+    """A client on a 3.15 grade whose readmem answers *readmem_reply*.
+
+    *readmem_reply* is ``(status, body)``; non-2xx raises ``HTTPError``.
+    Returns ``(client, seen_urls)``.
+    """
+    import io
+    import urllib.error
+
+    seen: list[str] = []
+
+    def _fake(req, timeout=None):
+        seen.append(req.full_url)
+        if "readmem" in req.full_url:
+            status, body = readmem_reply
+            if status >= 300:
+                raise urllib.error.HTTPError(
+                    req.full_url, status, "x", {}, io.BytesIO(body)
+                )
+            return _Resp(body)
+        return _Resp(b'{"firmware_version": "3.15a", "product": "Ultimate 64-II"}')
+
+    client = Ultimate64Client("probe.invalid", write_mem_query_threshold=48)
+    return client, seen, MagicMock(side_effect=_fake)
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        ((400, b"Invalid length"), True),
+        ((200, b""), False),
+        ((400, b"Invalid address"), None),
+        ((500, b"boom"), None),
+    ],
+)
+def test_probe_readmem_zero_length_reaches_the_wire_and_records(reply, expected):
+    client, seen, urlopen = _probe_client(reply)
+    with patch("urllib.request.urlopen", urlopen):
+        assert client.probe_readmem_zero_length() is expected
+    assert any("readmem" in u and "length=0" in u for u in seen)
+    assert client.cached_capabilities.readmem_rejects_zero_length is expected
+    # the other within-version fields stay unknown: only this probe ran
+    assert client.cached_capabilities.uci_socket_read_multiblock is None
