@@ -147,6 +147,7 @@ __all__ = [
     "apply_factory_baseline",
     "baseline_default_for_generation",
     "baseline_on_entry_enabled",
+    "recorded_set_for",
     "resolve_baseline_on_entry",
 ]
 
@@ -458,30 +459,18 @@ class RecordedCategorySet:
 BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
     "ultimate": RecordedCategorySet(
         generation="ultimate",
-        device="U64E (Ultimate 64 Elite)",
-        firmware="3.15 (fork build 7f6fcb51)",
-        date="2026-09-15",
+        device="Ultimate 64 Elite",
+        firmware="3.15a (development build based on upstream master, core 1.51)",
+        date="2026-12-15",
         source=(
-            "category names reconstructed from the 2026-09-12 read-only "
-            "per-category read (U64E fw 3.15, DeviceLock held; #288) -- 19 "
-            "categories = the covered set as it then stood (12 stores) + the "
-            "five never-touch + UltiSID "
-            "Configuration + Data Streams; no saved listing of the names.  "
-            "Cross-checked against scripts/U64_DEVICE_PROBE.md section 5 "
-            "(fw 3.14, 2026-04-05, 'all 19') and against firmware source at "
-            "7f6fcb51: target/u64/nios2/ultimate/Makefile builds "
-            "rtc_i2c.cc (:67, Clock Settings), network_esp32.cc (:143, WiFi "
-            "settings) and data_streamer.cc (:170, Data Streams) and not "
-            "bling_board.cc; Speaker Mixer is #if U64 == 2 only.  "
-            "Confirmed when the names were read directly on 2026-09-15 "
-            "(U64E fw 3.15, one bodyless GET /v1/configs, DeviceLock held; "
-            "#287): 19 categories, identical to this record (#316); the "
-            "record's date is that read's, and it reported only firmware 3.15, "
-            "fpga 125, core 1.4F.  The flash record gave 7f6fcb51.  "
-            "After the owner's power-cycle, GET /v1/info reported "
-            "bce4535e on 2026-09-15 (#292).  The counts were "
-            "derived at 7f6fcb51 and carry to bce4535e by the tree diff and "
-            "the device read recorded in residuals"
+            "one bodyless GET /v1/configs and one bodyless GET per category on "
+            "an Ultimate 64 Elite running a 3.15a development build based on "
+            "upstream master (GET /v1/info: product 'Ultimate 64 Elite', "
+            "firmware_version 3.15a, core 1.51), DeviceLock held, zero /Temp "
+            "cost, n=1: 19 categories, the same names as the earlier 3.15 "
+            "record.  The firmware's item counts are a compile-time property "
+            "of the build and were read from a development build, so they "
+            "may move with upstream"
         ),
         categories=frozenset({
             "Audio Mixer", "SID Sockets Configuration", "UltiSID Configuration",
@@ -497,63 +486,93 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
                 "Audio Mixer": 21, "SID Sockets Configuration": 8,
                 "UltiSID Configuration": 8, "SID Addressing": 8,
                 "U64 Specific Settings": 27, "C64 and Cartridge Settings": 19,
-                "Clock Settings": 7, "SoftIEC Drive Settings": 2,
+                "Clock Settings": 7, "SoftIEC Drive Settings": 4,
                 "Printer Settings": 11, "Network Settings": 14,
                 "Ethernet Settings": 5, "WiFi settings": 6, "Tape Settings": 1,
                 "LED Strip Settings": 8, "Drive A Settings": 14,
                 "Drive B Settings": 14, "Data Streams": 4, "Modem Settings": 16,
-                "User Interface Settings": 10,
+                "User Interface Settings": 11,
             },
-            basis=("device-read", "source-derived"),
-            firmware="3.15 (fork build 7f6fcb51)",
-            date="2026-09-15",
+            basis=("device-read",),
+            firmware="3.15a (development build based on upstream master, core 1.51)",
+            date="2026-12-15",
         ),
-        totals={"covered": 151, "never_touch": 40, "neither": 12, "all": 203},
+        totals={"covered": 154, "never_touch": 40, "neither": 12, "all": 206},
         counts_source=(
-            "device-read 2026-09-15: one bodyless per-category GET on the U64E "
-            "(fw 3.15, fpga 125, core 1.4F; DeviceLock held; #342).  "
-            "The same per-category counts were reproduced from firmware source "
-            "at 7f6fcb51 -- first in #288's adversarial review, "
-            "against the 2026-09-12 read-only count, and again for #342: each "
-            "store's t_cfg_definition[] run through cc -E -P with the U64E "
-            "build flags (-DU64=1 -DDEVELOPER=0 -DCLOCK_FREQ=66666667, "
-            "target/u64/nios2/ultimate/Makefile:251), counting the five "
-            "REST-visible types STRING, STRFUNC, STRPASS, ENUM and VALUE "
-            "(route_configs.cc emit_store).  Two instruments, no per-category "
-            "delta"
+            "device-read 2026-12-15: one bodyless per-category GET per listed "
+            "category on an Ultimate 64 Elite (3.15a development build based "
+            "on upstream master, core 1.51; DeviceLock held).  Not re-derived "
+            "from firmware source for this build.  Against the earlier 3.15 "
+            "record two counts moved: SoftIEC Drive Settings 2 -> 4 and User "
+            "Interface Settings 10 -> 11 (the 'Temp Auto Cleanup' and 'Temp "
+            "Subfolders' items among the latter's eleven).  Item counts "
+            "are a compile-time property of the build: this is one "
+            "development build, and they may move with upstream"
+        ),
+    ),
+    "ultimate-c64u": RecordedCategorySet(
+        generation="ultimate",
+        device="C64 Ultimate hardware on Ultimate-line firmware",
+        firmware="3.15a (development build based on upstream master, core 1.51)",
+        date="2026-12-15",
+        source=(
+            "one bodyless GET /v1/configs and one bodyless GET per category on "
+            "C64 Ultimate hardware running a 3.15a development build based on "
+            "upstream master (GET /v1/info: product 'Ultimate 64-II', "
+            "firmware_version 3.15a, core 1.51, which grades generation "
+            "'ultimate'), DeviceLock held, zero /Temp cost, n=1: 19 "
+            "categories.  Against the Elite's list it has 'Speaker Mixer' and "
+            "no 'Clock Settings'; it also has no 'Keyboard Lighting' (the "
+            "1.1.0 record does).  The product string is not a key (it is "
+            "reported, not verified as stable); "
+            "recorded_set_for selects between this record and 'ultimate' by "
+            "the category list.  Item counts are a compile-time property of "
+            "the build and were read from a development build, so they may "
+            "move with upstream"
+        ),
+        categories=frozenset({
+            "Audio Mixer", "Speaker Mixer", "SID Sockets Configuration",
+            "UltiSID Configuration", "SID Addressing", "U64 Specific Settings",
+            "C64 and Cartridge Settings", "SoftIEC Drive Settings",
+            "Printer Settings", "Network Settings", "Ethernet Settings",
+            "WiFi settings", "Tape Settings", "LED Strip Settings",
+            "Drive A Settings", "Drive B Settings", "Data Streams",
+            "Modem Settings", "User Interface Settings",
+        }),
+        item_counts=_counted(
+            {
+                "Audio Mixer": 21, "Speaker Mixer": 11,
+                "SID Sockets Configuration": 8, "UltiSID Configuration": 8,
+                "SID Addressing": 8, "U64 Specific Settings": 29,
+                "C64 and Cartridge Settings": 19, "SoftIEC Drive Settings": 4,
+                "Printer Settings": 11, "Network Settings": 14,
+                "Ethernet Settings": 5, "WiFi settings": 6, "Tape Settings": 1,
+                "LED Strip Settings": 8, "Drive A Settings": 14,
+                "Drive B Settings": 14, "Data Streams": 4, "Modem Settings": 16,
+                "User Interface Settings": 11,
+            },
+            basis=("device-read",),
+            firmware="3.15a (development build based on upstream master, core 1.51)",
+            date="2026-12-15",
+        ),
+        totals={"covered": 167, "never_touch": 33, "neither": 12, "all": 212},
+        counts_source=(
+            "device-read 2026-12-15: one bodyless per-category GET per listed "
+            "category on C64 Ultimate hardware (3.15a development build based "
+            "on upstream master, core 1.51; DeviceLock held).  Not re-derived "
+            "from firmware source.  Against the Elite's counts 'U64 Specific "
+            "Settings' has 29 items, not 27 (no 'Speaker Enable' or 'Speaker "
+            "Volume (SpkDat)'; adds 'HDMI Scan Resolution', 'Power On After "
+            "Power Loss', 'Wake On Wi-Fi' and 'Recovery Server'), and "
+            "'Speaker Mixer' has 11.  Item counts are a compile-time property "
+            "of the build: this is one development build, and they may move "
+            "with upstream"
         ),
         residuals=(
-            "Unexplained residual (#292): #276 records \"201 items compared\" "
-            "(category scope and firmware build not recorded) on the U64E on "
-            "2026-09-10, against this record's all-category total of 203.  The "
-            "candidates are a different counting basis or a different firmware "
-            "build: firmware source rules out drift within one build -- store "
-            "items are appended only when a store is constructed, and the REST "
-            "listing emits every item of the five value types -- except for "
-            "stores registered at runtime (the monitor-bookmarks store, the "
-            "per-device SID stores).  Nobody has established why.  Do not "
-            "average the two figures, and do not drop one.  "
-            "#292 investigation, 2026-09-15 (U64E, bodyless GETs, DeviceLock "
-            "held, n=1): on the device freshly power-cycled by the owner, "
-            "GET /v1/configs and one per-category GET matched this record in "
-            "every category, and a per-item GET showed that every one of the "
-            "203 items carries both current and default, so an item-level "
-            "'no default key' basis cannot produce #276's figure.  GET /v1/info "
-            "reported git_commit_hash bce4535e, "
-            "not this record's 7f6fcb51, which is "
-            "not its ancestor.  In the tree diff 7f6fcb51 -> bce4535e (not a "
-            "linear range) no added or removed line under software/ or "
-            "target/ carries CFG_TYPE_, t_cfg_definition or register_store, "
-            "and route_configs.cc and config.cc are unchanged (config.h gains "
-            "only effectuate_registered_settings).  That grep cannot see "
-            "compile-gate changes such as new #if U64 == 2 blocks, which do not "
-            "reach the U64E's -DU64=1 build; the device read is the authority, "
-            "identical in every category.  203 was also recorded on "
-            "2026-09-05 (ce4b0af).  #276's figure appears only on 2026-09-10, "
-            "after a flash whose build was not recorded, and no counting basis "
-            "for it is evidenced.  The #276 script was not preserved, so the basis "
-            "is unrecoverable and #292 is closed on that footing; 203 is the "
-            "device-read figure"
+            "'SID Sockets Configuration' reads current != default on this "
+            "device and on the Elite before any test runs (it reflects the "
+            "fitted hardware); every other item read current == default apart "
+            "from the saved time zone"
         ),
     ),
     "cbm": RecordedCategorySet(
@@ -622,6 +641,32 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
     ),
 }
 
+def recorded_set_for(
+    generation: str | None, categories: Iterable[str] | None = None
+) -> RecordedCategorySet | None:
+    """The record for a device of *generation* that lists *categories*.
+
+    A generation can have more than one record: the Ultimate line runs on
+    the Elite (which lists ``Clock Settings``) and on C64 Ultimate hardware
+    (which lists ``Speaker Mixer`` instead), and the generation alone does
+    not tell them apart.  Records are keyed by name; this picks, among those
+    whose ``generation`` matches, the one whose category list differs least
+    from *categories* (ties go to the first in table order), so a new or
+    missing store on a known device still selects its record and shows up as
+    a diff rather than as "no record".  With *categories* ``None`` the answer
+    is the generation's record only when there is exactly one.  ``None`` when
+    the generation has no record.  Pure: no I/O.
+    """
+    candidates = [r for r in BASELINE_RECORDED_CATEGORY_SETS.values()
+                  if r.generation == (generation or "")]
+    if not candidates:
+        return None
+    if categories is None:
+        return candidates[0] if len(candidates) == 1 else None
+    listed = frozenset(str(c) for c in categories)
+    return min(candidates, key=lambda r: len(r.categories ^ listed))
+
+
 #: Categories a recorded device lists that are **in neither list**: not in
 #: the covered set (so the entry reset never resets them) and not refused
 #: as an argument either.  Recorded explicitly so "nobody has decided" is
@@ -640,7 +685,8 @@ BASELINE_UNCLASSIFIED_CATEGORIES: dict[str, str] = {
 }
 
 #: Per never-touch store, per generation: whether the store exists there
-#: and what its reason was read against.  Every value starts with
+#: and what its reason was read against, keyed by *record* name (a key of
+#: :data:`BASELINE_RECORDED_CATEGORY_SETS`, not only a generation).  Every value starts with
 #: ``"present"`` or ``"absent"``, and ``tests/test_entry_baseline.py``
 #: checks that word against :data:`BASELINE_RECORDED_CATEGORY_SETS`.  All
 #: five reasons in :data:`BASELINE_NEVER_TOUCH` were written from the 3.15
@@ -650,6 +696,7 @@ BASELINE_UNCLASSIFIED_CATEGORIES: dict[str, str] = {
 BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
     "Ethernet Settings": {
         "ultimate": "present; reason read from the 3.15 line",
+        "ultimate-c64u": "present (device read 2026-12-15, 3.15a development build); reason read from the 3.15 line",
         "cbm": (
             "present (measured 2026-09-15); reason read from the 3.15 line -- "
             "its note that 1.1.0 calls dhcp_stop() unconditionally is the "
@@ -658,6 +705,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
     },
     "Network Settings": {
         "ultimate": "present; reason read from the 3.15 line",
+        "ultimate-c64u": "present (device read 2026-12-15, 3.15a development build); reason read from the 3.15 line",
         "cbm": (
             "present (measured 2026-09-15); reason read from the 3.15 line, "
             "not re-read against 1.1.0"
@@ -665,6 +713,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
     },
     "WiFi settings": {
         "ultimate": "present; reason read from the 3.15 line",
+        "ultimate-c64u": "present (device read 2026-12-15, 3.15a development build); reason read from the 3.15 line",
         "cbm": (
             "present (measured 2026-09-15); the device-loss reason is C64U "
             "owner testimony (2026-09-11), its code path read from 3.15"
@@ -672,6 +721,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
     },
     "SID Sockets Configuration": {
         "ultimate": "present; reason read from the 3.15 line, measured U64E n=3",
+        "ultimate-c64u": "present (device read 2026-12-15, 3.15a development build); reason read from the 3.15 line",
         "cbm": (
             "present (measured 2026-09-15); registered at tag 1.1.0 "
             "software/u64/u64_config.cc:456, effectuate at :673 -- the "
@@ -680,6 +730,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
     },
     "Clock Settings": {
         "ultimate": "present; reason read at 7f6fcb51 (rtc_i2c.cc, rtc.cc)",
+        "ultimate-c64u": "absent (device read 2026-12-15, 3.15a development build) -- C64 Ultimate hardware has no Clock Settings store on Ultimate-line firmware either",
         "cbm": (
             "absent (measured 2026-09-15; source: tag 1.1.0 builds "
             "rtc_dummy.cc, target/u64ii/riscv/ultimate/Makefile:70) -- the "
