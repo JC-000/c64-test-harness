@@ -1106,6 +1106,45 @@ def test_a_raw_mouse_dict_is_checked_like_the_builders():
     )[0]["wheel"] == {"vertical": 2, "horizontal": -1}
 
 
+def test_a_wheel_event_with_one_axis_zero_is_accepted():
+    """The firmware accepts one zero axis; only both zero is refused."""
+    assert inp.mouse_wheel_event(vertical=2, horizontal=0) == {
+        "kind": "mouse", "wheel": {"vertical": 2, "horizontal": 0},
+    }
+    raw = {"kind": "mouse", "wheel": {"vertical": 2, "horizontal": 0}}
+    assert inp.validate_input_events([raw]) == [raw]
+    assert inp.validate_input_events(
+        [{"kind": "mouse", "wheel": {"vertical": 0, "horizontal": -3}}]
+    )[0]["wheel"] == {"vertical": 0, "horizontal": -3}
+
+
+@pytest.mark.parametrize(
+    "event, match",
+    [
+        ({"kind": "mouse", "move": {"x": None, "y": 3}}, "move x must be an integer"),
+        ({"kind": "mouse", "move": {"x": 3, "y": None}}, "move y must be an integer"),
+        ({"kind": "mouse", "move": {"x": None}}, "move x must be an integer"),
+        ({"kind": "mouse", "wheel": {"vertical": None, "horizontal": 1}}, "wheel vertical must be"),
+        ({"kind": "mouse", "wheel": {"vertical": 1, "horizontal": None}}, "wheel horizontal must be"),
+        ({"kind": "mouse", "path": [[1, 2]], "interval_ms": None}, "interval_ms must be an integer"),
+        ({"kind": "mouse", "path": None}, "list of"),
+        ({"kind": "mouse", "move": "x"}, "must be an object"),
+        ({"kind": "mouse", "move": [1, 2]}, "must be an object"),
+        ({"kind": "mouse", "wheel": 3}, "must be an object"),
+    ],
+)
+def test_a_raw_mouse_dict_with_an_explicit_null_or_non_object_is_refused(event, match):
+    """The firmware answers 400 to a null; the local check must not drop it."""
+    with pytest.raises(ValueError, match=match):
+        inp.validate_input_events([event])
+
+
+def test_the_builders_still_omit_an_axis_that_is_not_given():
+    assert inp.mouse_move_event(y=2) == {"kind": "mouse", "move": {"y": 2}}
+    assert inp.mouse_wheel_event(horizontal=1) == {"kind": "mouse", "wheel": {"horizontal": 1}}
+    assert "interval_ms" not in inp.mouse_path_event([[1, 1]], None)
+
+
 @pytest.mark.parametrize(
     "call, expected",
     [
@@ -1140,6 +1179,14 @@ _MEASURED_POT_STEPS = [
 @pytest.mark.parametrize("before, after, delta", _MEASURED_POT_STEPS)
 def test_mouse_position_delta_reads_the_measured_rows(before, after, delta):
     assert inp.mouse_position_delta(before, after) == delta
+
+
+def test_mouse_position_delta_folds_exactly_32_counts_to_minus_32():
+    """The documented fold is -32..31: +32 counts reads back as -32 (and
+    -32 as -32), so dy, being negated, is +32."""
+    assert inp.mouse_position_delta((0x00, 0x00), (0x40, 0x40)) == (-32, 32)
+    assert inp.mouse_position_delta((0x40, 0x40), (0x00, 0x00)) == (-32, 32)
+    assert inp.mouse_position_delta((0x00, 0x00), (0x3E, 0x3E)) == (31, -31)
 
 
 def test_mouse_position_delta_refuses_a_port_with_no_mouse():

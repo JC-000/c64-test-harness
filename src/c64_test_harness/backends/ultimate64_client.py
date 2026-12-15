@@ -2502,7 +2502,14 @@ class Ultimate64Client:
         down).  Relative to a position the firmware keeps and nothing
         resets: read POT before and after
         (``ultimate64_input.mouse_position_delta``), after
-        ``mouse.pending`` has fallen to 0.  Returns the state."""
+        ``mouse.pending`` has fallen to 0.  Returns the state.
+
+        A single step above 31 counts is ambiguous on read-back: a POT
+        reading repeats every 64 counts (``+127`` reads back as ``-1``; see
+        ``mouse_position_delta``), and by source the firmware paces POT
+        movement (at most 63 counts per 24 ms), so ``mouse.pending == 0``
+        does not mean POT already shows the final position (source-read,
+        not measured).  Use several steps of at most 31 for a read-back."""
         return self.send_input_events([mouse_move_event(x, y)])
 
     def mouse_wheel(self, vertical: int | None = None, horizontal: int | None = None) -> dict:
@@ -2515,7 +2522,10 @@ class Ultimate64Client:
         """Replay 1..256 ``[x, y]`` steps, at least 20 ms apart
         (*interval_ms* 20..1000).  Returns at once with ``mouse.pending``
         counting the reports left; a batch needing more than the firmware's
-        1024-report queue is refused with HTTP 429."""
+        1024-report queue is refused with HTTP 429.  By source POT movement
+        is paced (at most 63 counts per 24 ms), so ``mouse.pending == 0``
+        does not mean the POT lines show the final position yet; settle
+        before reading (not measured)."""
         return self.send_input_events([mouse_path_event(steps, interval_ms)])
 
     def input_release_all(self) -> dict:

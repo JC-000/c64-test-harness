@@ -155,13 +155,25 @@ settle), the two devices giving identical rows:
 * **Taps.**  A tap attaches the mouse and, like a joystick tap, is not
   visible to host polling.
 * **Timing.**  Reports go out at least 20 ms apart, in order: a 50-step
-  path answered ``mouse.pending`` 50 and was at 0 within about a second; a
-  ten-step path at ``interval_ms`` 100 took about 0.95 s.  Wait for
+  path answered ``mouse.pending`` 50 (its drain time was not recorded; at
+  20 ms per report the source gives about a second); a ten-step path at
+  ``interval_ms`` 100 took about 0.95 s (measured, 0.94 / 0.96 s).  Wait for
   ``mouse.pending`` to reach 0 (:func:`mouse_pending`) before reading POT.
   The POT register read back unchanged for settle 0.0, 0.01, 0.02, 0.05 and
-  0.1 s after the last report; :func:`read_joystick_pots` keeps its 0.1 s
-  default, and nothing shorter is claimed for the case where the position
-  changes during the settle.
+  0.1 s after the last report (small moves); :func:`read_joystick_pots`
+  keeps its 0.1 s default, and nothing shorter is claimed for the case
+  where the position changes during the settle.
+* **POT pacing (source-read at upstream master, not measured).**  The
+  firmware paces POT movement (``mouse_pot_pacer.h``,
+  ``joystick_output.cc``): at most 63 POT counts per 24 ms window, with
+  the movement still waiting capped at 252.  So ``mouse.pending == 0`` does
+  **not** mean the POT lines already show the final position after a move
+  of more than 31 counts (a path or a large ``move``): the POT register
+  can still be catching up.  Read back a path or a big move after a settle
+  of a few windows (the live tests wait 0.5 s for a wheel; the rows with
+  moves of up to 30 counts per step read right after the queue drained at
+  the 0.1 s default), and keep a single step under 32 counts when the
+  read-back must be unambiguous.
 * **Wheel.**  With ``Mouse Mode`` ``Mouse`` the wheel moves the pointer, not
   a button: one vertical detent moved POT Y by +40 (20 counts, the
   opposite sense to ``move`` ``y``), two moved it by +80; one horizontal
@@ -173,7 +185,12 @@ settle), the two devices giving identical rows:
   (8 is one pointer count per unit, 1 an eighth, 16 two); ``Mouse Mode``
   decides whether motion moves the pointer or types cursor keys;
   ``Mouse Acceleration`` applies as for a USB mouse; ``Joystick Swapper``
-  is not known to move the mouse off port 1 (not measured).
+  is not known to move the mouse off port 1 (not measured), and by source
+  it also swaps the paddle (POT) lines, so on ``Swapped`` the POT pair read
+  for port 1 may be the other port's (source-read, not measured).
+  ``Paddle Override`` ``Enabled`` is a precondition of the POT rows: by
+  source it is what enables the paddle lines the mouse drives, so with it
+  ``Disabled`` the movement rows are not expected to hold.
 * **The 1351 caveat.**  :func:`decode_pot_buttons` reads ``fire2`` /
   ``fire3`` from the POT lines; with a mouse attached those lines carry
   positions and decode to nonsense.  Conversely a mouse on port 1 leaves
@@ -416,6 +433,11 @@ def mouse_move_event(x: int | None = None, y: int | None = None) -> dict:
     the counts to one shared position and the SID POT registers show it as
     ``(2 * position) & $7F`` (POT Y falls as *y* grows); see the module
     docstring.
+
+    By source the firmware paces POT movement (at most 63 counts per 24 ms),
+    so ``mouse.pending == 0`` does not mean the POT lines already show the
+    final position after more than 31 counts; settle before reading (module
+    docstring, "POT pacing"; source-read, not measured).
     """
     move: dict[str, int] = {}
     if x is not None:
@@ -451,6 +473,11 @@ def mouse_path_event(steps: Iterable[Sequence[int]], interval_ms: int | None = N
     the firmware's default is 20) is the time between steps; ``None`` leaves
     it out.  The call returns at once and the reports play out afterwards
     (``mouse.pending`` in the state counts what is left).
+
+    By source the firmware paces POT movement (at most 63 counts per 24 ms),
+    so ``mouse.pending == 0`` does not mean the POT lines already show the
+    final position after more than 31 counts; settle before reading (module
+    docstring, "POT pacing"; source-read, not measured).
     """
     if isinstance(steps, (str, bytes, Mapping)) or not isinstance(steps, Iterable):
         raise ValueError(f"path steps must be a list of [x, y] pairs, got {steps!r}")
@@ -505,6 +532,18 @@ def _validate_release_all(event: Mapping[str, Any]) -> dict:
     return release_all_event()
 
 
+_ABSENT = object()
+
+
+def _present(value: Any, what: str, low: int = 0, high: int = 0) -> Any:
+    """Refuse an explicit ``None`` for a key that is in the event."""
+    if value is None:
+        if low or high:
+            raise ValueError(f"{what} must be an integer {low}..{high}, got None")
+        raise ValueError(f"{what} must be an integer, got None (omit the key instead)")
+    return value
+
+
 def _validate_mouse(event: Mapping[str, Any]) -> dict:
     _only_keys(event, ("kind", "inputs", "transition", "move", "wheel", "path", "interval_ms"))
     forms = [name for name in ("inputs", "move", "wheel", "path") if name in event]
@@ -522,7 +561,12 @@ def _validate_mouse(event: Mapping[str, Any]) -> dict:
             raise ValueError("a mouse buttons event needs 'transition'")
         return mouse_buttons_event(event["inputs"], event["transition"])
     if form == "path":
-        return mouse_path_event(event["path"], event.get("interval_ms"))
+        # A key that is present is judged as sent: the firmware answers 400
+        # to an explicit null, so None is not "omitted" here.
+        interval = event["interval_ms"] if "interval_ms" in event else _ABSENT
+        if interval is _ABSENT:
+            return mouse_path_event(event["path"])
+        return mouse_path_event(event["path"], _present(interval, "interval_ms"))
     body = event[form]
     axes = ("x", "y") if form == "move" else ("vertical", "horizontal")
     if not isinstance(body, Mapping):
@@ -533,7 +577,16 @@ def _validate_mouse(event: Mapping[str, Any]) -> dict:
                 f"unknown field {key!r} in a mouse {form!r}; allowed: {', '.join(axes)}"
             )
     build = mouse_move_event if form == "move" else mouse_wheel_event
-    return build(body.get(axes[0]), body.get(axes[1]))
+    what = "move" if form == "move" else "wheel"
+    # Judge the keys that are present: an explicit None is refused (the
+    # firmware answers 400 to a null), the client convenience methods omit
+    # an axis by not passing it.
+    given = {
+        axis: _present(body[axis], f"{what} {axis}", -(MOUSE_MAX_MOTION if form == "move" else MOUSE_MAX_DETENTS),
+                       MOUSE_MAX_MOTION if form == "move" else MOUSE_MAX_DETENTS)
+        for axis in axes if axis in body
+    }
+    return build(given.get(axes[0]), given.get(axes[1]))
 
 
 #: Event kind -> validator returning the event as it is sent.  A new kind is
@@ -918,7 +971,11 @@ def read_joystick_pots(
     one device (an Ultimate 64 Elite on upstream master 9709c50b2,
     2026-11-30, n=2 runs): the held button's line read ``$00``, the other
     port's pair did not move, and release put the pair back.  The 0.1 s
-    settle sufficed there; whether less would is not measured.
+    settle sufficed there; whether less would is not measured.  After a
+    mouse path or a move above 31 counts the POT lines may still be
+    catching up when ``mouse.pending`` reads 0 (firmware pacing, see "POT
+    pacing" in the module docstring): pass a longer *settle* (a few
+    24 ms windows, or 0.5 s to be safe) -- source-read, not measured.
 
     The SID has one pair of POT inputs; ``$DC00`` bits 6-7 choose which
     control port feeds it.  So, following upstream's ``read_joystick_pots_both``:

@@ -415,8 +415,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   Package-root exports: `Ultimate64InputUnavailableError`, `input_session`,
   `read_joystick_cia`, `read_joystick_pots`, `JoystickCiaRead`. The POST is
   counted as a `/Temp` attachment, so on leak-prone firmware it needs the
-  `DeviceLock` like every body-carrying call. Mouse events are refused
-  locally for now. Live module `tests/test_input_route_live.py`
+  `DeviceLock` like every body-carrying call. Mouse events were refused
+  locally in this first form; the entry "Mouse events on the firmware input
+  route" above lifts that. Live module `tests/test_input_route_live.py`
   (`INPUT_ROUTE_LIVE=1`): run on an Ultimate 64 Elite running upstream
   GideonZ/1541ultimate master 9709c50b2 unmodified (it reports 3.15a),
   2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64

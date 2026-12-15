@@ -37,8 +37,8 @@ What it does:
 * **Keyboard**: holds ``left_shift`` and checks the state only; then blanks
   the screen, resets the machine to BASIC, taps a short word and reads it
   off the screen.  By source, keys sent while the Ultimate menu is open go
-  to the menu; this module does not check that the menu is closed before
-  it sends keys (#611).
+  to the menu; the keyboard tests skip when the menu is already open before
+  the test starts, and fail when it is open after the reset (#611).
 
 * **Mouse** (2026-12-15 rows, see ``ultimate64_input``): each button on its
   control-port-1 CIA line (``left`` fire, ``right`` up, ``middle`` down),
@@ -48,7 +48,7 @@ What it does:
   pointer; ``release_all`` detaches the mouse (POT ``$FF``/``$FF``) and keeps
   the position; a tap attaches.  The movement tests skip, naming the
   setting, when ``Mouse Mode`` / ``Mouse Sensitivity`` / ``Mouse
-  Acceleration`` are not at the values the rows were taken under.
+  Acceleration`` / ``Paddle Override`` are not at the values the rows were taken under.
 
 Not here: swapped ports, a running program reading the ports.  Also not here: a ``/Temp`` listing
 across a POST (#605 item 4).  A post-safe device collects attachments
@@ -156,9 +156,17 @@ _PORTS = (1, 2)
 
 #: The mouse settings the expectations below were measured under (2026-12-15):
 #: ``Mouse Mode`` ``Mouse``, ``Mouse Sensitivity`` 8, ``Mouse Acceleration``
-#: ``Off``, all in ``U64 Specific Settings``.  A device with another value
+#: ``Off``, ``Paddle Override`` ``Enabled``, all in ``U64 Specific Settings``.  A device with another value
 #: skips the movement tests rather than being changed.
-_MOUSE_SETTINGS = (("Mouse Mode", "Mouse"), ("Mouse Sensitivity", 8), ("Mouse Acceleration", "Off"))
+_MOUSE_SETTINGS = (
+    ("Mouse Mode", "Mouse"),
+    ("Mouse Sensitivity", 8),
+    ("Mouse Acceleration", "Off"),
+    # By source this enables the paddle (POT) lines the mouse drives; the
+    # rows were taken with it Enabled, and with it Disabled the movement
+    # tests would fail misleadingly rather than skip.
+    ("Paddle Override", "Enabled"),
+)
 
 #: How long to wait for the route's mouse queue to empty (20 ms per report).
 _MOUSE_QUEUE_SECONDS = 10.0
@@ -230,26 +238,38 @@ def unswapped(client: Ultimate64Client) -> None:
         )
 
 
-def _require_menu_closed(client: Ultimate64Client) -> None:
-    """Fail, naming the reason, when the Ultimate menu is open (#611).
+def _require_menu_closed(client: Ultimate64Client, *, skip: bool = False) -> None:
+    """Refuse to type while the Ultimate menu is open (#611).
 
     By source (``route_input.cc``) keyboard events go to the menu while it
-    is open, so a tapped RETURN could pick a menu item.  ``None`` from
-    ``get_menu_screen`` is the route's own 404, the closed state.
+    is open, so a tapped RETURN could pick a menu item.  ``get_menu_screen``
+    returns ``None`` when no user interface is both on screen and readable:
+    the menu is closed, but also a menu open only on a Telnet Remote Menu or
+    on a screen the firmware cannot read (its docstring lists them).  So
+    ``None`` here means "no menu screen the harness can see", which is what
+    the route's keys would not reach either way; a screen means open.
+
+    *skip*: a menu already open before the test is device state, so the test
+    skips (as for the other device-state preconditions).  The check after the
+    reset fails instead: by source the reset closes the menu, so an open one
+    there is a finding.
     """
     screen = client.get_menu_screen()
     if screen is not None:
-        pytest.fail(
+        message = (
             "the Ultimate menu is open: keyboard events would go to the menu, "
             "not to the C64 (a tapped RETURN could select a menu item); close "
             "the menu before running the keyboard tests"
         )
+        if skip:
+            pytest.skip(message)
+        pytest.fail(message)
 
 
 @pytest.fixture
 def menu_closed(released: Ultimate64Client) -> Ultimate64Client:
     """``released`` plus the menu-closed precondition for keyboard tests."""
-    _require_menu_closed(released)
+    _require_menu_closed(released, skip=True)
     return released
 
 
