@@ -59,6 +59,7 @@ import time
 
 import pytest
 
+from c64_test_harness.memory import wait_for_memory
 from c64_test_harness.screen import wait_for_text
 from c64_test_harness.backends.device_lock import DeviceLock, DeviceLockTimeout
 from c64_test_harness.backends.u64_socket_dma import SocketDMAClient
@@ -101,6 +102,10 @@ requires_mutate = pytest.mark.skipif(
     reason="U64_ALLOW_MUTATE not set — skipping mutating SocketDMA/REU test",
 )
 
+# Measured on an Ultimate 64 Elite (3.15a development build, n=13 resets): the
+# last change in $0800-$0810 came 2.35 s after the reset call, at the banner,
+# and nothing changed in the 12 s after it; 2 s after the new READY. is margin.
+_IDLE_SETTLE_SECONDS = 2.0
 _CAT_CART = "C64 and Cartridge Settings"
 
 
@@ -300,12 +305,22 @@ def test_reuwrite_byte_fidelity(client: Ultimate64Client) -> None:
         set_reu(client, True, size="128 KB")
         # An idle machine: the extract cannot park the CPU on hardware, so
         # a running program writing in $0800-$87FF corrupts the capture
-        # (#648).  Same recipe as test_uci_reu_file_live._ready().
+        # (#648).  The screen from before the reset still shows READY. for
+        # about 2.2 s after the reset call, so a bare wait for READY. can
+        # match the OLD prompt.  Mark the last screen cell first: the
+        # reset's screen clear overwrites it with a space, and only a
+        # READY. seen after that is the new prompt.  (A reset helper that
+        # waits for the new prompt itself, #654, will make this
+        # unnecessary.)
+        transport.write_memory(0x07E7, b"\x01")
         transport.reset()
+        assert wait_for_memory(
+            transport, 0x07E7, 0x20, timeout=10.0, poll_interval=0.1
+        ) is not None, "the reset's screen clear was not seen within 10 s"
         assert wait_for_text(
             transport, "READY.", timeout=25.0, poll_interval=0.3, verbose=False
         ) is not None, "machine did not reach READY. within 25 s of the reset"
-        time.sleep(5.0)  # the U64 rewrites $0801 a few seconds after the banner
+        time.sleep(_IDLE_SETTLE_SECONDS)
         try:
             transport.socket_dma_reu_write(0, pattern)
         except Ultimate64Error as exc:

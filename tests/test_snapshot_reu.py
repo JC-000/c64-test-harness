@@ -300,13 +300,12 @@ class TestExtractStabilityCheck:
         assert e.bank == 0 and e.reu_offset == 0
         assert e.staging_addresses == list(self.ADDRS)
         assert e.reu_offsets == [a - _REU_STAGING_BASE for a in self.ADDRS]
-        # The restore wrote the saved bytes back, except the bytes the
-        # "program" bumped after the stash (it owns those).
-        got = self._window(t)
-        touched = {a - _REU_STAGING_BASE for a in self.ADDRS}
-        assert all(
-            got[i] == original[i] for i in range(_REU_STAGING_SIZE) if i not in touched
-        )
+        assert e.total_differing == len(self.ADDRS)
+        # The restore writes back the stash taken BEFORE the extract, so
+        # a running program's own writes to the window during the extract
+        # are rewound too (the old behaviour): the window ends up exactly
+        # as it was stashed.
+        assert self._window(t) == original
         # The last write is the restore itself.
         assert t.writes[-1][0] == _REU_STAGING_BASE
         assert t.writes[-1][2] == _REU_STAGING_OVERRIDE
@@ -314,11 +313,47 @@ class TestExtractStabilityCheck:
     def test_instability_in_the_last_bank_is_caught(self) -> None:
         size = 64 * 1024
         t = _BusyHardware(_pattern(size))
-        t.bump_at = self.ADDRS
+        # Three bumps in the lower half, two in the upper half of the window.
+        upper = (_REU_STAGING_BASE + 0x6000, _REU_STAGING_BASE + 0x7F00)
+        t.bump_at = self.ADDRS + upper
         t.bump_after_read = 4  # stash, b0, b0 again, b1 -> bump after b1
         with pytest.raises(REUExtractUnstableError) as ei:
             extract_reu_contents(t, size, settle=0)
-        assert ei.value.bank == 1
+        e = ei.value
+        assert e.bank == 1
+        assert e.reu_offset == _REU_STAGING_SIZE
+        assert e.total_differing == 5
+        assert e.staging_addresses == list(self.ADDRS + upper)
+        assert e.reu_offsets == [
+            _REU_STAGING_SIZE + a - _REU_STAGING_BASE for a in self.ADDRS + upper
+        ]
+
+    def test_difference_only_in_the_upper_half_is_caught(self) -> None:
+        size = 8192 * 4  # one full bank
+        t = _BusyHardware(_pattern(size))
+        t.bump_at = (_REU_STAGING_BASE + 0x7F00,)
+        with pytest.raises(REUExtractUnstableError) as ei:
+            extract_reu_contents(t, size, settle=0)
+        assert ei.value.total_differing == 1
+
+    def test_short_second_read_is_a_short_read_error_not_instability(self) -> None:
+        size = 8192
+        t = _BusyHardware(_pattern(size))
+        real = t.read_memory
+        calls = {"n": 0}
+
+        def short_second(addr: int, length: int) -> bytes:
+            out = real(addr, length)
+            if addr == _REU_STAGING_BASE and length == size:
+                calls["n"] += 1
+                if calls["n"] == 2:  # the second read of the bank
+                    return out[:-1]
+            return out
+
+        t.read_memory = short_second  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="staging window second read returned") as ei:
+            extract_reu_contents(t, size, settle=0)
+        assert not isinstance(ei.value, REUExtractUnstableError)
 
     def test_stable_window_passes_and_reads_twice_per_bank(self) -> None:
         size = 64 * 1024
@@ -342,12 +377,15 @@ class TestExtractStabilityCheck:
         assert extract_reu_contents(t, size, settle=0) == reu
         assert t.window_reads == 3
 
-    def test_halting_transport_that_cannot_park_is_checked(self) -> None:
+    def test_halting_transport_that_cannot_park_makes_no_second_read(self) -> None:
+        # The CPU is stopped through both window reads there, so the check
+        # could never fire; the hazard (writes during the resumes before
+        # read 1) is invisible to it.  No second read, no raise.
         size = 8192
         t = _BusyHaltingNoRegs(_pattern(size))
         t.bump_at = self.ADDRS
-        with pytest.raises(REUExtractUnstableError):
-            extract_reu_contents(t, size, settle=0)
+        extract_reu_contents(t, size, settle=0)
+        assert t.window_reads == 2  # stash + one bank read
 
 
 class _MockTransport:
@@ -799,6 +837,21 @@ class TestExtractSnapshotReu:
             t, include_reu=True, reu_size_bytes=size, reu_settle=0
         )
         assert snap.reu_size_bytes == size
+        assert snap.reu_contents == t.reu
+
+    def test_wrapper_forwards_reu_check_stable_both_ways(self) -> None:
+        size = 64 * 1024
+        addrs = (_REU_STAGING_BASE + 0x400,)
+        t = _BusyHardware(_pattern(size, seed=9))
+        t.bump_at = addrs
+        with pytest.raises(REUExtractUnstableError):
+            extract_snapshot(t, include_reu=True, reu_size_bytes=size, reu_settle=0)
+        t = _BusyHardware(_pattern(size, seed=9))
+        t.bump_at = addrs
+        snap = extract_snapshot(
+            t, include_reu=True, reu_size_bytes=size, reu_settle=0,
+            reu_check_stable=False,
+        )
         assert snap.reu_contents == t.reu
 
     def test_auto_detect_size_from_device_config(
