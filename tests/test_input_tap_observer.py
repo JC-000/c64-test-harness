@@ -18,6 +18,7 @@ import pytest
 from cs8900a_sim import Cpu6502, SimError
 
 from c64_test_harness import input_tap_observer as obs
+from c64_test_harness.backends.ultimate64_schema import TURBO_CONTROL_VALUES
 from c64_test_harness.input_tap_observer import (
     OFF_ARM,
     OFF_COUNT,
@@ -488,8 +489,10 @@ class SimTarget:
         self.events: list[str] = []
         self.started: tuple[bytes, int] | None = None
         self.client = None
+        self.host_writes: list[tuple[int, int]] = []     # (addr, length)
 
     def write_memory(self, addr: int, data) -> None:
+        self.host_writes.append((addr, len(data)))
         self.cpu.mem[addr:addr + len(data)] = bytes(data)
 
     def read_memory(self, addr: int, length: int) -> bytes:
@@ -643,7 +646,7 @@ def test_observe_taps_refuses_an_explicit_placement_that_overlaps(kw) -> None:
     with pytest.raises(ValueError):
         obs.observe_taps(target, lambda i: None, taps=1, mask=0x10, clock_hz=1,
                          spacing=0.0, quiet=0.0, start=target.start, **kw)
-    assert target.started is None
+    assert target.started is None and target.host_writes == []
 
 
 def test_observe_taps_refuses_a_block_whose_last_byte_is_in_the_scratch() -> None:
@@ -656,7 +659,7 @@ def test_observe_taps_refuses_a_block_whose_last_byte_is_in_the_scratch() -> Non
         with pytest.raises(ValueError):
             obs.observe_taps(target, lambda i: None, taps=1, mask=0x10, clock_hz=1,
                              spacing=0.0, quiet=0.0, start=target.start, **kw)
-    assert target.started is None
+    assert target.started is None and target.host_writes == []
     _run_observe(code_addr=0xC000 - n)
     _run_observe(result_addr=0xC000 - size)
 
@@ -673,7 +676,7 @@ def test_observe_taps_refuses_a_spacing_longer_than_the_observers_wait() -> None
         obs.observe_taps(target, lambda i: None, taps=2, mask=0x10, clock_hz=1,
                          spacing=0.1, quiet=0.0, timeout_units=1,
                          start=target.start)
-    assert target.started is None
+    assert target.started is None and target.host_writes == []
     # one tap has no spacing; and the limit is not applied below it
     _run_observe(taps=1, spacing=5.0)
     _run_observe(taps=2, spacing=0.0)
@@ -689,7 +692,7 @@ class _FakeClient:
         return self.items[item]
 
 
-@pytest.mark.parametrize("turbo", ["Manual", "Automatic", "U64 Turbo Registers"])
+@pytest.mark.parametrize("turbo", [v for v in TURBO_CONTROL_VALUES if v != "Off"])
 def test_observe_taps_refuses_with_turbo_on_before_touching_the_machine(turbo) -> None:
     cpu = ObserverCpu(0x10, 0xDC00, low=[])
     target = SimTarget(cpu)
@@ -698,7 +701,7 @@ def test_observe_taps_refuses_with_turbo_on_before_touching_the_machine(turbo) -
         obs.observe_taps(target, lambda i: None, taps=1, mask=0x10,
                          spacing=0.0, quiet=0.0, start=target.start)
     assert target.started is None and target.events == []
-    assert cpu.writes == []
+    assert cpu.writes == [] and target.host_writes == []
     assert target.client.reads == [("U64 Specific Settings", "Turbo Control"),
                                    ("U64 Specific Settings", "CPU Speed")]
 

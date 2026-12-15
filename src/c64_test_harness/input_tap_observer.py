@@ -108,7 +108,7 @@ it**; read the machine's video standard (``$02A6`` is the KERNAL's PAL flag,
 ``1`` on PAL) or pass what you know.  Whether turbo changes the CIA clock, or
 the cycle count of the loop, is **not known** (no source read, no
 measurement), so :func:`observe_taps` refuses to run with ``Turbo Control``
-on unless the caller passes ``clock_hz`` himself.
+on unless the caller passes ``clock_hz``.
 
 Result block
 ------------
@@ -629,8 +629,8 @@ def _refuse_with_turbo(transport: Any) -> None:
     if isinstance(turbo, str) and turbo.strip() != "Off":
         raise TapObserverTurboError(
             f"Turbo Control is {turbo!r} (CPU Speed {speed!r}): the CIA cycle "
-            f"counts would be wrong by an unknown factor; set Turbo Control "
-            f"to Off or pass clock_hz explicitly"
+            f"counts may be wrong by an unknown factor; set Turbo Control "
+            f"to Off, or pass clock_hz to override this check"
         )
 
 
