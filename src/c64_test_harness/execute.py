@@ -921,6 +921,29 @@ _PRG_HEAD_VERIFY_BYTES = 64
 #: banner (see :func:`_write_prg_body_verified`); 6 s leaves a margin.
 _U64_POST_READY_SETTLE = 6.0
 
+#: Zero-page byte the reset wait plants before ``transport.reset()``.  The
+#: KERNAL RAM test zeroes ``$0002-$0101`` first thing, so reading it back as
+#: zero proves the reset has taken effect (#633).  ``$FE`` is free for user
+#: programs on a stock C64.
+_RESET_SENTINEL_ADDR = 0x00FE
+_RESET_SENTINEL_VALUE = 0xA5
+#: The KERNAL jiffy clock (``$A0-$A2``).  The RAM test zeroes it and it
+#: counts again only once the KERNAL's CINT has started the IRQ -- the same
+#: step that clears the screen, so a prompt on screen with a running clock
+#: is the new one.
+_JIFFY_ADDR = 0x00A0
+_RESET_WATCH_LEN = _RESET_SENTINEL_ADDR - _JIFFY_ADDR + 1
+
+
+def _reset_has_booted(window: bytes) -> bool:
+    """True once the RAM test has run (sentinel cleared) *and* CINT has
+    started the jiffy IRQ.  *window* is the ``$A0-$FE`` read."""
+    return (
+        len(window) >= _RESET_WATCH_LEN
+        and window[_RESET_SENTINEL_ADDR - _JIFFY_ADDR] == 0
+        and any(window[:3])
+    )
+
 
 _MISMATCH_CONTEXT_BYTES = 8
 
@@ -1072,14 +1095,15 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     ``ram`` bank could verify them, which the transport does not do), and a
     WARNING names them.  They are written again once the settle window is
     over, even when the body starts under ROM and has no head to re-verify.
-    The reason is inferred, not measured (one failing device run on a U64
-    with ``$A000`` reading ``$55``, then 3 of 3 passing with the second
-    write, unpaired): the KERNAL RAM test (``RAMTAS``, ``$FD50``) stops at
-    the first byte that does not read back ``$55`` -- ``$A000``, where BASIC
-    ROM answers -- and leaves ``$55`` in the RAM underneath.  It runs before
-    the screen is cleared, so it can only come after the first write if the
-    ``READY.`` wait matched a prompt left on screen from before the reset
-    took effect.  A caller that resets after this function returns must
+    The KERNAL RAM test (``RAMTAS``, ``$FD50``) stops at the first byte
+    that does not read back ``$55`` -- ``$A000``, where BASIC ROM answers --
+    and leaves ``$55`` in the RAM underneath.  It runs before the screen is
+    cleared, and the old prompt stays readable about 2.19 s after the reset
+    call (measured, n=10 on each of an Ultimate 64 Elite and C64 Ultimate
+    hardware, 3.15a development builds), so a bare ``READY.`` wait returns
+    while the test is still running (#633).  With ``reset=True`` the first
+    write now happens only after the reset has been seen to finish (see
+    :func:`run_prg_via_sys`); the second write is defence in depth.  A caller that resets after this function returns must
     write that byte again itself (any reset without an autostart cartridge
     runs the test).  A body reaching the I/O window is refused with
     ``ValueError`` before anything is written (issue #532).
@@ -1141,10 +1165,11 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     # The shadowed spans cannot be read back, so nothing above could notice
     # the KERNAL RAM test ($FD50) clobbering them: it stops at the first
     # byte that does not read back $55 -- $A000, where BASIC ROM answers --
-    # and leaves $55 in the RAM underneath.  It runs before the screen is
-    # cleared, so it can follow the first write only if the READY. wait
-    # matched a prompt from before the reset took effect (inferred, not
-    # measured: one failing device run, then 3 of 3 passing, unpaired).
+    # and leaves $55 in the RAM underneath.  run_prg_via_sys(reset=True) now
+    # writes only after the reset has been seen to finish (#633: the old
+    # prompt stays readable ~2.19 s after the reset call, measured), so this
+    # second write is defence in depth; a caller that resets before
+    # calling this function directly still needs it.
     # Write them again once the settle window is over -- also for a body
     # that starts under ROM, which has no head loop to wait in (#532).
     if skipped:
@@ -1259,8 +1284,11 @@ def run_prg_via_sys(
     :param prg: Raw PRG bytes, including the two-byte load address.
     :param sys_addr: Entry point.  Defaults to the address parsed out of
         the PRG's own BASIC stub via :func:`parse_basic_sys_address`.
-    :param reset: Reset and wait for ``READY.`` first.  Pass ``False`` if
-        the machine is already at a BASIC prompt.
+    :param reset: Reset and wait for ``READY.`` first.  The wait accepts a
+        prompt only after the reset has taken effect (a zero-page sentinel
+        planted before the reset is cleared and the jiffy clock runs), so a
+        prompt left on screen from before the reset never satisfies it.
+        Pass ``False`` if the machine is already at a BASIC prompt.
     :param boot_timeout: Seconds to wait for ``READY.`` after the reset.
     :param verify_timeout: Seconds past the settle window to keep
         re-writing the head of the program until it reads back intact
@@ -1270,8 +1298,9 @@ def run_prg_via_sys(
         :data:`_U64_POST_READY_SETTLE` on an Ultimate 64 after a reset --
         the U64 zeroes ``$0801/$0802`` once, 2-5 s after the banner --
         and ``0`` otherwise.  The setting also decides when the bytes under
-        ROM are written the second time, so a zero or short settle gives
-        ``$A000`` no cover (see #633).
+        ROM are written the second time.  With ``reset=True`` the first
+        write already comes after the reset has been seen to finish (#633),
+        so the second write is defence in depth.
     :param reselect_cartridge: On an Ultimate 64, re-PUT ``Cartridge
         Preference`` when it reads ``External`` before doing anything else
         (one GET, at most one PUT).  This undoes the sticky deselection a
@@ -1302,7 +1331,7 @@ def run_prg_via_sys(
     again, so a caller that resets must rewrite that byte.
     """
     from .keyboard import send_text
-    from .memory import write_bytes
+    from .memory import wait_for_memory, write_bytes
     from .screen import _resume_quietly, wait_for_text
 
     # First, before any config, reset, RAM write or keystroke: a flag would
@@ -1328,10 +1357,31 @@ def run_prg_via_sys(
         _reselect_external_cartridge(transport)
 
     if reset:
+        # The screen still shows the old prompt for about 2.2 s after the
+        # reset call (two bench devices, n=10 each, #633), so a bare wait for
+        # READY. returns while the KERNAL RAM test is still running.  Plant a
+        # sentinel the RAM test clears, and accept the prompt only once it is
+        # gone and the jiffy clock runs (the new screen is up).
+        boot_deadline = time.monotonic() + boot_timeout
+        transport.write_memory(
+            _RESET_SENTINEL_ADDR, bytes([_RESET_SENTINEL_VALUE]),
+            override="run_prg_via_sys reset sentinel (#633)",
+        )
         transport.reset()
+        if wait_for_memory(
+            transport, _JIFFY_ADDR, _reset_has_booted,
+            length=_RESET_WATCH_LEN, timeout=boot_timeout, poll_interval=0.05,
+        ) is None:
+            raise TimeoutError(
+                f"machine did not reach READY. within {boot_timeout}s: the "
+                "reset had not finished (KERNAL RAM test still running, or "
+                "a machine whose reset does not run it, e.g. an autostart "
+                "cartridge: use reset=False); cannot type SYS"
+            )
         if wait_for_text(
-            transport, "READY.", timeout=boot_timeout, poll_interval=0.3,
-            verbose=False,
+            transport, "READY.",
+            timeout=max(boot_deadline - time.monotonic(), 0.3),
+            poll_interval=0.3, verbose=False,
         ) is None:
             raise TimeoutError(
                 f"machine did not reach READY. within {boot_timeout}s; "
