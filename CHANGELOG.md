@@ -25,6 +25,22 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`run_prg_via_sys(reset=True)` no longer matches a prompt from before the reset (#633).**
+  - *What changed:* the old screen stays readable for about 2.2 s after the
+    reset call while the KERNAL RAM test runs (measured on an Ultimate 64
+    Elite and on C64 Ultimate hardware, 3.15a development builds, n=10 each:
+    the old `READY.` wait returned after about 45 ms). The function now plants
+    a sentinel byte at `$FE` before the reset and accepts `READY.` only once the
+    sentinel reads back as zero and the jiffy clock (`$A0-$A2`) is running.
+    It makes one extra one-byte write before the reset and polls the `$A0-$FE` window
+    (95 bytes, every 50 ms) while waiting. On timeout it still raises
+    `TimeoutError`; the message now says the reset had not finished when that
+    was the cause. The boot wait is bounded by `boot_timeout` as before, and a reset
+    now takes about 2.3 s on these devices before the program is written.
+  - *Who is affected:* callers of `run_prg_via_sys` with the default
+    `reset=True`; a transport whose memory reads return zeros for `$A0-$FE`
+    (a fake) will now time out.
+
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

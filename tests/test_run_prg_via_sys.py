@@ -49,11 +49,49 @@ class _ReflectingTransport(MockTransport):
     the program head by reading it back, so a mock that reads zeros would
     fail every test for the wrong reason."""
 
+    #: Polls of the ``$A0-$FE`` watch window that still see the pre-reset
+    #: machine (sentinel intact, jiffy running) after ``reset()`` -- the
+    #: KERNAL RAM test on a real device (#633).  0 = boots at once.
+    boot_polls = 0
+
+    def reset(self, *a, **k):
+        super().reset(*a, **k)
+        self._boot_polls_left = self.boot_polls
+        self.watch_reads_before_boot = 0
+
     def write_memory(self, addr, data, *, override=None):
         super().write_memory(addr, data, override=override)
         buf = self.memory.setdefault(addr, [])
         data = list(data)
         buf[:len(data)] = data
+
+    def read_memory(self, addr, length):
+        if addr == 0x00A0 and length == 0x5F:
+            return _boot_window(self, (self.memory.get(0xFE) or [0])[0])
+        return super().read_memory(addr, length)
+
+
+def _boot_window(t, sentinel: int) -> bytes:
+    """The ``$A0-$FE`` window ``run_prg_via_sys`` watches after a reset.
+
+    Pre-reset (``boot_polls`` polls after the reset call): jiffy running,
+    sentinel as planted -- the old machine, old prompt still on screen.
+    After the RAM test: sentinel cleared, jiffy counting again after CINT."""
+    left = getattr(t, "_boot_polls_left", 0)
+    win = bytearray(0x5F)
+    if left < 0:
+        # RAM test has zeroed the sentinel and the jiffy clock; CINT has
+        # not started the IRQ yet.
+        t._boot_polls_left = left + 1
+        t.watch_reads_before_boot += 1
+    elif left > 0:
+        t._boot_polls_left = left - 1
+        t.watch_reads_before_boot += 1
+        win[0] = 0x07
+        win[0xFE - 0xA0] = sentinel
+    else:
+        win[0] = 0x01
+    return bytes(win)
 
 
 class _HeadClobberedOnceTransport(_ReflectingTransport):
@@ -76,6 +114,8 @@ class _HeadClobberedOnceTransport(_ReflectingTransport):
 
 class _NeverIntactTransport(_ReflectingTransport):
     def read_memory(self, addr, length):
+        if addr == 0x00A0 and length == 0x5F:
+            return super().read_memory(addr, length)
         return bytes(length)
 
 
@@ -410,7 +450,8 @@ def test_program_is_written_after_the_reset_and_before_the_sys() -> None:
     t = _OrderedTransport(screen_codes=_transport().screen_codes)
     run_prg_via_sys(t, CC65_PRG)
     kinds = [e for e in t.events if e in ("reset", "write", "keys")]
-    assert kinds.index("reset") < kinds.index("write") < kinds.index("keys"), (
+    # (the first write is the #633 reset sentinel, planted before the reset)
+    assert kinds.index("reset") < kinds.index("write", kinds.index("reset")) < kinds.index("keys"), (
         f"expected reset, then write, then keys; got {kinds}"
     )
 
@@ -628,7 +669,14 @@ class _FlatMemoryTransport(MockTransport):
         super().write_memory(addr, data, override=override)
         self.ram[addr:addr + len(data)] = bytes(data)
 
+    def reset(self, *a, **k):
+        super().reset(*a, **k)
+        self._boot_polls_left = 0
+        self.watch_reads_before_boot = 0
+
     def read_memory(self, addr, length):
+        if addr == 0x00A0 and length == 0x5F:
+            return _boot_window(self, self.ram[0xFE])
         out = bytearray(self.ram[addr:addr + length])
         for a, v in self.corrupt.items():
             if addr <= a < addr + length:
@@ -794,6 +842,8 @@ class _RomShadowTransport(MockTransport):
 
     def reset(self, *a, **k):
         self.events.append("reset")
+        self._boot_polls_left = 0
+        self.watch_reads_before_boot = 0
         return super().reset(*a, **k)
 
     def write_memory(self, addr, data, *, override=None):
@@ -802,6 +852,8 @@ class _RomShadowTransport(MockTransport):
         self.ram[addr:addr + len(data)] = bytes(data)
 
     def read_memory(self, addr, length):
+        if addr == 0x00A0 and length == 0x5F:
+            return _boot_window(self, self.ram[0xFE])
         out = bytearray(self.ram[addr:addr + length])
         for i in range(len(out)):
             a = addr + i
@@ -1010,3 +1062,74 @@ def test_byte_at_a000_survives_a_ram_test_after_the_first_write(
     assert t.ram[0xA000] == prg[2 + 0xA000 - load], (
         f"$A000 holds ${t.ram[0xA000]:02X}, expected "
         f"${prg[2 + 0xA000 - load]:02X}")
+
+
+# --- #633: the READY. wait must not match the pre-reset prompt --------------
+
+class _StalePromptTransport(_ReflectingTransport):
+    """The old prompt stays on screen until the watch window has booted, as on
+    both bench devices (old screen readable ~2.2 s after the reset call)."""
+
+    boot_polls = 4
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.screen_codes_at_write: list[bool] = []
+
+    def write_memory(self, addr, data, *, override=None):
+        # Is the machine past its RAM test when the program is written?
+        self.screen_codes_at_write.append(getattr(self, "_boot_polls_left", 0) == 0)
+        super().write_memory(addr, data, override=override)
+
+
+def test_body_is_not_written_while_the_old_prompt_is_still_on_screen() -> None:
+    t = _StalePromptTransport(screen_codes=_ready_screen())
+    run_prg_via_sys(t, CC65_PRG)
+    # writes[0] is the reset sentinel (before the reset); the body follows
+    assert t.screen_codes_at_write[1:] and all(t.screen_codes_at_write[1:]), (
+        "the program was written while the reset was still running"
+    )
+    assert t.watch_reads_before_boot == 4
+
+
+def test_a_reset_that_never_takes_effect_times_out_not_matches_stale_prompt() -> None:
+    t = _StalePromptTransport(screen_codes=_ready_screen())
+    t.boot_polls = 10**6
+    with pytest.raises(TimeoutError, match="reset had not finished"):
+        run_prg_via_sys(t, CC65_PRG, boot_timeout=0.4)
+    assert not t.injected_keys, "must not type into a machine still in its RAM test"
+
+
+def test_the_sentinel_is_planted_before_the_reset() -> None:
+    t = _OrderedTransport(screen_codes=_ready_screen())
+    run_prg_via_sys(t, CC65_PRG)
+    assert t.events.index("write") < t.events.index("reset")
+    assert t.written_memory[0] == (0x00FE, [0xA5])
+
+
+def test_no_reset_plants_no_sentinel_and_reads_no_watch_window() -> None:
+    t = _StalePromptTransport(screen_codes=_ready_screen())
+    run_prg_via_sys(t, CC65_PRG, reset=False)
+    assert all(a != 0x00FE for a, _ in t.written_memory)
+
+
+class _RamTestRunningTransport(_StalePromptTransport):
+    """After the sentinel clears the jiffy clock stays 0 until CINT."""
+
+    def reset(self, *a, **k):
+        super().reset(*a, **k)
+        self._boot_polls_left = -3
+
+
+def test_a_cleared_sentinel_with_a_stopped_jiffy_clock_is_not_a_finished_reset() -> None:
+    t = _RamTestRunningTransport(screen_codes=_ready_screen())
+    run_prg_via_sys(t, CC65_PRG)
+    assert t.watch_reads_before_boot == 3
+    assert all(t.screen_codes_at_write[1:]), "written during the RAM test"
+
+
+def test_a_booted_machine_without_a_prompt_still_times_out_on_ready() -> None:
+    t = _ReflectingTransport(screen_codes=[32] * 1000)   # reset done, no READY.
+    with pytest.raises(TimeoutError, match="did not reach READY"):
+        run_prg_via_sys(t, CC65_PRG, boot_timeout=0.5)
+    assert not t.injected_keys
