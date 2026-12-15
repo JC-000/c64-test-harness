@@ -61,6 +61,21 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `boot_timeout`; pass `reset=False` to run under one.
 
 - **The SocketDMA write fast path verifies only bytes that read back as RAM (#649).** A span ending under BASIC or KERNAL ROM used to compare ROM contents against the tail, fail after `socket_dma_verify_timeout` (2 s) and rewrite over REST. The verify now takes the last up to 16 bytes that lie outside ROM and the I/O window; a span with no such byte is accepted on the in-band barrier alone (an INFO line says the read-back was skipped). Those bytes can lie well before the end of the span (a 44 KiB write at `$5000` verifies the bytes just below `$A000`), so the read-back is a sanity check on that part only and the IDENTIFY barrier is the proof of completion. A readable tail that mismatches still falls back to REST.
+
+- **New `Ultimate64Client.probe_readmem_zero_length()` fills `readmem_rejects_zero_length`.**
+  - *What changed:* the method sends a bodyless `readmem?length=0` itself (`read_mem`
+    refuses a zero length locally, so it never reached the device), maps HTTP 400 naming
+    the length to `True` and a 2xx to `False`, and stores a conclusive answer in the
+    cached grade. Anything else returns `None` and records nothing. Measured on an
+    Ultimate 64 Elite and on C64 Ultimate hardware, both on a 3.15a development build
+    based on upstream master: HTTP 400 `Invalid length` (n=1 per device, 2026-12-14/15,
+    unpaired; not repeated). An unknown grade (`firmware_version` `None`) is not
+    written onto: the value is returned uncached.
+  - *Who is affected:* nobody by default; no grade changes unless the method is called.
+    `uci_socket_read_multiblock` and `uci_sockets_close_on_reset` stay `None` on every
+    Ultimate 3.15+ grade (the version string cannot tell, and their probes need the
+    Command Interface), settable by `overrides=` as before.
+
 - **`SocketDMAClient.dma_write` / `dma_load` / `inject_keys` refuse a span past `$FFFF`.**
   - *What changed:* all three raise `ValueError` when `address + len(data)`
     exceeds `$10000` (`inject_keys` counts from `$0277`), before a connection is opened or a byte is sent

@@ -9,13 +9,14 @@ Gated by ``U64_HOST`` like the other live suites, so they skip cleanly until
 a device is deliberately pointed at.
 
 Everything here is **read-only** except two classes.  ``TestSocketLifetime``
-(run on the U64E at bce4535e, 2026-09-23) enables the Command Interface and
+(first run on the U64E at bce4535e, 2026-09-23) enables the Command Interface and
 resets the C64; it also skips without ``U64_ALLOW_MUTATE``: stricter than the
 contract, which covers config changes only (#333).  ``TestSocketReadCeiling``
 runs UCI routines -- RAM writes through ``transport.write_memory`` and a typed
 ``SYS`` -- which #333 allows on ``U64_HOST`` alone.  It writes no config: it
 skips unless ``Command Interface`` is already Enabled, and it runs only on a
-post-safe Ultimate-line device (the U64E), never the C64U.
+post-safe Ultimate-line device (generation ``ultimate`` and ``writemem_post_safe``
+true on the firmware grade), never stock 1.1.0.
 
 What each probe distinguishes
 -----------------------------
@@ -48,7 +49,6 @@ from c64_test_harness.backends.device_lock import DeviceLock
 from c64_test_harness.backends.u64_capabilities import DeviceCapabilities
 from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
-    Ultimate64Error,
 )
 from c64_test_harness.backends.ultimate64 import Ultimate64Transport
 from c64_test_harness.backends.ultimate64_helpers import (
@@ -126,26 +126,20 @@ class TestReadmemBounds:
     turn a well-formed request into a spurious 500 — hence the 400.
     """
 
-    def test_zero_length_readmem_is_rejected(
+    def test_the_client_guard_refuses_before_the_wire(
         self, client: Ultimate64Client
     ) -> None:
-        with pytest.raises((Ultimate64Error, ValueError)):
+        """``read_mem`` never sends length 0, so it cannot measure the firmware."""
+        with pytest.raises(ValueError):
             client.read_mem(0x0400, 0)
 
-    def test_probe_records_the_capability(
+    def test_the_device_answers_a_zero_length_request(
         self, client: Ultimate64Client
     ) -> None:
-        """Whatever the device does, it must be recordable as a capability."""
-        try:
-            client.read_mem(0x0400, 0)
-            observed = False
-        except (Ultimate64Error, ValueError):
-            observed = True
-        caps = DeviceCapabilities.from_info(
-            client.get_info(),
-            overrides={"readmem_rejects_zero_length": observed},
-        )
-        assert caps.readmem_rejects_zero_length is observed
+        """The probe sends the request itself and records what came back."""
+        observed = client.probe_readmem_zero_length()
+        assert observed is not None, "device answer was inconclusive"
+        assert client.capabilities.readmem_rejects_zero_length is observed
 
 
 # --------------------------------------- UCI socket read length ceiling (#802)
@@ -156,7 +150,7 @@ class TestSocketReadCeiling:
     refused; after it, the payload comes back over Data More blocks with the
     *total* length in the first block's header.  ``uci_socket_read`` drains
     those blocks above 253 bytes (#420); these two tests are its device
-    check.  U64E only: see the module docstring.
+    check.  Post-safe Ultimate-line devices only: see the module docstring.
     """
 
     @pytest.fixture
@@ -164,7 +158,7 @@ class TestSocketReadCeiling:
         caps = client.capabilities
         if caps.generation != "ultimate" or not caps.writemem_post_safe:
             pytest.skip(
-                f"U64E only: {caps.generation} fw {caps.firmware_version} is "
+                f"post-safe Ultimate line only: {caps.generation} fw {caps.firmware_version} is "
                 "not a post-safe Ultimate-line device"
             )
         if not get_uci_enabled(client):
@@ -298,7 +292,10 @@ class TestSocketLifetime:
 
     So a handle does not outlive a C64 reset, and the reset that
     ``_execute_uci_routine`` issues after a routine timeout (#313) ends every
-    socket the caller held.  U64E only: the C64U is not probed.
+    socket the caller held.  Keys on ``writemem_post_safe``, a proxy for the
+    firmware line (``uci_sockets_close_on_reset`` is ``None`` there, so it
+    cannot be the key).  Runs on any post-safe Ultimate-line device, the
+    C64 Ultimate hardware on a 3.15a build included; stock 1.1.0 is not probed.
     """
 
     @pytest.fixture(scope="class")
@@ -315,9 +312,17 @@ class TestSocketLifetime:
             restore_default_steps,
         )
 
-        info = client.get_info()
-        if info.get("product") != "Ultimate 64 Elite":
-            pytest.skip(f"U64E only; device reports {info.get('product')!r}")
+        caps = client.capabilities
+        if caps.generation != "ultimate" or not caps.writemem_post_safe:
+            # writemem_post_safe is a proxy for the firmware line: the field
+            # that is the real cause, uci_sockets_close_on_reset, is None on
+            # this firmware (the version string cannot tell), so the test
+            # keys on the grade and measures the behaviour itself.
+            pytest.skip(
+                f"needs a post-safe Ultimate-line device (proxy for the "
+                f"firmware line; uci_sockets_close_on_reset is not graded): "
+                f"{caps.generation} fw {caps.firmware_version}"
+            )
         plan = read_restore_defaults(client, {_UCI_CATEGORY: [_UCI_ITEM]})
         transport = Ultimate64Transport(host=_HOST or "", client=client)
         probe = pysocket.socket(pysocket.AF_INET, pysocket.SOCK_DGRAM)
