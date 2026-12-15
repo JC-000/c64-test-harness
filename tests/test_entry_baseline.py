@@ -233,7 +233,7 @@ class TestCoveredSet:
     def test_the_never_touch_set_is_pinned_with_its_reasons(self) -> None:
         """Structural: the never-touch set, literally, each with the reason
         it must stay out — the assertion message carries it (adversarial
-        review of #227, firmware 1541u-315preview)."""
+        review of #227, pre-release 3.15 firmware)."""
         from c64_test_harness.backends.ultimate64_baseline import BASELINE_NEVER_TOUCH
 
         expected = {
@@ -520,7 +520,7 @@ class TestRecordedCategorySets:
 #: Item counts per category, literally -- duplicated from the module on
 #: purpose, like the category sets above.
 #: U64E fw 3.15: device-read 2026-09-15 (#342), identical per category to
-#: firmware source at 7f6fcb51.
+#: firmware source at the earlier 3.15 development build.
 _U64E_COUNTS = {
     "Audio Mixer": 21, "SID Sockets Configuration": 8,
     "UltiSID Configuration": 8, "SID Addressing": 8,
@@ -531,7 +531,7 @@ _U64E_COUNTS = {
     "Drive B Settings": 14, "Data Streams": 4, "Modem Settings": 16,
     "User Interface Settings": 10,
 }
-#: C64U fw 1.1.0: SOURCE-DERIVED ONLY at tag 1.1.0 (7b628eb1, u64ii flags),
+#: C64U fw 1.1.0: SOURCE-DERIVED ONLY at tag 1.1.0 (u64ii flags),
 #: never read on the device.
 _C64U_COUNTS = {
     "Audio Mixer": 20, "Speaker Mixer": 11, "SID Sockets Configuration": 8,

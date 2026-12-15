@@ -211,8 +211,7 @@ that sent the name's ENTER kept drawing), no handle went stuck, no
 session was lost, and a played ``.tap`` loaded. The same module,
 unchanged, ran on a C64 Ultimate on 2026-11-30, n=2 (two separate runs,
 under the DeviceLock, against the device's SD volume): 5 passed each
-time, no skips, on the head of GideonZ/1541ultimate#1167 (commit
-2e9ef87fb), unmodified, loaded into RAM with nothing flashed, so a
+time, no skips, on the head of GideonZ/1541ultimate#1167, unmodified, loaded into RAM with nothing flashed, so a
 development build and not released C64 Ultimate firmware. No handle went
 stuck there either, and the Remote Menu driver needed no change.
 The runs are attributed to the C64 Ultimate board by the operator's

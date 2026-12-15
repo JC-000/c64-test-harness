@@ -11,7 +11,7 @@ Tests written against the `C64Transport` protocol run unchanged on either one, a
 
 Requirements: Python ≥ 3.10. The package has no runtime dependencies (`pytest` comes with the `dev` extra, `watchdog` with `notify`). The VICE backend needs **VICE 3.10** (`x64sc` and `c1541`), built with ethernet support if you want the CS8900a tests. The Ultimate backend needs only network reach to the device's REST API. VICE is not required for hardware-only use.
 
-The canonical venv lives **outside the repo**, at `~/.local/share/c64-test-harness/venv`, on both platforms. The docs and helper scripts assume that path. It is for developing this repo. Other repos and lanes that use the harness on this bench use the central venv at `~/.local/share/c64-harness/venv` instead, which the new-computer-setup repo maintains (`toolchain-brew/harness-venv.sh`).
+The canonical venv lives **outside the repo**, at `~/.local/share/c64-test-harness/venv`, on both platforms. The docs and helper scripts assume that path. It is for developing this repo. Other repos and lanes that use the harness on this bench use a separate venv of their own (harness `master` from GitHub) instead.
 
 ### macOS (Homebrew): the primary, current path
 
@@ -21,7 +21,7 @@ This is how the project's dev machine is set up. It was last checked on 2026-09-
 - Homebrew `vice` 3.10 at `/opt/homebrew/bin/x64sc` and `c1541`, where `x64sc -features` reports `HAVE_RAWNET yes` / `HAVE_PCAP yes`;
 - the venv on Homebrew `python@3.13` (3.13.13).
 
-Python is not pinned: use Homebrew's current `python` formula, whatever release it is (3.15.0 on 2026-10-21, when master passed its suite in the central `~/.local/share/c64-harness/venv` built on it with `[dev,notify]`; this repo's own dev venv was still on 3.13 then), and fix forward when it moves.
+Python is not pinned: use Homebrew's current `python` formula, whatever release it is (3.15.0 on 2026-10-21, when master passed its suite in a separate venv built on it with `[dev,notify]`; this repo's own dev venv was still on 3.13 then), and fix forward when it moves.
 
 ```bash
 brew install vice python
@@ -597,7 +597,7 @@ finally:
 
 **Large single-call `write_memory()` on hardware.**
 - `Ultimate64Client.write_mem`'s POST form has no known upper bound.
-- A controlled re-run read back 0/50 corrupted: 25 single 38,911-byte POSTs at `$0801` plus 25 sentinel-bed writes, on U64E fw 3.15 `4011c97c`, with the CPU paused and the payload below `$A000`.
+- A controlled re-run read back 0/50 corrupted: 25 single 38,911-byte POSTs at `$0801` plus 25 sentinel-bed writes, on a U64E 3.15 development build, with the CPU paused and the payload below `$A000`.
 - Issue #231 had reported one wrong byte in a 47,103-byte POST. It is closed as non-reproducing, not refuted: a running CPU and the ROM shadow above `$A000` explain it, and its build was not re-tested.
 - Any bulk read-back check must pause the CPU and stay below `$A000` (see the `write_mem` docstring).
 

@@ -82,7 +82,7 @@ def _rx_chunks(fixture: dict) -> list[bytes]:
 def test_replay_matches_the_lanes_rendering(name):
     """Feeding the recorded RX stream reproduces every screen the lane printed.
 
-    The lane's recorder (1541u-tools ``flash_transcript.py``) dumps "screen
+    The lane's recorder (a bench transcript tool) dumps "screen
     after RX" from inside ``recv``, before its backend feeds that chunk, so
     such a screen shows every chunk but the one it is logged with. "screen
     after connect" is dumped after the connect drain and includes them all.

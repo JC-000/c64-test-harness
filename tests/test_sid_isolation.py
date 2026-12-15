@@ -5,7 +5,7 @@ Offline: the device is a stand-in that keeps a mutable copy of the
 ordering invariants are assertable without hardware.
 
 Firmware references (Ultimate 3.15 pre-release tree,
-``~/Documents/1541u-315preview``):
+a local checkout):
 
 - ``software/u64/u64_config.cc:411`` — ``CFG_AUTO_MIRRORING`` is an
   ``en_dis`` enum whose **default is 1 (Enabled)**.

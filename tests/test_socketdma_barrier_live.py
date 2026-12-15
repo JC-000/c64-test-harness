@@ -14,7 +14,7 @@ after any idle gap of a second or more: the ``DMAWRITE`` is accepted by
 the host kernel, never read by the device, and the ``IDENTIFY`` that
 follows reads EOF.
 
-Measured on the U64E (fw 3.15 fork ``4011c97c``, 2026-09-05, lock held,
+Measured on the U64E (fw 3.15 development build, 2026-09-05, lock held,
 scratchpad ``exp223.py``):
 
 =====================================  ============  ==========================

@@ -888,13 +888,13 @@ def test_the_counter_docstring_closes_the_1_1_0_gap_by_source():
     unread, counting POST-with-body only was the *permissive* side -- a PUT
     that attached on 1.1.0 would never be counted, and the counter would
     read zero while the device accumulated.  That table has now been read
-    at tag 1.1.0 (7b628eb1): every PUT route binds NULL, so no PUT attaches
+    at tag 1.1.0: every PUT route binds NULL, so no PUT attaches
     there and the residual is gone rather than merely labelled.  The
     docstring must carry that citation, and the "safe side" label #283
     removed may still not come back.
     """
     flat = _flat(Ultimate64Client._creates_temp_attachment.__doc__)
-    assert "7b628eb1" in flat
+    assert "1.1.0" in flat
     assert "every PUT route binds NULL" in flat
     assert "not available" not in flat
     assert "is the safe side of that assumption" not in flat

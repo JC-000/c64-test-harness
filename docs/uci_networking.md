@@ -44,31 +44,31 @@ candidates are `Cartridge Preference` External (#359, next sentence), the
 C64 not sitting at `READY.` when the `SYS` is typed, and a different
 firmware build. On an Ultimate transport every routine except `uci_probe` first reads the UCI identifier at `$DF1D` (one bodyless GET, zero `/Temp` cost) and raises `UCIInterfaceAbsentError` if it is not `$C9`, because with `Cartridge Preference` = External the slot stays off the bus after the reset while `Command Interface` still reads Enabled (#359: U64E, paired ABBAAB, identifier present and routine completing 3/3 with Auto, 0/3 with External). The original observation is recorded,
 and **its cause is not explained by firmware source**. From
-source, read at tag `1.1.0` (the C64U) and `7f6fcb51` (the
+source, read at tag `1.1.0` (the C64U) and the earlier 3.15 development build (the
 U64E's fork build until 2026-09-15, when it was read as bce4535e), not measured:
 
 - The item drives the FPGA register `CMD_IF_SLOT_ENABLE`, which
   `C64::set_emulation_flags()` sets to `!!cfg->get_value(CFG_CMD_ENABLE)`
-  (`software/io/c64/c64.cc:326-327` at `1.1.0`; `:329-330` at `7f6fcb51`).
+  (`software/io/c64/c64.cc:326-327` at `1.1.0`; `:329-330` at the earlier 3.15 development build).
 - A REST single-item config PUT reaches that function when the PUT
   closes, with no reset in between. The route's `set_item` calls
   `item->setValue(n)` (`software/api/route_configs.cc:63-85` at `1.1.0`).
   `setValue` is `value = v; return setChanged();` (`config.h:121`).
   `setChanged` calls `store->set_need_effectuate()` unless the item has a
-  change hook (`config.cc:901-911`; `:902` at `7f6fcb51`). No hook is
+  change hook (`config.cc:901-911`; `:902` at the earlier 3.15 development build). No hook is
   registered for `CFG_CMD_ENABLE` anywhere in the whole `software/` tree
   at either ref (whole-tree search from #309's review, re-checked here).
   The item appears only at its definition (`c64.cc:115`), the read in
-  `set_emulation_flags` (`:326`; `:329` at `7f6fcb51`), a menu-group append
+  `set_emulation_flags` (`:326`; `:329` at the earlier 3.15 development build), a menu-group append
   (`:1580`; `:1863`) and its `#define` (`c64.h:222`; `:224`). The only
   direct `setChangeHook` call is inside `ConfigStore::set_change_hook`
   (`config.cc:493`; `:494`), which looks the id up in its own store; the
   id-looping hook calls in `software/u64/u64_config.cc` register mixer
   items in the Audio Mixer and Speaker Mixer stores. The route then calls
   `st->at_close_config()`
-  (`route_configs.cc:244` at `1.1.0`, `:313` at `7f6fcb51`), which
+  (`route_configs.cc:244` at `1.1.0`, `:313` at the earlier 3.15 development build), which
   effectuates only `if (need_effectuate())` (`config.h:165-168`; `:201`
-  at `7f6fcb51`). Because `setChanged` sets that flag on every set, even
+  at the earlier 3.15 development build). Because `setChanged` sets that flag on every set, even
   one that leaves the value unchanged, the gate is "the item was set",
   not "the item changed". The chain continues `effectuate()` →
   `C64::effectuate_settings()` → `set_emulation_flags()`
@@ -86,17 +86,17 @@ U64E's fork build until 2026-09-15, when it was read as bce4535e), not measured:
     *External*), so `set_cartridge` is skipped (`c64.cc:921-924`).
   - **The configured cartridge image prohibits UCI.** `set_cartridge(NULL)`
     loads the `.crt` named by `CFG_C64_CART_CRT` (`c64.cc:962-964`;
-    `:1241-1243` at `7f6fcb51`) and restores the enable in
+    `:1241-1243` at the earlier 3.15 development build) and restores the enable in
     `set_emulation_flags()`. It then zeroes the enable again if that
     definition's `prohibit` mask includes `CART_UCI`, `CART_UCI_DFFC` or
-    `CART_UCI_DE1C` (`c64.cc:1062-1068`; `:1341-1346` at `7f6fcb51`).
+    `CART_UCI_DE1C` (`c64.cc:1062-1068`; `:1341-1346` at the earlier 3.15 development build).
     `CART_PROHIBIT_DFXX` includes `CART_UCI` (`c64.h:254`; `:256` at
-    `7f6fcb51`). GeoRAM's `CART_PROHIBIT_ALL_BUT_REU` does not
+    the earlier 3.15 development build). GeoRAM's `CART_PROHIBIT_ALL_BUT_REU` does not
     (`c64.h:256`; `:258`). Which `.crt` types carry such a mask is not
     traced here.
 
   The REU enable follows the same two cases; its prohibit check is
-  `c64.cc:1056-1061` (`:1335-1339` at `7f6fcb51`).
+  `c64.cc:1056-1061` (`:1335-1339` at the earlier 3.15 development build).
   The Command Interface half of that account is measured on the U64E
   (bce4535e, Cartridge Preference Auto, #270): after `reboot()` + 5 s the
   identifier and `uci_probe` answered 4/4. The REU half, the External and
@@ -359,19 +359,19 @@ reset:**
 - `C64::reset()` only pulses `C64_MODE_RESET`; it calls neither
   `set_emulation_flags()` nor `start_cartridge()`.
 - Read at tag `1.1.0` (`c64.cc:593-601`, `c64_subsys.cc:183-190`,
-  `route_machine.cc:30-36`) and at `7f6fcb51` (`c64.cc:612-620`,
+  `route_machine.cc:30-36`) and at the earlier 3.15 development build (`c64.cc:612-620`,
   `c64_subsys.cc:217-224`, `route_machine.cc:73-85`).
 - Two side effects, neither of which affects UCI:
   - on both refs, `MENU_C64_RESET` calls `release_host()` before
     resetting (`c64_subsys.cc:184-187` at `1.1.0`,
-    `c64_subsys.cc:218-221` at `7f6fcb51`), which closes an open menu, on
+    `c64_subsys.cc:218-221` at the earlier 3.15 development build), which closes an open menu, on
     the C64U as well;
-  - at `7f6fcb51` only, on success the route also releases REST-held
+  - at the earlier 3.15 development build only, on success the route also releases REST-held
     keyboard keys and the joystick (`route_machine.cc:77-81`:
     `restReleaseAll`, `releaseAllRest`, under `#if U64`; the `1.1.0`
     route has no such block).
 
-  So a timeout closes an open menu, and on `7f6fcb51` also releases held
+  So a timeout closes an open menu, and on the earlier 3.15 development build also releases held
   keys and joystick.
 - The timeout path itself has not been measured on a device: its side
   effects, a reset while a routine is executing, and the C64U. The enable
@@ -578,7 +578,7 @@ Default: OUTER=5 INNER=100 (~2525 cycles / ~52 µs at 48 MHz, 35% margin).
 ## Ported from
 
 The fence design is a direct port of c64-https PR #20
-(`fix/uci-nop-fencing`, commits `6d6a717` → `87092bd` → `1b6ccf3`). The
+(branch `fix/uci-nop-fencing`). The
 c64-https implementation is a pure-6502 assembler macro (`uci_fence` in
 `uci_regs.inc`); this harness port compiles the same macro into the
 dynamically-generated 6502 routines that the Python builders emit.

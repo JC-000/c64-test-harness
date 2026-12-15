@@ -69,7 +69,7 @@ The contract, as decided by the owner in #227:
   **The residual is closed by source (#436)**: the body gate was first
   read on the 3.15 line, and whether 1.1.0 carried the same five-line
   gate was for a while an inference rather than a read.  The C64U's own
-  route table has since been read at tag ``1.1.0`` (``7b628eb1``), and
+  route table has since been read at tag ``1.1.0``, and
   **every PUT route binds NULL** there -- so no PUT can attach on 1.1.0
   whatever the body gate does, while the upload POSTs bind
   ``&attachment_writer`` (``POST runners:modplay`` binds
@@ -229,7 +229,7 @@ BASELINE_CATEGORIES: tuple[str, ...] = (
 
 #: Stores the entry-baseline reset never resets and never asserts, each with
 #: the reason it is here (firmware citations are to the 1541ultimate
-#: ``v3.15`` line, ``~/Documents/1541u-315preview``).  Passing one to
+#: ``v3.15`` line, a local pre-release checkout).  Passing one to
 #: :func:`apply_factory_baseline` as a category or in ``exempt=`` raises
 #: ``ValueError`` carrying the reason, before any request.  Pinned literally
 #: by ``tests/test_entry_baseline.py``.
@@ -643,7 +643,7 @@ BASELINE_UNCLASSIFIED_CATEGORIES: dict[str, str] = {
 #: ``"present"`` or ``"absent"``, and ``tests/test_entry_baseline.py``
 #: checks that word against :data:`BASELINE_RECORDED_CATEGORY_SETS`.  All
 #: five reasons in :data:`BASELINE_NEVER_TOUCH` were written from the 3.15
-#: line (``~/Documents/1541u-315preview``); on the C64U only *presence* is
+#: line (a local pre-release checkout); on the C64U only *presence* is
 #: measured, and a reason has been re-read against the 1.1.0 source only
 #: where its value says so.
 BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
@@ -1029,7 +1029,7 @@ def apply_factory_baseline(
     **The residual is closed by source (#436)**: the body gate was first
     read on the 3.15 line, and whether 1.1.0 carried the same five-line
     gate was for a while an inference rather than a read.  The C64U's own
-    route table has since been read at tag ``1.1.0`` (``7b628eb1``), and
+    route table has since been read at tag ``1.1.0``, and
     **every PUT route binds NULL** there -- so no PUT can attach on 1.1.0
     whatever the body gate does, while the upload POSTs bind
     ``&attachment_writer`` (``POST runners:modplay`` binds

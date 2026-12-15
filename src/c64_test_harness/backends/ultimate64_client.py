@@ -990,7 +990,7 @@ class Ultimate64Client:
         The firmware's route table is the authority, and it is unambiguous:
         a route either binds ``&attachment_writer`` (which streams the
         request body into a managed ``/Temp`` temp file) or binds ``NULL``
-        (the body is ditched). Read at tag ``1.1.0`` (``7b628eb1``, the
+        (the body is ditched). Read at tag ``1.1.0`` (the
         C64U's firmware) in ``software/api/route_*.cc``: the upload
         ``POST`` routes bind ``&attachment_writer`` --
         ``route_configs.cc:251`` (``configs``), ``route_drives.cc:78``
@@ -2205,7 +2205,7 @@ class Ultimate64Client:
 
         What it does to the REU and the Command Interface slot, read from
         firmware source at tag ``1.1.0`` (the C64U; the same shape at
-        ``7f6fcb51``, the U64E's earlier fork build). The Command Interface half is
+        an earlier 3.15 development build of the U64E). The Command Interface half is
         measured on the U64E (bce4535e, Cartridge Preference Auto, #270);
         the REU half, the External and ``.crt`` cases and the C64U are
         **unmeasured**:
@@ -2228,7 +2228,7 @@ class Ultimate64Client:
           (``c64.cc:1062-1068``) or the REU enable (``c64.cc:1056-1061``).
 
         Line numbers are for ``1.1.0``; ``docs/uci_networking.md`` carries
-        the ``7f6fcb51`` equivalents and the full trace. The recorded
+        the equivalents at an earlier 3.15 development build and the full trace. The recorded
         observation that ``enable_uci`` needs a ``reset()`` and a ~3 s
         settle before routines answer was not reproduced on the U64E (fw
         3.15, bce4535e, 2026-09-15, #270): with Cartridge Preference Auto,
@@ -2672,7 +2672,7 @@ class Ultimate64Client:
         Both forms are functionally equivalent for supported sizes.  No
         upper bound on the POST form is known.  A controlled re-run of 25
         single 38,911-byte POSTs at ``$0801`` plus 25 sentinel-bed writes
-        read back 0/50 corrupted (U64E fw 3.15 ``4011c97c``, CPU paused,
+        read back 0/50 corrupted (U64E 3.15 development build, CPU paused,
         payload below ``$A000``).  Issue #231's
         earlier one-byte-corruption report on a 47,103-byte POST was
         closed as non-reproducing (not refuted): a running CPU and the
@@ -3087,7 +3087,7 @@ class Ultimate64Client:
         On the U64E every upload goes through ``create_temp_file("upload",
         ...)`` (bce4535e, source), which makes the name unique either way;
         unnamed it gave ``/Temp/cache/upload/temp0027`` and ``temp0028``
-        with the same result (fw 3.15, 3a1ff9ff, 2026-10-07, n=1).
+        with the same result (U64E fw 3.15 dev build, 2026-10-07, n=1).
         """
         if not isinstance(image, (bytes, bytearray)):
             raise TypeError("image must be bytes")

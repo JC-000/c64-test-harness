@@ -453,7 +453,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   GideonZ/1541ultimate#1167, loaded into RAM; a capture was started and
   finished on one session and a played `.tap` loaded. It also ran,
   unchanged, on a C64 Ultimate on 2026-11-30, n=2: 5 passed each time, on
-  the head of GideonZ/1541ultimate#1167 (commit `2e9ef87fb`), unmodified
+  the head of GideonZ/1541ultimate#1167, unmodified
   and loaded into RAM, which is a development build and not released C64
   Ultimate firmware. Not run on any released firmware (the C64 Ultimate's
   1.1.0 included) or on any firmware without #1167. See `docs/tape.md`.

@@ -56,7 +56,7 @@ def bound_u64(host: str) -> str:
     return uid
 
 
-# tools/make_ramrun.py (1541ultimate jtagv/u64-ramrun 30cd96ff9): the stub at __updater_start, the app staged 0x1000
+# tools/make_ramrun.py (1541ultimate development branch u64-ramrun): the stub at __updater_start, the app staged 0x1000
 # above it, and "RAMR" as the first word of the stub's ramrun_params block (ramrun_stub.S:68-73), which make_ramrun.py
 # finds with rfind and fills with source, destination, length, entry.
 RAMRUN_STUB_ADDR = 0x03000000

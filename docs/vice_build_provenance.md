@@ -26,7 +26,7 @@ a launch was re-run.
 
 ## The S-citation target
 
-> **Source tree: `~/Documents/vice-src/3.10/`**
+> **Source tree: your local extract of the VICE 3.10 tarball (`vice-src/3.10/` in the commands below)**
 
 Every `S` mark in this audit is a path **relative to that directory**. Do not
 cite a different tree.
@@ -47,7 +47,7 @@ build from this tree completed without it (T).
 | Tarball | `https://sourceforge.net/projects/vice-emu/files/releases/vice-3.10.tar.gz/download` |
 | Size | 14 366 175 bytes |
 | SHA-256 | `8e5bac18cbcb9f192380ad3ef881f8790f5b75c41d7b3da65d831985d864d6d1` |
-| Local archive | `~/Documents/vice-src/vice-3.10.tar.gz` |
+| Local archive | `vice-src/vice-3.10.tar.gz` (next to the extract) |
 
 **How this was established as the latest stable (T).** The upstream project page
 `https://vice-emu.sourceforge.io/` states `(24 Dezember 2025) Version 3.10
@@ -72,7 +72,7 @@ describe the binary the harness actually runs.
 To check a citation, the tarball and an extract are sufficient — no build needed:
 
 ```sh
-mkdir -p ~/Documents/vice-src && cd ~/Documents/vice-src
+mkdir -p vice-src && cd vice-src
 curl -L -o vice-3.10.tar.gz \
   "https://sourceforge.net/projects/vice-emu/files/releases/vice-3.10.tar.gz/download"
 shasum -a 256 vice-3.10.tar.gz
@@ -183,8 +183,8 @@ and academic — nothing invokes it elevated. (The unelevated segfault matrix in
 finding 2 used the Cellar path deliberately, to name the bottle unambiguously; no
 sudo was involved there.)
 
-A from-source `--enable-ethernet` build made during this phase still exists at
-`~/.local/opt/vice-3.10-ethernet/`. It is **not maintained and not the harness
+A from-source `--enable-ethernet` build made during this phase still existed
+under a local prefix on the author's machine. It is **not maintained and not the harness
 target**; treat it as scratch, not as configuration.
 
 ---

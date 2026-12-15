@@ -1,7 +1,7 @@
 """Every TX site SkipNows received frames when ``Rdy4TxNOW`` is clear (issue #487).
 
 ip65's ``send`` (``drivers/cs8900a.s:452-467``, source-read at
-``~/Documents/c64-https/ip65``) bids, then checks BusST bit 8
+the c64-https project's ip65 checkout) bids, then checks BusST bit 8
 (``Rdy4TxNOW``) up to 8 times, and on each clear read issues SkipNow
 (RxCFG ``|= $40``) to free a received frame from the shared buffer.
 It gives up after the 8.  The harness only polled, and on silicon a chip starved by unread RX frames

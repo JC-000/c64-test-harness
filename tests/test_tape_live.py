@@ -5,7 +5,7 @@ passed each time, no skips. An Ultimate 64 Elite (about 162 s each), on a
 work-in-progress firmware build carrying the fix from
 GideonZ/1541ultimate#1167, loaded into RAM for the run. A C64 Ultimate
 (about 145 s each, under the DeviceLock, against its SD volume), on the
-head of that pull request (commit 2e9ef87fb), unmodified, loaded into RAM
+head of that pull request, unmodified, loaded into RAM
 with nothing flashed: a development build, not released C64 Ultimate
 firmware. (``docs/tape.md`` calls that board "Ultimate 64-II" where it
 records the product name a build without the ``COMMODORE`` define

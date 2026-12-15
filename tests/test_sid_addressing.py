@@ -5,7 +5,7 @@ about what the firmware *does* with these values are marked U in the
 task report and are covered by ``tests/test_sid_addressing_live.py``.
 
 Firmware references (Ultimate 3.15 pre-release tree,
-``~/Documents/1541u-315preview``):
+a local checkout):
 
 - ``software/u64/u64_config.cc:392-400`` — ``u64_sid_detection_cfg``
 - ``software/u64/u64_config.cc:403-413`` — ``u64_sid_addressing_cfg``

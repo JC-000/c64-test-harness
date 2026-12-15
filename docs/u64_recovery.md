@@ -246,11 +246,11 @@ transport it is also the only route that avoids a leak — leak
 
 The large POST form itself carries an unresolved question
 ([#231](https://github.com/JC-000/c64-test-harness/issues/231)). A 47,103-byte
-single-call write at `$0801` on the U64E (fork build
-`71480a9d`), with the machine running from `READY.`, read back
+single-call write at `$0801` on the U64E (a 3.15
+development build of 2026-09), with the machine running from `READY.`, read back
 with exactly one wrong byte in both of n=2 trials, at offsets 2715 and
 3181. The same bytes written in 84-byte chunks were byte-exact 2/2. A
-controlled re-run on the U64E at `4011c97c` (range `$0801-$9FFF`, single
+controlled re-run on the U64E on another 3.15 development build (range `$0801-$9FFF`, single
 POST, 25 trials into a sentinel bed) found 0/50 corrupted writes, 25
 payload and 25 bed, with the CPU paused. With the CPU running, the
 payloads were 0/25 corrupted, but one bed write showed 2 bad bytes just

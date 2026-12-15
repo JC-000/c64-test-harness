@@ -108,7 +108,7 @@ def make_image(tmp_path: Path, *, kind: str = "silent", ext: str = ".ue2",
 
 
 #: What official C64U 1.1.0 answers on /v1/info: no git_commit_hash
-#: (routes.cc:129-145 at 7b628eb1), product from the COMMODORE build.
+#: (routes.cc:129-145 at 1.1.0), product from the COMMODORE build.
 OFFICIAL_INFO = {"product": "C64 Ultimate", "firmware_version": "1.1.0", "fpga_version": "122",
                  "core_version": "1.49", "hostname": "C64-Ultimate", "unique_id": UID}
 
@@ -480,7 +480,7 @@ def test_an_image_with_only_some_prompts_is_not_an_updater(rig, held, tmp_path, 
 
 
 def test_the_marker_with_all_three_prompts_is_a_prompting_image(rig, held, tmp_path):
-    # Non-SILENT bench builds print the marker too (update_u64ii.cc:117 at 7b15448a7).
+    # Non-SILENT bench builds print the marker too (update_u64ii.cc:117 at the bench 3.15a build).
     content = record(LOAD, body(MARKER, *PROMPTS), LOAD)
     rec = rig.run(make_image(tmp_path, kind="dev", content=content))
     assert rec.image_silent is False and rec.reset_configuration_answer == "YES"
@@ -560,7 +560,7 @@ def test_the_real_official_image_is_accepted_as_official(rig, held):
 def test_an_image_without_the_hash_field_cannot_be_dev_or_silent(rig, held, tmp_path,
                                                                  kind, strings):
     # Official 1.1.0 has the prompts but no git_commit_hash in its /v1/info
-    # (routes.cc:129-145 at 7b628eb1), so the string is absent from the image.
+    # (routes.cc:129-145 at 1.1.0), so the string is absent from the image.
     # As kind="dev" the operator would be told YES, which turns REST, FTP and
     # telnet off on 1.1.0, and the hash could never verify anyway.
     content = record(LOAD, body(*strings, with_hash_field=False), LOAD)
