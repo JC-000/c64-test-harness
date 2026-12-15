@@ -204,6 +204,29 @@ def unswapped(client: Ultimate64Client) -> None:
         )
 
 
+def _require_menu_closed(client: Ultimate64Client) -> None:
+    """Fail, naming the reason, when the Ultimate menu is open (#611).
+
+    By source (``route_input.cc``) keyboard events go to the menu while it
+    is open, so a tapped RETURN could pick a menu item.  ``None`` from
+    ``get_menu_screen`` is the route's own 404, the closed state.
+    """
+    screen = client.get_menu_screen()
+    if screen is not None:
+        pytest.fail(
+            "the Ultimate menu is open: keyboard events would go to the menu, "
+            "not to the C64 (a tapped RETURN could select a menu item); close "
+            "the menu before running the keyboard tests"
+        )
+
+
+@pytest.fixture
+def menu_closed(released: Ultimate64Client) -> Ultimate64Client:
+    """``released`` plus the menu-closed precondition for keyboard tests."""
+    _require_menu_closed(released)
+    return released
+
+
 def _other(port: int) -> int:
     return 2 if port == 1 else 1
 
@@ -314,15 +337,16 @@ def test_fire2_and_fire3_pull_their_pot_lines(
 
 
 # ------------------------------------------------------------------ keyboard
-def test_a_held_key_shows_in_the_state_until_released(released: Ultimate64Client) -> None:
+def test_a_held_key_shows_in_the_state_until_released(menu_closed: Ultimate64Client) -> None:
     """State only: nothing here reads the matrix."""
+    released = menu_closed
     assert released.keyboard_press("left_shift")["keyboard"]["inputs"] == ["left_shift"]
     assert released.get_input_state()["keyboard"]["inputs"] == ["left_shift"]
     assert released.keyboard_release("left_shift")["keyboard"]["inputs"] == []
     assert released.get_input_state()["keyboard"]["inputs"] == []
 
 
-def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -> None:
+def test_tapped_keys_are_typed_at_the_basic_prompt(menu_closed: Ultimate64Client) -> None:
     """Resets to BASIC, taps a word one key at a time and reads the screen.
 
     The screen is blanked before the reset (spaces over screen RAM with
@@ -336,6 +360,7 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -
     REST memory read stops the 6510 (#573), and the taps are being scanned
     by it.
     """
+    released = menu_closed
     transport = Ultimate64Transport(host=_HOST, client=released)
     write_bytes(transport, _SCREEN_BASE, b"\x20" * _SCREEN_CELLS)
     released.reset()
@@ -343,6 +368,7 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(released: Ultimate64Client) -
         transport, "READY.", timeout=25.0, poll_interval=0.5, verbose=False
     ), "BASIC did not come up after the reset"
     time.sleep(_BASIC_SETTLE_SECONDS)
+    _require_menu_closed(released)
     released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
     time.sleep(_TYPING_SECONDS)
     grid = wait_for_text(
