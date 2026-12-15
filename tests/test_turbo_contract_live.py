@@ -93,22 +93,37 @@ _DISPUTED_MHZ = (5, 64)
 def _profile_for(client: Ultimate64Client) -> tuple[str, int, int]:
     """Resolve (product, native_mhz, foreign_mhz) from the probed presets.
 
-    Skips when the presets cannot be read or the device offers every disputed
-    speed (nothing is foreign to it).
+    Skips when the presets cannot be read.  Fails (does not skip) when the
+    device offers every disputed speed: the generations disagree on 5 and 64,
+    so a preset list holding both means the probe regressed to the
+    cross-generation superset (or the device grew both), and skipping would
+    hide it.
     """
     info = client.get_info()
     product = str(info.get("product", ""))
     presets = _cpu_speed_presets(client)
     if presets is None:
         pytest.skip(f"CPU Speed presets not probeable — get_info()={info!r}")
-    offered = {cpu_speed_enum(m) for m in (_NATIVE_MHZ, *_DISPUTED_MHZ)} & set(presets)
-    assert cpu_speed_enum(_NATIVE_MHZ) in offered, (
+    assert cpu_speed_enum(_NATIVE_MHZ) in presets, (
         f"device does not offer {_NATIVE_MHZ} MHz; presets={presets!r}"
     )
     foreign = [m for m in _DISPUTED_MHZ if cpu_speed_enum(m) not in presets]
     if not foreign:
-        pytest.skip(f"device offers every disputed speed; presets={presets!r}")
+        pytest.fail(
+            f"device offers every disputed speed {_DISPUTED_MHZ}; "
+            f"presets={presets!r}"
+        )
     return product, _NATIVE_MHZ, foreign[0]
+
+
+def _record_profile(client, record_property, product, native, foreign) -> None:
+    """Record and print the probed preset list and the chosen speeds."""
+    presets = _cpu_speed_presets(client)
+    record_property("product", product)
+    record_property("presets", repr(presets))
+    record_property("native_mhz", native)
+    record_property("foreign_mhz", foreign)
+    print(f"CPU Speed presets={presets!r} native={native} MHz foreign={foreign} MHz")
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +168,7 @@ def test_turbo_contract_smoke(client: Ultimate64Client) -> None:
     """
     product, native, foreign = _profile_for(client)
     assert product and native != foreign
+    print(f"CPU Speed presets={_cpu_speed_presets(client)!r} native={native} foreign={foreign}")
 
     mhz = get_turbo_mhz(client)
     assert mhz is None or isinstance(mhz, int)
@@ -179,9 +195,7 @@ def test_foreign_speed_contract(
     turning a firmware quirk into a red build.
     """
     product, native, foreign = _profile_for(client)
-    record_property("product", product)
-    record_property("native_mhz", native)
-    record_property("foreign_mhz", foreign)
+    _record_profile(client, record_property, product, native, foreign)
 
     native_enum = cpu_speed_enum(native)
     foreign_enum = cpu_speed_enum(foreign)
@@ -243,7 +257,9 @@ def test_foreign_speed_contract(
 
         # (c) Raw firmware probe — bypasses the helper's local validation
         #     (PUTs the foreign enum directly) so the empirical firmware
-        #     observation this test exists for is still gathered.
+        #     observation this test exists for is still gathered.  Step (b)
+        #     cannot reach the wire when the preset probe is conclusive, so
+        #     this is the step that measures the firmware's own HTTP 400.
         try:
             client.set_config_item(
                 CAT_U64_SPECIFIC, "CPU Speed", foreign_enum
@@ -327,8 +343,7 @@ def test_native_speed_sweep(
     continues.
     """
     product, native, foreign = _profile_for(client)
-    record_property("product", product)
-    record_property("foreign_mhz", foreign)
+    _record_profile(client, record_property, product, native, foreign)
 
     sweep = sorted(mhz for mhz in CPU_SPEED_BY_MHZ if mhz != foreign)
     record_property("sweep", sweep)

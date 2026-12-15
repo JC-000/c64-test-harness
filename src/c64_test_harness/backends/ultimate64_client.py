@@ -2571,8 +2571,15 @@ class Ultimate64Client:
         (``readmem_rejects_zero_length``), replacing the ``None`` that the
         version string leaves on the Ultimate 3.15 line.  A transport
         failure propagates; it says nothing about the firmware.
+
+        When the client's grade is unknown (``firmware_version`` is
+        ``None``: the construct-time probe failed) the observed value is
+        returned but **not** cached, because a later re-probe rebuilds the
+        grade and would drop it.  The grade is re-read just before the
+        store, so a re-probe that lands during the request is not
+        overwritten with a stale snapshot.
         """
-        caps = self.capabilities
+        self.capabilities  # make sure a grade exists before the request
         try:
             self._request(
                 "GET", "/v1/machine:readmem",
@@ -2587,7 +2594,11 @@ class Ultimate64Client:
             else:
                 result = None
         if result is not None:
-            self._capabilities = replace(caps, readmem_rejects_zero_length=result)
+            current = self.cached_capabilities
+            if current is not None and current.firmware_version is not None:
+                self._capabilities = replace(
+                    current, readmem_rejects_zero_length=result
+                )
         return result
 
     #: Override for the raw-byte threshold above which :meth:`write_mem`

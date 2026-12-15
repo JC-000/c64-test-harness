@@ -31,7 +31,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     the length to `True` and a 2xx to `False`, and stores a conclusive answer in the
     cached grade. Anything else returns `None` and records nothing. Measured on an
     Ultimate 64 Elite and on C64 Ultimate hardware, both on a 3.15a development build
-    based on upstream master: HTTP 400 `Invalid length`.
+    based on upstream master: HTTP 400 `Invalid length` (n=1 per device, 2026-12-14/15,
+    unpaired; not repeated). An unknown grade (`firmware_version` `None`) is not
+    written onto: the value is returned uncached.
   - *Who is affected:* nobody by default; no grade changes unless the method is called.
     `uci_socket_read_multiblock` and `uci_sockets_close_on_reset` stay `None` on every
     Ultimate 3.15+ grade (the version string cannot tell, and their probes need the

@@ -327,33 +327,43 @@ def test_the_in_client_scan_ignores_stores_accessors_and_prose(body):
 
 
 # ------------------------------------------------ readmem zero-length probe
-class _HTTPErr(Exception):
-    pass
+_V315 = b'{"firmware_version": "3.15a", "product": "Ultimate 64-II"}'
+_V110 = b'{"firmware_version": "1.1.0", "product": "C64 Ultimate"}'
 
 
-def _probe_client(readmem_reply):
-    """A client on a 3.15 grade whose readmem answers *readmem_reply*.
+def _probe_client(readmem_reply, info_body=_V315, on_readmem=None):
+    """A client whose readmem answers *readmem_reply* and whose info is *info_body*.
 
-    *readmem_reply* is ``(status, body)``; non-2xx raises ``HTTPError``.
-    Returns ``(client, seen_urls)``.
+    *readmem_reply* is ``(status, body)``, non-2xx raises ``HTTPError``, or
+    an exception instance to raise.  *info_body* ``None`` makes ``/v1/info``
+    fail.  *on_readmem* runs when readmem is requested (before the reply).
+    Returns ``(client, seen_requests, urlopen_mock)``.
     """
     import io
     import urllib.error
 
-    seen: list[str] = []
+    seen: list = []
 
     def _fake(req, timeout=None):
-        seen.append(req.full_url)
+        seen.append(req)
         if "readmem" in req.full_url:
+            if on_readmem is not None:
+                on_readmem()
+            if isinstance(readmem_reply, BaseException):
+                raise readmem_reply
             status, body = readmem_reply
             if status >= 300:
                 raise urllib.error.HTTPError(
                     req.full_url, status, "x", {}, io.BytesIO(body)
                 )
             return _Resp(body)
-        return _Resp(b'{"firmware_version": "3.15a", "product": "Ultimate 64-II"}')
+        if info_body is None:
+            raise urllib.error.URLError("no route")
+        return _Resp(info_body)
 
-    client = Ultimate64Client("probe.invalid", write_mem_query_threshold=48)
+    client = Ultimate64Client(
+        "probe.invalid", write_mem_query_threshold=48, warn_unlocked=False
+    )
     return client, seen, MagicMock(side_effect=_fake)
 
 
@@ -364,13 +374,74 @@ def _probe_client(readmem_reply):
         ((200, b""), False),
         ((400, b"Invalid address"), None),
         ((500, b"boom"), None),
+        ((500, b"bad length"), None),  # a body naming the length is not enough
     ],
 )
 def test_probe_readmem_zero_length_reaches_the_wire_and_records(reply, expected):
     client, seen, urlopen = _probe_client(reply)
     with patch("urllib.request.urlopen", urlopen):
         assert client.probe_readmem_zero_length() is expected
-    assert any("readmem" in u and "length=0" in u for u in seen)
-    assert client.cached_capabilities.readmem_rejects_zero_length is expected
+    reqs = [r for r in seen if "readmem" in r.full_url]
+    assert len(reqs) == 1
+    req = reqs[0]
+    assert req.get_method() == "GET" and req.data is None  # bodyless: no /Temp cost
+    assert "address=0400" in req.full_url and "length=0" in req.full_url
+    assert client.cached_capabilities.readmem_rejects_zero_length is expected or (
+        expected is None
+    )
     # the other within-version fields stay unknown: only this probe ran
     assert client.cached_capabilities.uci_socket_read_multiblock is None
+
+
+@pytest.mark.parametrize("reply", [(400, b"Invalid address"), (500, b"boom")])
+def test_an_inconclusive_answer_leaves_a_known_value_alone(reply):
+    # On a 1.1.0 grade the default is False, not None: an "always record"
+    # implementation would overwrite it with None.
+    client, _seen, urlopen = _probe_client(reply, info_body=_V110)
+    with patch("urllib.request.urlopen", urlopen):
+        assert client.capabilities.readmem_rejects_zero_length is False
+        assert client.probe_readmem_zero_length() is None
+    assert client.cached_capabilities.readmem_rejects_zero_length is False
+
+
+def test_a_transport_timeout_propagates_and_records_nothing():
+    import socket
+
+    from c64_test_harness.backends.ultimate64_client import Ultimate64TimeoutError
+
+    client, _seen, urlopen = _probe_client(socket.timeout("slow"), info_body=_V110)
+    with patch("urllib.request.urlopen", urlopen):
+        with pytest.raises(Ultimate64TimeoutError):
+            client.probe_readmem_zero_length()
+    assert client.cached_capabilities.readmem_rejects_zero_length is False
+
+
+def test_an_unknown_grade_is_not_written_onto(caplog):
+    # Construct-time probe failed: firmware_version None.  A later re-probe
+    # rebuilds the grade, so recording onto it would be lost; the observed
+    # value is returned, nothing is cached.
+    client, _seen, urlopen = _probe_client((400, b"Invalid length"), info_body=None)
+    with patch("urllib.request.urlopen", urlopen):
+        assert client.probe_readmem_zero_length() is True
+    cached = client.cached_capabilities
+    assert cached.firmware_version is None
+    assert cached.readmem_rejects_zero_length is not True
+
+
+def test_a_reprobe_during_the_request_is_not_overwritten():
+    holder: dict = {}
+
+    def _swap():
+        holder["client"]._capabilities = DeviceCapabilities.from_info(
+            {"firmware_version": "3.16", "product": "Reprobed"}
+        )
+
+    client, _seen, urlopen = _probe_client(
+        (400, b"Invalid length"), on_readmem=_swap
+    )
+    holder["client"] = client
+    with patch("urllib.request.urlopen", urlopen):
+        assert client.probe_readmem_zero_length() is True
+    cached = client.cached_capabilities
+    assert cached.product == "Reprobed"  # the re-probed grade survived
+    assert cached.readmem_rejects_zero_length is True

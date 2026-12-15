@@ -15,7 +15,8 @@ contract, which covers config changes only (#333).  ``TestSocketReadCeiling``
 runs UCI routines -- RAM writes through ``transport.write_memory`` and a typed
 ``SYS`` -- which #333 allows on ``U64_HOST`` alone.  It writes no config: it
 skips unless ``Command Interface`` is already Enabled, and it runs only on a
-post-safe Ultimate-line device (any bench device on a 3.15a build), never stock 1.1.0.
+post-safe Ultimate-line device (generation ``ultimate`` and ``writemem_post_safe``
+true on the firmware grade), never stock 1.1.0.
 
 What each probe distinguishes
 -----------------------------
@@ -291,7 +292,9 @@ class TestSocketLifetime:
 
     So a handle does not outlive a C64 reset, and the reset that
     ``_execute_uci_routine`` issues after a routine timeout (#313) ends every
-    socket the caller held.  Runs on any post-safe Ultimate-line device, the
+    socket the caller held.  Keys on ``writemem_post_safe``, a proxy for the
+    firmware line (``uci_sockets_close_on_reset`` is ``None`` there, so it
+    cannot be the key).  Runs on any post-safe Ultimate-line device, the
     C64 Ultimate hardware on a 3.15a build included; stock 1.1.0 is not probed.
     """
 
@@ -311,9 +314,14 @@ class TestSocketLifetime:
 
         caps = client.capabilities
         if caps.generation != "ultimate" or not caps.writemem_post_safe:
+            # writemem_post_safe is a proxy for the firmware line: the field
+            # that is the real cause, uci_sockets_close_on_reset, is None on
+            # this firmware (the version string cannot tell), so the test
+            # keys on the grade and measures the behaviour itself.
             pytest.skip(
-                f"needs a post-safe Ultimate-line device: {caps.generation} "
-                f"fw {caps.firmware_version}"
+                f"needs a post-safe Ultimate-line device (proxy for the "
+                f"firmware line; uci_sockets_close_on_reset is not graded): "
+                f"{caps.generation} fw {caps.firmware_version}"
             )
         plan = read_restore_defaults(client, {_UCI_CATEGORY: [_UCI_ITEM]})
         transport = Ultimate64Transport(host=_HOST or "", client=client)
