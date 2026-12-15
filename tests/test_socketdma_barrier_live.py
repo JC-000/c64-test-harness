@@ -5,14 +5,17 @@ barrier that finishes each bulk write failed "intermittently" with
 ``connection closed by peer``, and a caller could not tell "DMA not
 applied" from "applied, ack lost".
 
-What it is (firmware ``software/network/socket_dma.cc``, same at v3.15
-and on the U64E's fork builds): the accepted TCP/64 socket gets
-``SO_RCVTIMEO = 1 s`` and the command loop ``break``s -- closing the
-socket -- on the first ``recv`` that returns ``<= 0``.  A client that
-reuses one connection across writes therefore loses the first command
-after any idle gap of a second or more: the ``DMAWRITE`` is accepted by
-the host kernel, never read by the device, and the ``IDENTIFY`` that
-follows reads EOF.
+What it was on the build measured then (firmware ``socket_dma.cc``, a
+3.15 build, 2026-09-05): the accepted TCP/64 socket got ``SO_RCVTIMEO =
+1 s`` and the command loop ``break``s -- closing the socket -- on the
+first ``recv`` that returns ``<= 0``.  A client that reuses one connection
+across writes then loses the first command after any idle gap of a second
+or more: the ``DMAWRITE`` is accepted by the host kernel, never read by the
+device, and the ``IDENTIFY`` that follows reads EOF.  Two 3.15a development
+builds did not close an idle connection at any gap tried up to 40 s (#647),
+so whether the device closes is a property of the build, not of the line,
+and **these tests do not assert it**; they assert what the client guarantees
+on any firmware.
 
 Measured on the U64E (U64E fw 3.15, build B, 2026-09-05, lock held,
 scratchpad ``exp223.py``):
@@ -29,7 +32,7 @@ arm (interleaved, 25 writes of 4 KiB)  barrier fail  failed write's DMA applied
 Raw client, IDENTIFY - sleep - IDENTIFY, n=3 per gap: 0.30/0.60/0.90 s
 3/3 ok; 1.00/1.10/1.30/2.00 s 0/3 (closed by peer).  Writing the same
 4 KiB twice through the fast path read back identical 3/3 (re-sending
-is idempotent).  So it is the idle gap, not load, and not a lost ack.
+is idempotent).
 
 The fix: :class:`SocketDMAClient` reopens a connection idle for
 :data:`IDLE_RECONNECT_SECONDS` (0.8 s) before the next command, and the
@@ -52,6 +55,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import time
 
 import pytest
@@ -78,7 +82,7 @@ requires_mutate = pytest.mark.skipif(
     not _ALLOW_MUTATE, reason="U64_ALLOW_MUTATE not set -- skipping RAM-writing test"
 )
 
-#: Longer than the firmware's 1 s idle timer, with margin for scheduling.
+#: Longer than IDLE_RECONNECT_SECONDS and the 1 s timer some builds set.
 IDLE_GAP = 1.5
 #: Comfortably inside it.
 SHORT_GAP = 0.3
@@ -125,18 +129,8 @@ def _pattern(seed: int) -> bytes:
 
 
 # --------------------------------------------------------------------------- #
-# Firmware fact                                                               #
+# Control                                                                     #
 # --------------------------------------------------------------------------- #
-
-
-def test_firmware_closes_a_connection_idle_for_a_second(dma_available) -> None:
-    """Pin the mechanism: with the client's reconnect disabled, the first
-    command after a > 1 s gap finds the socket closed by the device."""
-    with SocketDMAClient(host=_HOST, password=_PW, idle_reconnect=None) as c:
-        c.identify()
-        time.sleep(IDLE_GAP)
-        with pytest.raises(Ultimate64Error, match="closed by peer"):
-            c.identify()
 
 
 def test_short_gap_keeps_the_connection(dma_available) -> None:
@@ -152,10 +146,13 @@ def test_short_gap_keeps_the_connection(dma_available) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_client_reconnects_across_an_idle_gap(dma_available) -> None:
+@pytest.mark.parametrize("gap", [IDLE_RECONNECT_SECONDS + 0.2, IDLE_GAP, 3.0])
+def test_client_reconnects_across_an_idle_gap(dma_available, gap: float) -> None:
+    """A command after a gap longer than ``IDLE_RECONNECT_SECONDS`` succeeds
+    on a reopened connection, whether or not this firmware closes idle ones."""
     with SocketDMAClient(host=_HOST, password=_PW) as c:
         first = c.identify()
-        time.sleep(IDLE_GAP)
+        time.sleep(gap)
         second = c.identify()
         assert second == first
         assert c.idle_reconnects == 1
@@ -217,20 +214,44 @@ def test_transport_retry_recovers_a_dropped_connection(
     transport: Ultimate64Transport, client: Ultimate64Client,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Defence in depth: with the client's idle reconnect switched off the
-    device drops the reused socket, the first attempt's barrier fails,
-    and the transport's single retry on a fresh connection still lands
-    the write without REST."""
+    """The one retry on a fresh connection works on any firmware: the
+    reused socket is shut down from this side (what a device-side close
+    looks like to the client), so the first attempt fails and the single
+    retry still lands the write without REST."""
     rest_calls = _count_rest_writes(transport)
     a, b = _pattern(0x33), _pattern(0x44)
     transport.write_memory(ADDR, a)
     sock_client = transport._socket_dma_client
-    assert sock_client is not None
-    sock_client._idle_reconnect = None      # re-create the pre-fix client
-    time.sleep(IDLE_GAP)
+    assert sock_client is not None and sock_client._sock is not None
+    sock_client._sock.shutdown(socket.SHUT_RDWR)
     with caplog.at_level(logging.WARNING, logger="c64_test_harness"):
         transport.write_memory(ADDR, b)
     assert client.read_mem(ADDR, SIZE) == b
     assert rest_calls[0] == 0, "fell back to REST"
     assert any("retrying once" in r.message for r in caplog.records), \
         [r.message for r in caplog.records]
+
+
+@requires_mutate
+def test_write_after_idle_with_reconnect_off_lands_without_rest(
+    transport: Ultimate64Transport, client: Ultimate64Client,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With the client's idle reconnect off, a write after a long gap lands
+    without REST either way: on a build that keeps the connection it just
+    works, on one that closes it the transport's retry covers it (a barrier
+    failure is then always followed by the retry)."""
+    rest_calls = _count_rest_writes(transport)
+    a, b = _pattern(0x55), _pattern(0x66)
+    transport.write_memory(ADDR, a)
+    sock_client = transport._socket_dma_client
+    assert sock_client is not None
+    sock_client._idle_reconnect = None
+    time.sleep(IDLE_GAP)
+    with caplog.at_level(logging.WARNING, logger="c64_test_harness"):
+        transport.write_memory(ADDR, b)
+    assert client.read_mem(ADDR, SIZE) == b
+    assert rest_calls[0] == 0, "fell back to REST"
+    msgs = [r.message for r in caplog.records]
+    if any("barrier" in m.lower() or "closed by peer" in m for m in msgs):
+        assert any("retrying once" in m for m in msgs), msgs

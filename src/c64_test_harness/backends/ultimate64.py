@@ -19,6 +19,7 @@ import logging
 import socket
 import time
 
+from .._rom_shadow import _readable_tail_span
 from .hardware import HardwareTransportBase
 from .u64_socket_dma import SocketDMAClient
 from .u64_video_capture import VIC_PALETTE, DEFAULT_VIDEO_PORT, VideoCapture
@@ -455,11 +456,25 @@ class Ultimate64Transport(HardwareTransportBase):
         # Post-barrier sanity check: the DMA has been applied, so the tail
         # must read back immediately; the short poll budget only covers REST
         # read latency jitter.
-        tail_len = min(16, len(data))
-        expected = data[len(data) - tail_len:]
+        # A host read under BASIC/KERNAL ROM or in the I/O window shows what
+        # the 6510's map shows there, not the RAM just written (#649), so
+        # only the last bytes that read back as RAM are compared.  A span
+        # with no such byte rests on the barrier alone.
+        plan = _readable_tail_span(addr, len(data))
+        if plan is None:
+            _log.info(
+                "SocketDMA write at %#06x (%d bytes): no byte of the span "
+                "reads back as RAM; read-back skipped, barrier accepted",
+                addr,
+                len(data),
+            )
+            return True
+        tail_off, tail_len = plan
+        tail_addr = addr + tail_off
+        expected = data[tail_off:tail_off + tail_len]
         deadline = time.monotonic() + self.socket_dma_verify_timeout
         while True:
-            actual = self._client.read_mem(addr + len(data) - tail_len, tail_len)
+            actual = self._client.read_mem(tail_addr, tail_len)
             if actual == expected:
                 return True
             if time.monotonic() >= deadline:

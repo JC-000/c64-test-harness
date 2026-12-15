@@ -31,6 +31,10 @@ What the mutating tests touch:
 
 * ``test_transport_fast_path_16k`` — writes a 16 KiB pattern to RAM at
   ``$4000`` and reads it back. RAM only; no config writes, no reset.
+* ``test_fast_path_write_ending_under_rom`` — writes 12 KiB at ``$9000``
+  (tail under BASIC ROM) and 8 KiB at ``$A000`` (wholly under it); both
+  must complete on the fast path without the REST fallback (#649).  The
+  readable ``$9000-$9FFF`` bytes are put back afterwards.  RAM only.
 * ``test_set_reu_c64u_contract`` — writes ``RAM Expansion Unit`` / ``REU
   Size`` in ``C64 and Cartridge Settings``, then restores exactly those two
   raw item values (never the ``Cartridge`` item). No flash write.
@@ -160,6 +164,59 @@ def test_socketdma_identify_smoke(client: Ultimate64Client) -> None:  # noqa: AR
 # --------------------------------------------------------------------------- #
 # SocketDMA fast write path (mutate)                                          #
 # --------------------------------------------------------------------------- #
+
+@requires_mutate
+def test_fast_path_write_ending_under_rom(
+    client: Ultimate64Client, caplog: pytest.LogCaptureFixture  # noqa: ARG001
+) -> None:
+    """A fast-path write whose tail lies under BASIC ROM, and one wholly
+    under it, finish on the fast path (#649).
+
+    A host read under ROM returns the ROM, so the transport verifies only
+    the last bytes that read back as RAM and accepts a fully shadowed span
+    on the barrier alone; it used to poll the ROM for 2 s and fall back to
+    REST.  Spans stay inside ``$0000-$FFFF`` and clear of ``$D000-$DFFF``.
+    """
+    import logging
+
+    transport = Ultimate64Transport(host=_HOST or "", password=_PW, timeout=30.0)
+    transport.socket_dma = True
+    transport.socket_dma_min_bytes = 1
+    rest_writes = [0]
+    real = transport.client.write_mem
+
+    def counting(a: int, d: bytes) -> None:
+        rest_writes[0] += 1
+        real(a, d)
+
+    transport.client.write_mem = counting  # type: ignore[method-assign]
+    saved = None
+    try:
+        transport.client.pause()
+        saved = transport.client.read_mem(0x9000, 0x1000)
+        for addr, size in ((0x9000, 0x3000), (0xA000, 0x2000)):
+            pattern = bytes(((i * 7) + 3) & 0xFF for i in range(size))
+            caplog.clear()
+            with caplog.at_level(logging.WARNING, logger="c64_test_harness"):
+                start = time.monotonic()
+                transport.write_memory(addr, pattern)
+                elapsed = time.monotonic() - start
+            assert rest_writes[0] == 0, f"{addr:#06x}: fell back to REST"
+            assert not [r.message for r in caplog.records if "SocketDMA" in r.message], \
+                [r.message for r in caplog.records]
+            assert elapsed < 1.5, f"{addr:#06x}: took {elapsed:.2f}s"
+            if addr == 0x9000:
+                readable = transport.read_memory(0x9000, 0x1000)
+                assert readable == pattern[:0x1000]
+    finally:
+        try:
+            if saved is not None:
+                real(0x9000, saved)
+            transport.client.resume()
+        except Exception:
+            pass
+        transport.close()
+
 
 @requires_mutate
 def test_transport_fast_path_16k(client: Ultimate64Client) -> None:  # noqa: ARG001
