@@ -154,18 +154,19 @@ _SCREEN_CELLS = 1000
 
 _PORTS = (1, 2)
 
-#: The mouse settings the expectations below were measured under (2026-12-15):
-#: ``Mouse Mode`` ``Mouse``, ``Mouse Sensitivity`` 8, ``Mouse Acceleration``
-#: ``Off``, ``Paddle Override`` ``Enabled``, all in ``U64 Specific Settings``.  A device with another value
-#: skips the movement tests rather than being changed.
+#: The mouse settings the expectations below were measured under (2026-12-15),
+#: as (category, item, expected): ``Mouse Mode`` ``Mouse``, ``Mouse
+#: Sensitivity`` 8 and ``Mouse Acceleration`` ``Off`` in ``U64 Specific
+#: Settings``; ``Paddle Override`` ``Enabled`` in ``SID Addressing`` (by
+#: source it enables the paddle/POT lines the mouse drives; with it Disabled
+#: the movement tests would fail misleadingly rather than skip).  A device
+#: with another value, or one that does not serve the item, skips the
+#: movement tests rather than being changed.
 _MOUSE_SETTINGS = (
-    ("Mouse Mode", "Mouse"),
-    ("Mouse Sensitivity", 8),
-    ("Mouse Acceleration", "Off"),
-    # By source this enables the paddle (POT) lines the mouse drives; the
-    # rows were taken with it Enabled, and with it Disabled the movement
-    # tests would fail misleadingly rather than skip.
-    ("Paddle Override", "Enabled"),
+    ("U64 Specific Settings", "Mouse Mode", "Mouse"),
+    ("U64 Specific Settings", "Mouse Sensitivity", 8),
+    ("U64 Specific Settings", "Mouse Acceleration", "Off"),
+    ("SID Addressing", "Paddle Override", "Enabled"),
 )
 
 #: How long to wait for the route's mouse queue to empty (20 ms per report).
@@ -428,11 +429,14 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(menu_closed: Ultimate64Client
 @pytest.fixture(scope="module")
 def mouse_settings(client: Ultimate64Client) -> None:
     """Skip movement tests unless the mouse settings are the measured ones."""
-    for item, expected in _MOUSE_SETTINGS:
+    for category, item, expected in _MOUSE_SETTINGS:
         try:
-            value = client.get_config_value(_SWAP_CATEGORY, item)
-        except Ultimate64Error:
-            return  # the device does not serve the item: nothing to compare
+            value = client.get_config_value(category, item)
+        except Ultimate64Error as exc:
+            pytest.skip(
+                f"{item} ({category}) is not served by this device ({exc}): "
+                f"the measured counts cannot be checked against its setting"
+            )
         if value != expected:
             pytest.skip(
                 f"{item} is {value!r}, not {expected!r}: the measured counts "
