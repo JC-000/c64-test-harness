@@ -68,6 +68,7 @@ from c64_test_harness import (
 from c64_test_harness.backends import device_lock as lock_mod
 from c64_test_harness.backends.device_lock import (
     UNLOCKED_NOTICE_PHRASE as _NOTICE_PHRASE,
+    device_key,
 )
 from c64_test_harness.backends.ultimate64_client import Ultimate64Client
 from c64_test_harness.backends.unified_manager import (
@@ -108,9 +109,13 @@ def _forget_host_warned() -> None:
 
     ``_reset_advisory_state`` also clears ``_PROCESS_HELD``, which would
     corrupt lock accounting for anything this process still holds.
+
+    The dedupe set is keyed by ``_device_lock_key`` (normalised and folded
+    through the device alias map), not by the address as given, so that is
+    the entry to drop (#643).
     """
     with lock_mod._PROCESS_HELD_GUARD:
-        lock_mod._UNLOCKED_WARNED.discard(NOTICE_HOST)
+        lock_mod._UNLOCKED_WARNED.discard(lock_mod._device_lock_key(NOTICE_HOST))
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +184,10 @@ def test_bare_client_warns_once_per_process(
     try:
         assert len(after_first) == 1, after_first
         assert str(device_lock_path(NOTICE_HOST)) in after_first[0]
-        assert NOTICE_HOST in after_first[0]
+        # The notice names the device by its lock key (the alias-folded
+        # one when an alias map lists this address), not by the address
+        # the caller typed (#643).
+        assert device_key(NOTICE_HOST) in after_first[0]
         assert after_second == after_first, (
             "second construction in the same process warned again; the "
             "once-per-process dedupe is broken"
