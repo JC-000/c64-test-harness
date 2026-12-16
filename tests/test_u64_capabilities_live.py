@@ -60,7 +60,6 @@ from c64_test_harness.uci_network import (
     _execute_uci_routine,
     _read_status_string,
     build_socket_read,
-    get_uci_enabled,
     uci_socket_close,
     uci_socket_read,
     uci_socket_write,
@@ -239,13 +238,16 @@ class TestSocketReadCeiling:
             restore_speed_defaults(client)
         assert got == datagram
 
-    def test_894_reads_whole_where_the_version_grades_multiblock_true(
+    def test_894_reads_whole_where_the_grade_is_multiblock_true(
         self, uci: Ultimate64Transport, client: Ultimate64Client
     ) -> None:
-        """The boundary check (#644): a string graded ``True`` from ``3.15a``
-        must really take 894, the length a build without #802 never drains."""
+        """The boundary check (#644): a grade of ``True`` -- from the
+        ``3.15a`` string, or recorded by an earlier whole read above 893 in
+        this class on a bare ``3.15`` -- must really take 894, the length a
+        build without #802 never drains.  Skips while the grade is not
+        ``True`` (the library refuses 894 then)."""
         if client.capabilities.uci_socket_read_multiblock is not True:
-            pytest.skip("grade is not True on this firmware string")
+            pytest.skip("grade is not True on this device")
         datagram = _pattern(894)
         assert _round_trip(uci, datagram, 894, turbo_safe=False) == datagram
 
@@ -334,8 +336,9 @@ class TestSocketLifetime:
     So a handle does not outlive a C64 reset, and the reset that
     ``_execute_uci_routine`` issues after a routine timeout (#313) ends every
     socket the caller held.  Keys on ``writemem_post_safe``, a proxy for the
-    firmware line (``uci_sockets_close_on_reset`` is ``None`` there, so it
-    cannot be the key).  Runs on any post-safe Ultimate-line device, the
+    firmware line (``uci_sockets_close_on_reset`` grades ``True`` from the
+    ``3.15a`` string but is ``None`` on a bare ``3.15``, so it cannot be
+    the key on every build).  Runs on any post-safe Ultimate-line device, the
     C64 Ultimate hardware on a 3.15a build included; stock 1.1.0 is not probed.
     """
 
@@ -356,12 +359,12 @@ class TestSocketLifetime:
         caps = client.capabilities
         if caps.generation != "ultimate" or not caps.writemem_post_safe:
             # writemem_post_safe is a proxy for the firmware line: the field
-            # that is the real cause, uci_sockets_close_on_reset, is None on
-            # this firmware (the version string cannot tell), so the test
-            # keys on the grade and measures the behaviour itself.
+            # that is the real cause, uci_sockets_close_on_reset, is None on a
+            # bare "3.15" (the string cannot tell), so the test keys on the
+            # grade and measures the behaviour itself.
             pytest.skip(
                 f"needs a post-safe Ultimate-line device (proxy for the "
-                f"firmware line; uci_sockets_close_on_reset is not graded): "
+                f"firmware line; uci_sockets_close_on_reset is not graded on every build): "
                 f"{caps.generation} fw {caps.firmware_version}"
             )
         plan = read_restore_defaults(client, {_UCI_CATEGORY: [_UCI_ITEM]})

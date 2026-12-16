@@ -1519,7 +1519,7 @@ uci_socket_write(transport, sock, b"GET / HTTP/1.0\r\n\r\n")
 data = uci_socket_read(transport, sock, max_len=893)   # above 253 drains every Data More block (#420)
 # Up to 1472 (NET_MAX_SOCKET_READ) needs firmware carrying upstream #802: above 893
 # raises ValueError before any write on a grade that rules it out or is missing
-# (the C64U on 1.1.0, an unprobed client), and 894 exactly on a bare "3.15" grade until a read above 894 has come back whole (#479, #644; a "3.15a" string grades True).
+# (the C64U on 1.1.0, an unprobed client), and 894 exactly on a bare "3.15" grade until a read above 893 has come back whole (#479, #644; a "3.15a" string grades True).
 uci_socket_close(transport, sock)
 ```
 

@@ -413,7 +413,7 @@ U64E_802 = DeviceCapabilities.from_info(
 def test_894_is_refused_on_a_3_15_grade_that_may_lack_802() -> None:
     """Safety (#479 round 3): a 3.15 build cut before #802 (c0fd6d70)
     still takes 894 in one 896-byte block that never drains.  ``from_info``
-    grades every 3.15 as ``None``, so 894 is refused there before any write;
+    grades the bare "3.15" as ``None``, so 894 is refused there before any write;
     895 and up draw ``82`` from a pre-#802 build and stay allowed."""
     assert U64E.uci_socket_read_multiblock is None
     t = _SimTransport(_datagram(894), caps=U64E, split=False)

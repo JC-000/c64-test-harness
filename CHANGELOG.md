@@ -102,9 +102,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `overrides=`.
   - *Who is affected:* `uci_socket_read(max_len=894)` is no longer refused on a `3.15a`
     device (it was refused on every 3.15 grade); on the bare `3.15` it is still refused
-    until a read above 894 has returned whole. A wrong `True` would let a read of 894
+    until a read above 893 has returned whole. A wrong `True` would let a read of 894
     reach a build without #802, where the 896-byte reply buffer fills exactly, is never
-    reported drained, and the routine spins until the timeout reset. Code that expected
+    reported drained, and the routine spins until the timeout reset (source-read only, `network_target.cc` and `command_protocol.vhd`; never measured, and what the device does after that reset is unmeasured). Code that expected
     `None` from these fields on a `3.15a` device now sees `True`.
 
 - **`extract_reu_contents` raises `REUExtractUnstableError` on a staging window that changes during the extract (hardware).**

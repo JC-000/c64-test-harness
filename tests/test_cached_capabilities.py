@@ -456,6 +456,10 @@ def test_record_capability_stores_and_guards():
     assert client.cached_capabilities.uci_socket_read_multiblock is True
     with pytest.raises(ValueError):
         client.record_capability("writemem_post_safe", True)
+    for bad in (None, 1, "no"):
+        with pytest.raises(TypeError):
+            client.record_capability("uci_socket_read_multiblock", bad)
+    assert client.cached_capabilities.uci_socket_read_multiblock is True
 
 
 def test_record_capability_leaves_an_unknown_grade_alone():

@@ -441,7 +441,7 @@ source-read). So the helper raises `ValueError` before any write for
 the line, and both report `"3.15"`, so `uci_socket_read_multiblock` grades `None`).
 A build reporting `"3.15a"` or later grades `True` (the string was bumped after
 #802, dddd29b2; #644) and takes 894. On a `None` grade an override of `True` allows
-894, and so does a read above 894 that came back whole (the helper records `True`
+894, and so does a read above 893 that came back whole (the helper records `True`
 in the client's grade, and `False` on the `82` refusal below). 895 and up stay
 allowed on `None`: a 3.15 build without #802
 refuses them with `82,PARAMETER(S) OUT OF RANGE`, and the helper returns

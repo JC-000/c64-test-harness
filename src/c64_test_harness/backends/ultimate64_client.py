@@ -2708,7 +2708,8 @@ class Ultimate64Client:
 
         A conclusive answer is stored in the cached grade
         (``readmem_rejects_zero_length``), replacing the ``None`` that the
-        version string leaves on the Ultimate 3.15 line.  A transport
+        version string leaves on the bare ``3.15`` (from ``3.15a`` it is
+        already ``True``, and this overwrites it with what the device said).  A transport
         failure propagates; it says nothing about the firmware.
 
         When the client's grade is unknown (``firmware_version`` is
@@ -2744,7 +2745,7 @@ class Ultimate64Client:
         (``firmware_version`` ``None``: a later re-probe rebuilds the grade
         and would drop it).  The grade is read just before the store, so a
         re-probe that landed meanwhile is not overwritten with a snapshot.
-        Only the within-3.15 fields (``uci_socket_read_multiblock``,
+        A non-bool value raises ``TypeError``.  Only the within-3.15 fields (``uci_socket_read_multiblock``,
         ``uci_sockets_close_on_reset``, ``readmem_rejects_zero_length``) may
         be recorded; any other name raises ``ValueError``.
         """
@@ -2753,10 +2754,15 @@ class Ultimate64Client:
                 f"cannot record capability {name!r}; "
                 f"recordable: {list(_RECORDABLE_CAPABILITIES)}"
             )
+        if type(value) is not bool:
+            raise TypeError(
+                f"capability {name!r} must be recorded as True or False, "
+                f"got {value!r}"
+            )
         current = self.cached_capabilities
         if current is None or current.firmware_version is None:
             return False
-        self._capabilities = replace(current, **{name: bool(value)})
+        self._capabilities = replace(current, **{name: value})
         return True
 
     #: Override for the raw-byte threshold above which :meth:`write_mem`
