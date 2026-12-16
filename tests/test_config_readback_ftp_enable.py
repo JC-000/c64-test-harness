@@ -126,12 +126,14 @@ def locked(monkeypatch: pytest.MonkeyPatch):
         return True
 
     monkeypatch.setattr(gc_mod, "lock_held_for", held)
+    monkeypatch.setattr(gc_mod, "lock_owned_for", held)  # the gate needs an owned flock (#661)
     return seen
 
 
 @pytest.fixture
 def unlocked(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(gc_mod, "lock_held_for", lambda host: False)
+    monkeypatch.setattr(gc_mod, "lock_owned_for", lambda host: False)
 
 
 # ------------------------------------------------------- #545 set_config_item

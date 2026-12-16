@@ -193,11 +193,13 @@ class _FakeDevice:
 @pytest.fixture
 def locked(monkeypatch):
     monkeypatch.setattr(gc_mod, "lock_held_for", lambda host: True)
+    monkeypatch.setattr(gc_mod, "lock_owned_for", lambda host: True)  # the gate needs an owned flock (#661)
 
 
 @pytest.fixture
 def unlocked(monkeypatch):
     monkeypatch.setattr(gc_mod, "lock_held_for", lambda host: False)
+    monkeypatch.setattr(gc_mod, "lock_owned_for", lambda host: False)
 
 
 def _config_requests(dev) -> list:

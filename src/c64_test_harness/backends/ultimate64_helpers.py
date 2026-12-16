@@ -2028,12 +2028,14 @@ def enable_ftp_service(client: Ultimate64Client) -> bool:
     :raises Ultimate64Error: this process does not hold the DeviceLock.
     :raises Ultimate64ConfigVerifyError: the item did not read back enabled.
     """
-    if not client._temp_lock_held():
+    if not client._own_lock_held():
         raise Ultimate64Error(
             f"refusing to enable {_FTP_SERVICE_CATEGORY} > {_FTP_SERVICE_ITEM} "
             f"on {client.host}: this process does not hold the device's "
             "DeviceLock. Take it first, e.g. DeviceLock(host).acquire_or_raise("
-            "timeout=...), or run inside create_manager(backend='u64')."
+            "timeout=...), or run inside create_manager(backend='u64'). A hold "
+            "joined from a lock shell does not count here: this gate needs a "
+            "lock this process took itself."
         )
     current = client.get_config_value(_FTP_SERVICE_CATEGORY, _FTP_SERVICE_ITEM)
     if str(current).strip().casefold() == _FTP_SERVICE_ENABLED.casefold():

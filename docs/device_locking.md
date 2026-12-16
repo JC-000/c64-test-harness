@@ -575,7 +575,8 @@ functions (`tape_*`, #584), and `uci_control_command` (#594). Each asks
 `lock_shell_refusal(host)` (`backends/ultimate64_temp_gc.py`), which is
 `None` only when `lock_shell_holds(host)` is true. They ask before every
 FTP session and every telnet session, so a shell that drops the lock
-mid-run stops its child at the next one. A claim that does not hold, or a
+mid-run stops its child at the next one (a child that joined the shell's
+hold with `allow_nested` is asked the same way, below). A claim that does not hold, or a
 shell bound to another device, is refused as an unlocked process is:
 `Ultimate64StorageError`, `RemoteMenuLockError` or `UCILockError`, before any
 connection.
@@ -614,28 +615,49 @@ parent until the timeout, in the module-scoped live fixtures, in
 `allow_nested=True` that finds no in-process hold asks `lock_shell_holds`
 (the claim is verified, never trusted: the lockfile's live holder, after
 alias folding, is the PID in `C64U_LOCK_PID`, and that PID is an ancestor of
-this process) and, if it verifies, returns at once. Any other outcome
-(variable unset, another device, a dead pid, a holder that is not that pid,
-an ancestor that is not the holder, a non-ancestor holder, a `lock_dir` other
-than the default) changes nothing: the acquire queues exactly as before.
-Without `allow_nested` nothing changes. The check is made at acquire time
-only; if the shell releases or dies afterwards the joined holder is not told
-(the shell must keep the lock for as long as the child runs, as above).
+this process) and, if it verifies, joins. Any other outcome (variable unset,
+another device, a dead pid, a holder that is not that pid, an ancestor that
+is not the holder, a `lock_dir` other than the default, any error) changes
+nothing: the acquire queues exactly as before, and when `C64U_LOCK_PID` is
+set the refusal is logged at WARNING once per process and device, naming why.
+Without `allow_nested` nothing changes.
 
-A joined hold owns no flock: its `release` never unlocks, rewrites, touches
-or unlinks the lockfile and never starts or stops a heartbeat, and it does
-not advance the acquire epoch (the shell's hold is one continuous hold). It
-registers in the in-process hold registry, so `held_by_this_process`, the
-unlocked-client notice, the leak-prone refusal (#513) and the `/Temp`
-hygiene see the device as held. Hygiene in a joined hold: the shell's own
-release runs in another process and cannot see this process's ledger, so
-when the last joined reference in this process is released, this process
-runs its own release drain (the registered release callbacks), while the
-shell's flock is still held. The drain runs only if the claim still
-verifies at that moment; if the shell has gone or no longer holds the lock,
-the drain is skipped with a WARNING (running it would be unlocked). The
-ledger's budget and handover sweep behave as for any holder: the first
-attachment sweeps, because this process has never swept the device.
+What a joined child may and may not do:
+
+- **Joiners take turns.** Joining processes take an exclusive flock on
+  `<lockfile>.join` (the shell never does), with the acquire's timeout and
+  progress lines, taken at the first join in a process and dropped at its
+  last joined release. So `scripts/run_u64_parallel_locked.py` or xdist
+  inside a lock shell runs its children one at a time, as the per-test guard
+  does without a shell. Each first join advances the acquire epoch: for the
+  `/Temp` hygiene it is a handover, so the ledger sweeps before its next
+  attachment, exactly as between consecutive real holders; no other joiner
+  has an upload in flight while it does.
+- **Every lock question is re-verified.** A join is not a flock this process
+  owns and is not kept in the in-process registry as one:
+  `held_by_this_process`, `held_by_this_process_in_any_dir` (so
+  `lock_held_for`, and with it the storage, Remote Menu, tape and UCI gates
+  and the leak-prone `/Temp` refusal) answer a joined hold with a fresh
+  `lock_shell_holds`. A shell that has released, died, or lost the lock to
+  another process stops its child at the next question, as the #582
+  paragraph above says. An operation already in flight is not interrupted.
+  A real flock hold in the same process wins over a join.
+- **Flash and persistence gates refuse a join.** `flash_firmware` (and its
+  re-check during the flash), `save_config_item_to_flash`,
+  `save_time_zone_to_flash` and `enable_ftp_service` need a flock this
+  process took (`owned_by_this_process_in_any_dir`, `lock_owned_for`) and say
+  so. All the other gates (`storage_*`, Remote Menu, `read_wifi_ident`, tape,
+  `uci_control_command`, the `/Temp` hygiene, the client's identity check)
+  accept a freshly verified join.
+- **Hygiene.** The shell's own release runs in another process and cannot
+  see this process's ledger, so the last joined release in the process runs
+  this process's release drain (the registered release callbacks), while the
+  shell's flock is still held and only if the claim still verifies; if the
+  shell has gone the drain is skipped with a WARNING (it would run
+  unlocked). A child that crashes leaves its uploads for the next process
+  that sweeps.
+- **Joining happens at acquire time.** If the shell goes away mid-run, the
+  next lock question fails; nothing already running is stopped.
 
 **Outside a `DeviceLock` join, the `/Temp` hygiene does not accept a lock
 shell.** Its ledger, its handover sweep and its release drains belong to
@@ -646,7 +668,8 @@ plain `DeviceLock` or no lock at all) is refused every attachment-creating
 request (`Ultimate64TempHygieneError`), exactly as an unlocked process is.
 `flash_firmware`,
 `save_config_item_to_flash`, `save_time_zone_to_flash` and
-`enable_ftp_service` also still need the lock held by this process.
+`enable_ftp_service` need a lock this process took itself; a lock shell's
+hold does not count, joined or not.
 
 `scripts/volatile_load.py`'s session takes the lock in this process (or leaves it to a verified lock
 shell), so the storage helpers, the Remote Menu driver and the bench scripts called in its

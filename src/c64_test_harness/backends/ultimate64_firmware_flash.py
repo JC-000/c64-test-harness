@@ -146,7 +146,7 @@ from .ultimate64_storage import (
     storage_put_file,
     storage_put_rom,
 )
-from .ultimate64_temp_gc import lock_held_for, lock_shell_refusal
+from .ultimate64_temp_gc import lock_held_for, lock_owned_for, lock_shell_refusal
 
 __all__ = [
     "FIRMWARE_IMAGE_KINDS",
@@ -729,9 +729,10 @@ def _verify_identity(info: dict, run: _Run, exp: _Expect) -> None:
 
 
 def _require_lock(run: _Run) -> None:
-    if not lock_held_for(run.record.host):
+    if not lock_owned_for(run.record.host):
         raise run.fail(FirmwareFlashRefusedError,
-                       f"{run.record.host}'s DeviceLock is no longer held")
+                       f"{run.record.host}'s DeviceLock is no longer held by this process "
+                       "(a hold joined from a lock shell does not count)")
 
 
 def _settled_wifi(menu: Ultimate64RemoteMenu, timeout: float, poll: float) -> WifiStatus:
@@ -1018,10 +1019,11 @@ def _validate(image: FirmwareImage, roms: Sequence[RomImage], dry_run: bool,
               confirm: bool, reformat_flash_disk: Any, run: _Run) -> _Validated:
     """Step 1: every check that needs no traffic. The lock comes first."""
     host = run.record.host
-    if not lock_held_for(host):
+    if not lock_owned_for(host):
         raise run.fail(FirmwareFlashRefusedError,
                        f"this process does not hold {host}'s DeviceLock; hold it for the "
-                       "whole flash")
+                       "whole flash (a hold joined from a lock shell does not count: "
+                       "take the lock in this process)")
     if not dry_run and not confirm:
         raise run.fail(FirmwareFlashRefusedError,
                        "every updater ends by switching the machine off; pass "

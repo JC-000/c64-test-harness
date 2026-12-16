@@ -423,11 +423,13 @@ def save_time_zone_to_flash(
         the save verb was sent.
     :raises TimeZoneSaveVerifyError: the read-back differs.
     """
-    if not client._temp_lock_held():
+    if not client._own_lock_held():
         raise TimeZoneSaveRefusedError(
             f"refusing to save the time zone on {client.host}: this process does "
             "not hold the device's DeviceLock. Take it first, e.g. "
-            "DeviceLock(host).acquire_or_raise(timeout=...)"
+            "DeviceLock(host).acquire_or_raise(timeout=...). A hold joined "
+            "from a lock shell does not count here: this gate needs a lock "
+            "this process took itself"
         )
     if restart_from_flash is None or not callable(restart_from_flash):
         raise TimeZoneSaveRefusedError(

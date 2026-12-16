@@ -675,6 +675,21 @@ def lock_held_for(host: str) -> bool:
     return held_by_this_process_in_any_dir(host)
 
 
+def lock_owned_for(host: str) -> bool:
+    """Whether this process owns a flock on *host*'s ``DeviceLock`` (any lock dir).
+
+    The gate for flash and persistence operations (``flash_firmware``,
+    ``save_config_item_to_flash``, ``save_time_zone_to_flash``,
+    ``enable_ftp_service``): unlike :func:`lock_held_for` it does not count a
+    joined lock shell hold (#661), only a lock this process took itself.
+    """
+    try:
+        from .device_lock import owned_by_this_process_in_any_dir
+    except ImportError:  # pragma: no cover - only without fcntl
+        return False
+    return owned_by_this_process_in_any_dir(host)
+
+
 def lock_shell_refusal(host: str) -> str | None:
     """Why no lock shell covers this process on *host*; ``None`` when one does.
 

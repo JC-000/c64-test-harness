@@ -1,9 +1,10 @@
 """A ``DeviceLock(allow_nested=True)`` joins a verified lock shell's hold instead of queueing behind it (#661).
 
 Safety tests for ``DeviceLock``: a live module run as a child of a process that holds the device's lock
-must not queue behind its own parent, a claim that does not verify must still queue, and a joined hold
-must never release, unlink or rewrite what the shell owns. The cross-process tests use real processes
-and a temporary lock directory; nothing here reaches a device.
+must not queue behind its own parent, a claim that does not verify must still queue (and say so), a joined
+hold must never release, unlink or rewrite what the shell owns, it must be re-verified at every lock
+question, the flash and persistence gates must refuse it, and joiners must take turns. The cross-process
+tests use real processes and a temporary lock directory; nothing here reaches a device.
 """
 from __future__ import annotations
 
@@ -14,8 +15,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
+from unittest.mock import MagicMock
 
 from lock_shell_fake import SHELL_PID, fake_lock_shell
 
@@ -176,9 +179,13 @@ def test_no_env_still_queues(shell):
 
 def test_without_allow_nested_never_joins(lockdir, monkeypatch):
     fake_lock_shell(monkeypatch, HOST)
-    assert DeviceLock(HOST, heartbeat_interval=None).acquire(timeout=0.3) is True  # the fake holder is not a flock
-    # (no flock is really held, so this takes the real flock: the point is it did not register a shell join)
-    assert dl._SHELL_JOINED_KEYS == set()
+    # No flock is really held, so this takes the real flock: the point is it did not register a shell join.
+    lock = DeviceLock(HOST, heartbeat_interval=None)
+    try:
+        assert lock.acquire(timeout=0.3) is True
+        assert dl._SHELL_JOINS == {}
+    finally:
+        lock.release()
 
 
 def test_custom_lock_dir_never_joins(lockdir, tmp_path, monkeypatch):
@@ -186,7 +193,7 @@ def test_custom_lock_dir_never_joins(lockdir, tmp_path, monkeypatch):
     other = tmp_path / "elsewhere"
     other.mkdir()
     lock = DeviceLock(HOST, lock_dir=other, allow_nested=True, heartbeat_interval=None)
-    assert lock._join_lock_shell() is False
+    assert lock._join_lock_shell(1.0) is False
 
 
 class _Drain:
@@ -218,7 +225,7 @@ def test_joined_hold_is_seen_as_held_and_release_drains_once(lockdir, monkeypatc
     lock.release()
     assert len(d.calls) == 1
     assert not DeviceLock.held_by_this_process(HOST) and not lock.held
-    assert dl._SHELL_JOINED_KEYS == set()
+    assert dl._SHELL_JOINS == {} and dl._SHELL_JOIN_FDS == {}
     assert not device_lock_path(HOST).exists()  # never created or unlinked a lockfile
 
 
@@ -237,5 +244,272 @@ def test_release_skips_the_drain_when_the_shell_no_longer_holds_it(lockdir, monk
 def test_forged_claim_in_process_is_not_joined(lockdir, monkeypatch):
     fake_lock_shell(monkeypatch, HOST, ancestors=(100, 200))
     lock = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
-    assert lock._join_lock_shell() is False
+    assert lock._join_lock_shell(1.0) is False
     assert not DeviceLock.held_by_this_process(HOST)
+
+
+def test_unexpected_error_while_verifying_means_no_join_and_queue(lockdir, monkeypatch):
+    monkeypatch.setenv("C64U_LOCK_PID", str(SHELL_PID))
+    monkeypatch.setattr(dl, "lock_shell_holds", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    lock = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    assert lock._join_lock_shell(1.0) is False
+    assert dl._SHELL_JOINS == {} and not DeviceLock.held_by_this_process(HOST)
+
+
+def test_unverifiable_claim_is_warned_once_naming_why_and_queues(lockdir, monkeypatch, caplog):
+    fake_lock_shell(monkeypatch, HOST, ancestors=(100, 200))
+    lock = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    with caplog.at_level("WARNING", logger="c64_test_harness.backends.device_lock"):
+        assert lock._join_lock_shell(1.0) is False
+        assert lock._join_lock_shell(1.0) is False
+    msgs = [r.message for r in caplog.records if "does not verify" in r.message]
+    assert len(msgs) == 1 and "not an ancestor" in msgs[0]
+
+
+def test_two_threads_releasing_still_drain_exactly_once(lockdir, monkeypatch):
+    import threading
+
+    d = _Drain()
+    register_release_callback(HOST, d, "drain")
+    a = _joined(monkeypatch)
+    b = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    assert b.acquire(timeout=0.5)
+    gate = threading.Barrier(2)
+
+    def rel(lock):
+        gate.wait()
+        lock.release()
+
+    ts = [threading.Thread(target=rel, args=(x,)) for x in (a, b)]
+    [t.start() for t in ts]
+    [t.join(10) for t in ts]
+    assert len(d.calls) == 1
+
+
+# ---- A: a joined hold is re-verified at every lock question ------------------------------------------
+
+_JOINED_CHILD = textwrap.dedent(
+    """
+    import json, sys
+    from c64_test_harness.backends.device_lock import DeviceLock
+    from c64_test_harness.backends.ultimate64_temp_gc import lock_held_for, lock_owned_for, lock_shell_refusal
+    host = sys.argv[1]
+    lock = DeviceLock(host, allow_nested=True)
+    assert lock.acquire(timeout=20, progress_window=None)
+    def ask():
+        return {"held": lock_held_for(host), "owned": lock_owned_for(host),
+                "dl": DeviceLock.held_by_this_process(host), "refusal": lock_shell_refusal(host)}
+    print(json.dumps({"first": ask()}), flush=True)
+    sys.stdin.readline()
+    print(json.dumps({"second": ask()}), flush=True)
+    lock.release()
+    """
+)
+
+
+def _spawn_joiner(host=HOST, **env):
+    return subprocess.Popen([sys.executable, "-c", _JOINED_CHILD, host], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True,
+                            env=_env(C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=host, **env))
+
+
+def test_joined_child_is_refused_at_the_next_question_after_the_shell_lets_go(shell, lockdir):
+    child = _spawn_joiner()
+    try:
+        first = json.loads(child.stdout.readline())["first"]
+        assert first["held"] is True and first["dl"] is True and first["refusal"] is None
+        assert first["owned"] is False  # a join is never an owned flock
+        shell.release()  # the shell lets go ...
+        other = subprocess.Popen([sys.executable, "-c", _HOLDER, HOST], stdout=subprocess.PIPE, text=True, env=_env())
+        try:
+            assert other.stdout.readline().strip() == "held"  # ... and a third process takes the device
+            child.stdin.write("go\n")
+            child.stdin.flush()
+            second = json.loads(child.stdout.readline())["second"]
+        finally:
+            other.kill()
+            other.wait()
+        assert second["held"] is False and second["dl"] is False
+        assert second["refusal"] is not None and "does not hold the DeviceLock" in second["refusal"]
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_real_flock_hold_wins_over_a_join_entry(lockdir, monkeypatch):
+    key = str(device_lock_path(HOST))
+    monkeypatch.setitem(dl._SHELL_JOINS, key, 1)  # a join entry whose claim would not verify
+    lock = DeviceLock(HOST, heartbeat_interval=None)
+    assert lock.acquire(timeout=1)
+    try:
+        assert DeviceLock.held_by_this_process(HOST) and dl.held_by_this_process_in_any_dir(HOST)
+        assert dl.owned_by_this_process_in_any_dir(HOST)
+    finally:
+        lock.release()
+
+
+# ---- B: flash and persistence gates need a flock this process owns -------------------------------------
+
+
+def test_every_flash_and_persistence_gate_refuses_a_joined_hold(lockdir, monkeypatch):
+    from c64_test_harness.backends.ultimate64_client import Ultimate64Client
+    from c64_test_harness.backends.ultimate64_firmware_flash import (
+        FirmwareFlashRefusedError, flash_firmware)
+    from c64_test_harness.backends.ultimate64_flash import FlashSaveRefusedError, save_config_item_to_flash
+    from c64_test_harness.backends.ultimate64_helpers import enable_ftp_service
+    from c64_test_harness.backends.ultimate64_time import TimeZoneSaveRefusedError, save_time_zone_to_flash
+    from c64_test_harness.backends.ultimate64_client import Ultimate64Error
+
+    lock = _joined(monkeypatch)
+    try:
+        client = Ultimate64Client(HOST, warn_unlocked=False)
+        assert client._temp_lock_held() is True and client._own_lock_held() is False
+        with pytest.raises(FlashSaveRefusedError, match="joined from a lock shell"):
+            save_config_item_to_flash(client, "Cat", "Item", "v")
+        with pytest.raises(TimeZoneSaveRefusedError, match="joined from a lock shell"):
+            save_time_zone_to_flash(client, "Iceland", restart_from_flash=lambda: None)
+        with pytest.raises(Ultimate64Error, match="joined from a lock shell"):
+            enable_ftp_service(client)
+        with pytest.raises(FirmwareFlashRefusedError, match="joined from a lock shell"):
+            flash_firmware(HOST, MagicMock(), reformat_flash_disk=False, dry_run=True)
+    finally:
+        lock.release()
+
+
+def test_flash_gates_accept_a_lock_this_process_owns(lockdir):
+    from c64_test_harness.backends.ultimate64_client import Ultimate64Client
+
+    lock = DeviceLock(HOST, heartbeat_interval=None)
+    assert lock.acquire(timeout=1)
+    try:
+        assert Ultimate64Client(HOST, warn_unlocked=False)._own_lock_held() is True
+    finally:
+        lock.release()
+
+
+# ---- C: joiners take turns -------------------------------------------------------------------------------
+
+_TURN_CHILD = textwrap.dedent(
+    """
+    import sys, time, os
+    from c64_test_harness.backends.device_lock import DeviceLock
+    host, mark = sys.argv[1], sys.argv[2]
+    lock = DeviceLock(host, allow_nested=True)
+    assert lock.acquire(timeout=40, progress_window=None)
+    open(mark + ".in." + str(os.getpid()), "w").close()
+    time.sleep(1.0)
+    n_in = len([f for f in os.listdir(os.path.dirname(mark)) if ".in." in f])
+    n_out = len([f for f in os.listdir(os.path.dirname(mark)) if ".out." in f])
+    print(n_in - n_out, flush=True)   # how many held at once, counting me
+    open(mark + ".out." + str(os.getpid()), "w").close()
+    lock.release()
+    """
+)
+
+
+def test_sibling_joiners_hold_one_at_a_time(shell, tmp_path):
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    kids = [subprocess.Popen([sys.executable, "-c", _TURN_CHILD, HOST, str(marks / "m")],
+                             stdout=subprocess.PIPE, text=True,
+                             env=_env(C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST))
+            for _ in range(3)]
+    try:
+        outs = [int(k.communicate(timeout=90)[0].strip()) for k in kids]
+    finally:
+        for k in kids:
+            if k.poll() is None:
+                k.kill()
+                k.wait()
+    assert outs == [1, 1, 1], outs
+
+
+def test_second_joiner_times_out_while_the_first_holds(shell):
+    first = _spawn_joiner()
+    try:
+        assert "first" in json.loads(first.stdout.readline())
+        res = _run_child(HOST, 1.5, C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST)
+        assert res["got"] is False  # the shell's hold is real, but the first child has the turn
+        first.stdin.write("go\n")
+        first.stdin.flush()
+        first.stdout.readline()
+        first.wait(timeout=30)
+        assert _run_child(HOST, 20, C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST)["got"] is True
+    finally:
+        first.kill()
+        first.wait()
+
+
+def test_the_shell_never_takes_the_join_flock(shell, lockdir):
+    assert not Path(str(device_lock_path(HOST)) + ".join").exists()
+
+
+def test_a_join_advances_the_acquire_epoch_like_a_handover(lockdir, monkeypatch):
+    fake_lock_shell(monkeypatch, HOST)
+    before = dl.acquire_epoch(HOST)
+    a = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    assert a.acquire(timeout=0.5)
+    assert dl.acquire_epoch(HOST) == before + 1
+    b = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    assert b.acquire(timeout=0.5)
+    assert dl.acquire_epoch(HOST) == before + 1  # a nested join is not a handover
+    b.release()
+    a.release()
+    c = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    assert c.acquire(timeout=0.5)
+    assert dl.acquire_epoch(HOST) == before + 2
+    c.release()
+
+
+def test_firmware_flash_recheck_during_a_flash_refuses_a_joined_hold(lockdir, monkeypatch):
+    from c64_test_harness.backends import ultimate64_firmware_flash as ff
+
+    class _Run:
+        record = MagicMock(host=HOST)
+
+        def fail(self, exc, msg):
+            return exc(msg, self.record)
+
+    lock = _joined(monkeypatch)
+    try:
+        with pytest.raises(ff.FirmwareFlashRefusedError, match="no longer held by this process"):
+            ff._require_lock(_Run())
+    finally:
+        lock.release()
+    own = DeviceLock(HOST, heartbeat_interval=None)
+    assert own.acquire(timeout=1)
+    try:
+        ff._require_lock(_Run())
+    finally:
+        own.release()
+
+
+def test_a_join_arriving_during_the_drain_waits_for_it(lockdir, monkeypatch):
+    import threading
+
+    draining, proceed = threading.Event(), threading.Event()
+
+    class _Slow:
+        def drain(self, reason=""):
+            draining.set()
+            assert proceed.wait(10)
+
+    slow = _Slow()
+    register_release_callback(HOST, slow, "drain")
+    first = _joined(monkeypatch)
+    rel = threading.Thread(target=first.release)
+    rel.start()
+    assert draining.wait(10)
+    second = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    got = []
+    j = threading.Thread(target=lambda: got.append(second.acquire(timeout=10)))
+    j.start()
+    j.join(0.7)
+    assert j.is_alive() and not got  # waiting for the drain, not nested onto a dying join
+    proceed.set()
+    rel.join(10)
+    j.join(10)
+    assert got == [True] and second.held
+    assert dl._SHELL_JOINS and list(dl._SHELL_JOINS.values()) == [1]
+    second.release()
+    assert dl._SHELL_JOINS == {}

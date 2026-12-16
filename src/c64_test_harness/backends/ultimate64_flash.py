@@ -536,10 +536,12 @@ def save_config_item_to_flash(
         )
 
     # 1. Static refusals: no request has been sent.
-    if not client._temp_lock_held():
+    if not client._own_lock_held():
         raise refuse(
             "this process does not hold the device's DeviceLock. Take it "
-            "first, e.g. DeviceLock(host).acquire_or_raise(timeout=...)"
+            "first, e.g. DeviceLock(host).acquire_or_raise(timeout=...)."
+            " A hold joined from a lock shell does not count here: this "
+            "gate needs a lock this process took itself"
         )
     if _is_glob(category) or _is_glob(item):
         raise refuse("category and item must be exact names, not patterns")

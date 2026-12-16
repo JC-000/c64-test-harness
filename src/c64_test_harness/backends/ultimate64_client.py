@@ -1515,6 +1515,12 @@ class Ultimate64Client:
 
         return _gc.lock_held_for(self._device_key)
 
+    def _own_lock_held(self) -> bool:
+        """Whether this process owns a flock on this device's lock (a joined lock shell hold does not count, #661)."""
+        from . import ultimate64_temp_gc as _gc
+
+        return _gc.lock_owned_for(self._device_key)
+
     def _sweep_keep(self) -> int:
         from .ultimate64_temp_gc import sweep_keep as _sweep_keep
 
