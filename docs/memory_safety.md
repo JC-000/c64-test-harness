@@ -160,6 +160,7 @@ entry was verified against the code that performs the write (the
 | Address(es) | Bytes | Owner | Purpose | Configurable |
 |---|---:|---|---|---|
 | `$0000-$0001` | 2 | `snapshot.restore_snapshot` | 6510 CPU port direction/data re-asserted after the RAM restore (override="snapshot-restore") | restore-time only; carries override= |
+| `$00AE-$00AF` | 2 | `backends.ultimate64_tape.tape_load_and_verify` | KERNAL EAL — end-of-load pointer zeroed from the host before the typed LOAD; the KERNAL then writes the load's end address there and PrgFile.verify_load reads it. Not written back, so not transient | KERNAL-mandated |
 | `$00C6` | 1 | `uci_network._execute_uci_routine`, `backends.ultimate64.Ultimate64Transport.inject_keys`, `backends.ultimate64_client.Ultimate64Client.send_text` | KERNAL NDX — keyboard-buffer fill count set after a SYS/text injection | KERNAL-mandated (keybuf_count_addr= on U64 transport) |
 | `$00F0-$00F2` | 3 | `bridge_ping._emit_poll_rx` | 6510-side (not a host write): RxEvent poll counters — $F0/$F1 inner 16-bit counter, $F2 outer — written by the emitted routine while it polls the CS8900a | hardcoded |
 | `$00F0-$00F5` | 6 | `tod_timer.build_* (ZP_CUR_LO..ZP_RAW)`, `bridge_ping._emit_tod_* helpers` | 6510-side (not a host write): CIA1 TOD poll scratch — $F0/$F1 elapsed tenths, $F2/$F3 deadline, $F4 BCD ones-digit, $F5 raw BCD seconds; released when the poll loop completes, before any frame read in the same JSR | hardcoded |

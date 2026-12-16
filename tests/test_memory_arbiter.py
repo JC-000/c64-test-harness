@@ -362,6 +362,18 @@ class TestHarnessScratchDefault:
             a.alloc(1, name="pinned")
         assert "harness scratch" in str(ei.value)
 
+    @pytest.mark.parametrize("addr", [0x00AE, 0x00AF])
+    def test_tape_end_pointer_is_not_free(self, addr: int) -> None:
+        # #634: tape_load_and_verify writes $AE/$AF from the host.
+        # The default window starts at $0200, so ask with a zero-page window.
+        a = MemoryArbiter(MemoryPolicy.permissive(), window=(0x00A0, 0x00BF))
+        assert a.is_free(addr) is False
+        assert a.is_free(0x00B0) is True  # control: the window itself is usable
+
+    def test_alloc_skips_tape_end_pointer(self) -> None:
+        a = MemoryArbiter(MemoryPolicy.permissive(), window=(0x00AE, 0x00B3))
+        assert a.alloc(2, name="zp") == 0x00B0
+
     def test_allocations_never_overlap_harness_scratch(self) -> None:
         from c64_test_harness import harness_scratch_regions
 
