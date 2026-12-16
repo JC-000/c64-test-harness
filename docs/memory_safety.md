@@ -198,9 +198,10 @@ Reading the table:
   page" used in the examples above is the conventional *superset* a
   consumer grants — it covers every `$Cxxx` entry here — while the
   code only ever writes the spans listed.
-* **KERNAL-mandated addresses** (`$00C6`, `$0277-$0280`, `$0314-$0315`)
-  cannot be moved; keyboard injection and the SID player write them on
-  either backend.
+* **KERNAL-mandated addresses** (`$00AE-$00AF`, `$00C6`, `$0277-$0280`,
+  `$0314-$0315`) cannot be moved; keyboard injection and the SID player
+  write the last three on either backend.  `$00AE-$00AF` (the load end
+  pointer) is written by `tape_load_and_verify`, which is Ultimate-only.
 * **Not listed, deliberately:** I/O-register writes in `$D000-$DFFF`
   (CIA joystick ports, the REC at `$DF01-$DF0A`, the UCI abort at
   `$DF1C`, CS8900a registers at `$DExx`) — those are not RAM and the

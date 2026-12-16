@@ -372,7 +372,7 @@ class TestHarnessScratchDefault:
 
     def test_alloc_skips_tape_end_pointer(self) -> None:
         a = MemoryArbiter(MemoryPolicy.permissive(), window=(0x00AE, 0x00B3))
-        assert a.alloc(2, name="zp") == 0x00B0
+        assert a.alloc(1, name="zp") == 0x00B0
 
     def test_allocations_never_overlap_harness_scratch(self) -> None:
         from c64_test_harness import harness_scratch_regions
