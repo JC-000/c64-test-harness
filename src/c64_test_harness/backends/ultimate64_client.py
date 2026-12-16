@@ -2946,7 +2946,8 @@ class Ultimate64Client:
 
         With *clean_line* True a SHIFT+RETURN (PETSCII ``0x8D``) is sent
         first, so the text starts on the next line and the line it leaves
-        is not executed.
+        is not executed.  Empty *text* with no RETURN sends nothing, even
+        when *clean_line* is True.
 
         For longer strings the buffer's 10-byte hardware limit is
         respected: the call polls ``$00C6`` and waits for the KERNAL

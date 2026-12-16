@@ -42,7 +42,11 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *Also:* the `TimeoutError` of a UCI routine now names the last non-blank
     screen rows (read before the reset), so a rejected typed line shows as such.
   - *Who is affected:* code that asserts on the exact keys typed by these
-    helpers, or on screen rows right after them. `send_text` is unchanged.
+    helpers, or on screen rows right after them. `keyboard.send_text` is
+    unchanged. `Ultimate64Client.send_text` gains `clean_line=False` (default
+    output unchanged); a fake or override of it with an explicit signature must
+    accept `clean_line`, which `run_prg`'s 404 fallback now passes. The package
+    root also exports `type_command` and `SHIFT_RETURN`.
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include
