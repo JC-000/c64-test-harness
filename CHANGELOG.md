@@ -25,6 +25,18 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
+  - *What changed:* a batch holding a mouse event that the device refuses with
+    HTTP 400, saying the event `kind` must be one of kinds that do not include
+    `mouse`, now raises this new `Ultimate64Error` subclass (exported from the
+    package root; `status` 400) instead of a plain `Ultimate64Error`. Any other
+    400 is unchanged. Measured 2026-12-16 on an Ultimate 64 Elite running a
+    build of the upstream v3.15a tag source (not the shipped binary): keyboard,
+    joystick and `release_all` work, a mouse event is refused.
+  - *Who is affected:* code that catches `Ultimate64Error` still does. Code
+    that matched the 400 by message can catch the new class. The mouse live
+    tests skip on it.
+
 - **`BASELINE_RECORDED_CATEGORY_SETS` re-read on 3.15a development builds; a second Ultimate-line record.** (#641)
   - *What changed:* the `"ultimate"` record is now the Ultimate 64 Elite on a
     3.15a development build based on upstream master (`SoftIEC Drive Settings`

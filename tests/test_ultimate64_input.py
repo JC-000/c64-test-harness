@@ -27,6 +27,7 @@ from c64_test_harness.backends.device_lock import DeviceLock
 from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
     Ultimate64Error,
+    Ultimate64InputMouseUnsupportedError,
     Ultimate64InputUnavailableError,
     Ultimate64ProtocolError,
     Ultimate64RouteUnavailableError,
@@ -616,6 +617,86 @@ def test_other_refusals_stay_plain_errors_with_the_devices_message(device, host,
     assert not isinstance(excinfo.value, Ultimate64InputUnavailableError)
     assert excinfo.value.status == status
     assert "the device says no" in excinfo.value.body
+
+
+#: What a build of the upstream v3.15a tag source answered a mouse event with
+#: (measured 2026-12-16 on an Ultimate 64 Elite): HTTP 400 and this message.
+_NO_MOUSE_400 = json.dumps(
+    {"errors": ["events[%d]: `kind` must be one of `keyboard`, `joystick`, or `release_all`."]}
+)
+
+
+def _no_mouse(device, index: int = 0) -> None:
+    device.input_status = 400
+    device.input_error_body = (_NO_MOUSE_400 % index).encode()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.mouse_press("left"),
+        lambda c: c.mouse_move(3, 4),
+        lambda c: c.mouse_wheel(1),
+        lambda c: c.send_input_events([inp.mouse_buttons_event(["left"], "tap")]),
+    ],
+)
+def test_a_mouse_batch_refused_for_its_kind_raises_the_named_error(device, host, call):
+    _no_mouse(device)
+    with pytest.raises(Ultimate64InputMouseUnsupportedError) as excinfo:
+        call(_client(host))
+    assert isinstance(excinfo.value, Ultimate64Error)
+    assert excinfo.value.status == 400
+    assert "must be one of" in excinfo.value.body
+    assert len(device.input_requests()) == 1  # no extra request
+
+
+def test_a_mixed_batch_with_a_mouse_event_raises_the_named_error(device, host):
+    _no_mouse(device, index=1)
+    batch = [inp.joystick_event(1, ("up",), "press"), inp.mouse_move_event(1, 1)]
+    with pytest.raises(Ultimate64InputMouseUnsupportedError):
+        _client(host).send_input_events(batch)
+
+
+def test_a_mouse_batch_400_with_another_message_stays_plain(device, host):
+    device.input_status = 400
+    device.input_error_body = b'{"errors": ["events[0]: `move.x` must be an integer."]}'
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).mouse_move(1, 1)
+    assert type(excinfo.value) is Ultimate64Error
+    assert excinfo.value.status == 400
+
+
+def test_a_refusal_that_lists_mouse_among_the_kinds_stays_plain(device, host):
+    """A firmware that has mouse and still refuses the kind (say, a bad
+    spelling) is not a firmware without mouse events."""
+    device.input_status = 400
+    device.input_error_body = (
+        b'{"errors": ["events[0]: `kind` must be one of `keyboard`, `joystick`, '
+        b'`mouse`, or `release_all`."]}'
+    )
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).mouse_move(1, 1)
+    assert type(excinfo.value) is Ultimate64Error
+
+
+def test_a_kind_refusal_pointing_at_a_non_mouse_event_stays_plain(device, host):
+    _no_mouse(device, index=0)
+    batch = [inp.joystick_event(1, ("up",), "press"), inp.mouse_move_event(1, 1)]
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).send_input_events(batch)
+    assert type(excinfo.value) is Ultimate64Error
+
+
+def test_a_keyboard_batch_400_is_unaffected(device, host):
+    # No ``events[N]`` index, so only the batch's own kinds can tell it apart.
+    device.input_status = 400
+    device.input_error_body = (
+        b'{"errors": ["`kind` must be one of `keyboard`, `joystick`, or `release_all`."]}'
+    )
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).keyboard_press("a")
+    assert type(excinfo.value) is Ultimate64Error
+    assert excinfo.value.status == 400
 
 
 @pytest.mark.parametrize(

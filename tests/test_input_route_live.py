@@ -87,7 +87,8 @@ Env gates (all unset -> skips cleanly):
 A device whose firmware lacks the route (``Ultimate64RouteUnavailableError``:
 a 404 without the API's JSON envelope) or whose hardware lacks the block
 (``Ultimate64InputUnavailableError``: HTTP 501) skips the whole module,
-naming which.  Any other failure of the first GET, an enveloped 404
+naming which.  A route without mouse events (``Ultimate64InputMouseUnsupportedError``,
+HTTP 400 on a mouse event) skips the mouse tests, naming it.  Any other failure of the first GET, an enveloped 404
 included, is an error, not a skip.
 """
 from __future__ import annotations
@@ -102,6 +103,7 @@ from c64_test_harness.backends.ultimate64 import Ultimate64Transport
 from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
     Ultimate64Error,
+    Ultimate64InputMouseUnsupportedError,
     Ultimate64InputUnavailableError,
     Ultimate64RouteUnavailableError,
 )
@@ -463,6 +465,13 @@ def _port1_pot(client: Ultimate64Client) -> tuple[int, int]:
 @pytest.fixture
 def mouse(released: Ultimate64Client, unswapped: None) -> Ultimate64Client:
     """``released`` with port 1 idle: no joystick or mouse line already low."""
+    # A build of the upstream v3.15a tag source has the route without mouse
+    # events and answers HTTP 400 (measured 2026-12-16): skip, not fail.
+    # Releasing a button that is not held is accepted, so this changes nothing.
+    try:
+        released.mouse_release("left")
+    except Ultimate64InputMouseUnsupportedError as exc:
+        pytest.skip(f"firmware input route without mouse events: {exc}")
     cia, seen = _cia(released)
     if cia.held(1) != () or cia.held(2) != ():
         pytest.skip(f"a control port reads a held line with nothing pressed ({seen})")

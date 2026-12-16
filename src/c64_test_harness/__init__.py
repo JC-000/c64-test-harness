@@ -88,6 +88,7 @@ from .backends.ultimate64_client import (
     Ultimate64WireFormatError,
     Ultimate64ConfigVerifyError,
     Ultimate64InputUnavailableError,
+    Ultimate64InputMouseUnsupportedError,
 )
 from .backends.ultimate64_input import (
     JoystickCiaRead,
@@ -674,6 +675,7 @@ __all__ = [
     "Ultimate64WireFormatError",
     "Ultimate64ConfigVerifyError",
     "Ultimate64InputUnavailableError",
+    "Ultimate64InputMouseUnsupportedError",
     "JoystickCiaRead",
     "input_session",
     "read_joystick_cia",
