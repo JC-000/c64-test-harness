@@ -178,8 +178,8 @@ settle), the two devices giving identical rows:
   a button: at the default wheel settings one vertical detent moved POT Y
   by +40 raw (20 counts, the opposite sense to ``move`` ``y``), two moved it
   by +80 raw; one horizontal detent moved POT X by -32 raw (an earlier
-  measurement).  Observed 2026-12-15 (n=1 per step, an Ultimate 64 Elite
-  and C64 Ultimate hardware): three vertical detents read -8 raw on POT Y
+  measurement).  Observed (n=1 per step, an Ultimate 64 Elite on 2026-12-16
+  and C64 Ultimate hardware on 2026-12-15): three vertical detents read -8 raw on POT Y
   (:func:`mouse_position_delta` ``dy`` +4) and -3 read +8 raw.  That is what
   20 counts per detent gives once the POT readout wraps (+60 counts is +120
   raw, which is -8 raw modulo 128; as ``dy``, -60 is +4 modulo 64); the
@@ -191,17 +191,18 @@ settle), the two devices giving identical rows:
 * **Mouse Mode** (``U64 Specific Settings``; values ``Cursor``, ``Mouse``,
   ``Mouse + Cursor``, ``Mouse + Wheel``; default ``Mouse``).  Measured on
   an Ultimate 64 Elite and on C64 Ultimate hardware (3.15a development
-  builds based on upstream master, 2026-12-15, n=1 per step, identical rows;
-  the Elite's build hash was not recorded).  Every read was taken 0.5 s
+  builds based on upstream master, the Elite on 2026-12-16 (UTC) and the
+  C64 Ultimate hardware on 2026-12-15, build identity recorded on both,
+  n=1 per step, identical rows).  Every read was taken 0.5 s
   after the queue drained, so a short pulse or a typed key would not show.
   ``Cursor``: no POT or CIA change for a ``move`` or a wheel in that read
   (whether keys reach the C64 was not measured).  ``Mouse + Cursor`` and
   ``Mouse + Wheel``: a ``move`` of x +10 moves POT X by 10 counts, and the
   wheel left no trace in that read (POT, CIA, route keyboard state).  Only
   ``Mouse`` moves POT Y with the wheel.
-* **Mouse Sensitivity** (1..16, default 8).  Measured on C64 Ultimate
-  hardware only (build as above, same date, n=3 per cell, ``Mouse Mode`` ``Mouse``;
-  the Elite was not run): the pointer moves ``count * sensitivity / 8``
+* **Mouse Sensitivity** (1..16, default 8).  Measured on both devices
+  (dates and builds as above, n=3 per cell, ``Mouse Mode`` ``Mouse``, 5 of
+  the 16 values sampled: 1, 5, 9, 13, 16; the same counts on both): the pointer moves ``count * sensitivity / 8``
   counts, with the fractional remainder carried across moves (``move`` x +20
   gave 2, 3, 2 counts at 1; 13, 12, 13 at 5; 22, 23, 22 at 9; x +4 gave 8, 8,
   8 at 16).  A result of 32 or more counts folds (x +20 at 13 and at 16 read
@@ -209,8 +210,7 @@ settle), the two devices giving identical rows:
 * **Joystick Swapper** (``Normal``, ``Swapped``; C64 Ultimate hardware also
   lists ``WASD Port 2`` and ``WASD Port 1``).  Measured on both devices for
   ``Normal`` and ``Swapped`` and on C64 Ultimate hardware for the two WASD
-  values (same build and date, n=3 per cell; the Elite's build hash was not
-  recorded): on ``Swapped`` a joystick event for port 1 lands on port 2's
+  values (dates and builds as above, n=3 per cell): on ``Swapped`` a joystick event for port 1 lands on port 2's
   CIA register (``$DC00``) and a port 2 event on ``$DC01``, the ``fire2`` /
   ``fire3`` POT pairs swap likewise, **and the mouse follows**: the mouse
   buttons land on ``$DC00`` and the position on port 2's POT pair, with port
@@ -234,7 +234,13 @@ JSON envelope, and the client raises ``Ultimate64RouteUnavailableError``
 (the same error, by the same test, as for any other missing route).
 Hardware without the block that drives the lines answers 501, and the client
 raises ``Ultimate64InputUnavailableError``.  The two are separate classes
-because a 501 is not a missing route.
+because a 501 is not a missing route.  A build of the upstream ``v3.15a``
+tag source has the route with keyboard, joystick and ``release_all`` only
+(measured 2026-12-16 (UTC) on an Ultimate 64 Elite running a build of that source,
+not the shipped binary) and answers a mouse event HTTP 400 with
+``events[0]: `kind` must be one of `keyboard`, `joystick`, or
+`release_all`.``; the client raises ``Ultimate64InputMouseUnsupportedError``
+for that (its docstring gives the match rule).
 
 ``/Temp``: by source the POST body is collected on the heap
 (``input_json_writer``), not written to ``/Temp``.  The client counts it as

@@ -87,8 +87,11 @@ Env gates (all unset -> skips cleanly):
 A device whose firmware lacks the route (``Ultimate64RouteUnavailableError``:
 a 404 without the API's JSON envelope) or whose hardware lacks the block
 (``Ultimate64InputUnavailableError``: HTTP 501) skips the whole module,
-naming which.  Any other failure of the first GET, an enveloped 404
-included, is an error, not a skip.
+naming which.  The mouse tests skip when the state read has no ``mouse``
+member (firmware from before mouse events), and one test expects
+``Ultimate64InputMouseUnsupportedError`` from a mouse event on such firmware.
+Any other failure of the first GET, an enveloped 404 included, is an error,
+not a skip.
 """
 from __future__ import annotations
 
@@ -102,6 +105,7 @@ from c64_test_harness.backends.ultimate64 import Ultimate64Transport
 from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
     Ultimate64Error,
+    Ultimate64InputMouseUnsupportedError,
     Ultimate64InputUnavailableError,
     Ultimate64RouteUnavailableError,
 )
@@ -463,10 +467,30 @@ def _port1_pot(client: Ultimate64Client) -> tuple[int, int]:
 @pytest.fixture
 def mouse(released: Ultimate64Client, unswapped: None) -> Ultimate64Client:
     """``released`` with port 1 idle: no joystick or mouse line already low."""
+    # Source-read at the v3.15a tag: a firmware from before mouse events has
+    # no ``mouse`` member in the state.  Detect it without a POST, which would
+    # attach the mouse on firmware that has it.
+    state = released.get_input_state()
+    if "mouse" not in state:
+        pytest.skip(f"firmware input route without mouse events: state members {sorted(state)}")
     cia, seen = _cia(released)
     if cia.held(1) != () or cia.held(2) != ():
         pytest.skip(f"a control port reads a held line with nothing pressed ({seen})")
     return released
+
+
+def test_a_mouse_event_without_mouse_support_raises_the_named_error(
+    released: Ultimate64Client,
+) -> None:
+    """On firmware whose state has no ``mouse`` member a mouse event is
+    refused with the named error.  That absence is source-read at the v3.15a
+    tag; this test is its device check.  Nothing is applied (the firmware
+    validates the whole batch first).  Deliberately not the ``mouse``
+    fixture, which skips on exactly that firmware."""
+    if "mouse" in released.get_input_state():
+        pytest.skip("firmware has mouse events")
+    with pytest.raises(Ultimate64InputMouseUnsupportedError):
+        released.mouse_release("left")
 
 
 @pytest.mark.parametrize("button, line", (("left", "fire"), ("right", "up"), ("middle", "down")))

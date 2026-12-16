@@ -79,6 +79,7 @@ __all__ = [
     "Ultimate64UnreachableError",
     "Ultimate64RunnerStuckError",
     "Ultimate64InputUnavailableError",
+    "Ultimate64InputMouseUnsupportedError",
     "U64UnreachableError",
     "U64WritememDegradedError",
 ]
@@ -89,6 +90,46 @@ _log = logging.getLogger(__name__)
 #: process (#519): once per device per process, however many clients.
 _IDENTITY_SEEN_WARNED: set[str] = set()
 _IDENTITY_SEEN_GUARD = threading.Lock()
+
+
+_KIND_REFUSAL = re.compile(r"`?kind`?\s+must be one of")
+_EVENT_INDEX = re.compile(r"events\[(\d+)\]")
+
+
+def _mouse_kind_refused(body: str | None, events: Any) -> bool:
+    """Whether a 400 body says the route does not accept ``mouse`` events.
+
+    True when *events* holds a mouse event and an entry of the body's
+    ``errors`` list says the ``kind`` "must be one of" some names that do not
+    include ``mouse``.  If the entry carries an ``events[N]`` index it must
+    point at a mouse event.  Any other 400 returns False.
+    """
+    if not body or not isinstance(events, (list, tuple)):
+        return False
+    if not any(isinstance(e, dict) and e.get("kind") == "mouse" for e in events):
+        return False
+    try:
+        errors = json.loads(body).get("errors")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(errors, list):
+        return False
+    for text in errors:
+        if not isinstance(text, str) or not _KIND_REFUSAL.search(text):
+            continue
+        if "mouse" in text.lower():
+            continue
+        found = _EVENT_INDEX.search(text)
+        if found:
+            index = int(found.group(1))
+            if not (
+                index < len(events)
+                and isinstance(events[index], dict)
+                and events[index].get("kind") == "mouse"
+            ):
+                continue
+        return True
+    return False
 
 
 class Ultimate64Error(Exception):
@@ -268,6 +309,33 @@ class Ultimate64InputUnavailableError(Ultimate64Error):
     any other route, and this class is deliberately not a subclass of it --
     here the route exists and answered.  Code that only needs "inputs
     cannot be driven on this device" catches both.
+    """
+
+
+class Ultimate64InputMouseUnsupportedError(Ultimate64Error):
+    """This firmware's input route has no mouse events.
+
+    Raised by :meth:`Ultimate64Client.send_input_events` (and so the
+    ``mouse_*`` methods) when a batch holding a ``mouse`` event is refused
+    with HTTP 400 and the device's ``errors`` text says the event ``kind``
+    is not accepted while listing the accepted kinds **without** ``mouse``.
+    ``status`` is 400 and ``body`` the device's answer.
+
+    The route is there, as are keyboard, joystick and ``release_all``; the
+    build predates the mouse events, which came into upstream master after
+    the ``v3.15a`` tag.  Evidence: measured 2026-12-16 (UTC) on an Ultimate 64
+    Elite running a build of the upstream ``v3.15a`` tag source (not the
+    shipped binary), which answered a mouse event with ``events[0]: `kind`
+    must be one of `keyboard`, `joystick`, or `release_all`.``  The match
+    is on that shape (the ``kind`` / ``must be one of`` wording, no
+    ``mouse`` in the list, and an ``events[N]`` index that, if present,
+    names a mouse event), not on the sentence verbatim.  Any other 400 -- a
+    bad mouse argument on a firmware that has mouse -- stays a plain
+    :class:`Ultimate64Error`.
+
+    Not a subclass of :class:`Ultimate64RouteUnavailableError` (the route
+    exists) nor of :class:`Ultimate64InputUnavailableError` (the hardware
+    is fine); code that wants "cannot drive the mouse" catches this one.
     """
 
 
@@ -2298,7 +2366,9 @@ class Ultimate64Client:
         self._put_no_body("/v1/machine:menu_button")
 
     # ---------------------------------------------------------------- input route
-    def _input_request(self, method: str, body: bytes | None = None) -> dict:
+    def _input_request(
+        self, method: str, body: bytes | None = None, events: Any = None
+    ) -> dict:
         """One request to ``/v1/machine:input``; returns the state it answers.
 
         Goes through :meth:`_request`, so the POST is lock-checked and
@@ -2317,6 +2387,13 @@ class Ultimate64Client:
                     f"{method} {INPUT_ROUTE} answered HTTP 501: the firmware has the "
                     f"input route but this hardware lacks the block that drives the "
                     f"keyboard and joystick lines",
+                    status=exc.status, body=exc.body,
+                ) from exc
+            if exc.status == 400 and _mouse_kind_refused(exc.body, events):
+                raise Ultimate64InputMouseUnsupportedError(
+                    f"{method} {INPUT_ROUTE} answered HTTP 400 refusing the mouse "
+                    f"event kind: this firmware's input route has no mouse events "
+                    f"(they came after upstream v3.15a); device said: {exc.body}",
                     status=exc.status, body=exc.body,
                 ) from exc
             if self._input_route_missing(method, exc):
@@ -2423,7 +2500,7 @@ class Ultimate64Client:
         not gated; ``ultimate64_input.input_release_all_or_reset`` falls
         back to it.
         """
-        return self._input_request("POST", encode_input_events(events))
+        return self._input_request("POST", encode_input_events(events), events=events)
 
     def joystick_press(self, port: int, *inputs: str) -> dict:
         """Hold *inputs* (``up`` ``down`` ``left`` ``right`` ``fire``
