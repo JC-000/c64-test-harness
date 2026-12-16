@@ -27,15 +27,16 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 - **Harness-typed starts into BASIC begin with SHIFT+RETURN (#658).**
   - *What changed:* `_execute_uci_routine` (every UCI routine), `run_prg_via_sys`,
-    the `run_subroutine` trampoline start on an Ultimate and the typed `LOAD` of
+    the `run_subroutine` trampoline start on an Ultimate, the typed `RUN`/`SYS` of the `Ultimate64Client.run_prg` 404 fallback (`send_text(clean_line=True)`) and the typed `LOAD` of
     `tape_load_and_verify` now type `$8D` first, through the new
     `keyboard.type_command(transport, command)`. Typed keys are appended to the
     BASIC cursor line, so one stray character left by an earlier step (the
     input-route tests tap keys without RETURN) turned `SYS49152` into
     `XSYS49152`: `?SYNTAX  ERROR`, the routine never ran, and the sentinel wait
-    timed out (measured 14/14 on each of an Ultimate 64 Elite and C64 Ultimate
-    hardware, 3.15a development builds; 0/14 with RETURN after the stray
-    character). SHIFT+RETURN leaves the line without executing it and ends
+    timed out (measured 2026-12-16 on 3.15a development builds: 8 of 8 on C64
+    Ultimate hardware and 6 of 6 on an Ultimate 64 Elite with one stray
+    character, against 0 of 8 and 0 of 6 for the control with RETURN after
+    it). SHIFT+RETURN leaves the line without executing it and ends
     quote mode. The keyboard buffer now holds one more byte (a 5-digit `SYS`
     address still fits in 10), and a blank row is added to the screen.
   - *Also:* the `TimeoutError` of a UCI routine now names the last non-blank

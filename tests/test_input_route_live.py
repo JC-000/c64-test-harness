@@ -127,7 +127,11 @@ from c64_test_harness.backends.ultimate64_input import (
 )
 from c64_test_harness.memory import write_bytes
 from c64_test_harness.screen import wait_for_text
-from live_fixture_teardown import raise_teardown_failures, teardown_then_release
+from live_fixture_teardown import (
+    attempt_steps,
+    raise_teardown_failures,
+    teardown_then_release,
+)
 
 _LIVE = os.environ.get("INPUT_ROUTE_LIVE")
 _HOST = os.environ.get("U64_HOST")
@@ -431,7 +435,9 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(menu_closed: Ultimate64Client
     finally:
         # The word has no RETURN: it stays on the cursor line, and a later
         # typed SYS would be appended to it (#658).  A reset clears the line.
-        released.reset()
+        # A failing reset must not replace the body's own failure.
+        reset_failures = attempt_steps([("reset", released.reset)])
+    raise_teardown_failures("tapped-keys cleanup", reset_failures)
 
 
 # --------------------------------------------------------------------- mouse

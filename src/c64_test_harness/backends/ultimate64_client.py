@@ -2916,7 +2916,13 @@ class Ultimate64Client:
     #: C64 keyboard buffer hardware capacity (10 bytes).
     KEYBUF_MAX: int = 10
 
-    def send_text(self, text: str, *, finish_with_return: bool = True) -> None:
+    def send_text(
+        self,
+        text: str,
+        *,
+        finish_with_return: bool = True,
+        clean_line: bool = False,
+    ) -> None:
         """Inject *text* as a sequence of keystrokes into the C64 keyboard buffer.
 
         Convenience wrapper that PETSCII-encodes *text* and writes the
@@ -2930,9 +2936,17 @@ class Ultimate64Client:
 
         1. **Hijack an existing parking JMP** in the PRG — no
            ``send_text`` needed; ``run_prg`` alone fires the entry.
-        2. **Type a SYS** — call ``send_text("SYS <trampoline>")`` after
-           ``run_prg`` returns BASIC to READY.  This is the canonical
-           shape for library-only PRGs that have no native main loop.
+        2. **Type a SYS** — after ``run_prg`` returns BASIC to READY, type
+           ``SYS <trampoline>`` through
+           :func:`c64_test_harness.keyboard.type_command` (or pass
+           ``clean_line=True`` here).  This is the canonical shape for
+           library-only PRGs that have no native main loop.  Plain
+           ``send_text`` appends to whatever the cursor line holds, so one
+           stray character turns ``SYS864`` into ``XSYS864`` (#658).
+
+        With *clean_line* True a SHIFT+RETURN (PETSCII ``0x8D``) is sent
+        first, so the text starts on the next line and the line it leaves
+        is not executed.
 
         For longer strings the buffer's 10-byte hardware limit is
         respected: the call polls ``$00C6`` and waits for the KERNAL
@@ -2956,6 +2970,8 @@ class Ultimate64Client:
             codes.append(0x0D)
         if not codes:
             return
+        if clean_line:
+            codes.insert(0, 0x8D)
 
         remaining = list(codes)
         max_iters = len(remaining) * 4 + 16
@@ -3141,7 +3157,7 @@ class Ultimate64Client:
                 # that costs double fires exactly when the device is
                 # closest to the edge.
                 self.write_mem(load_addr, body)
-            self.send_text(trigger, finish_with_return=True)
+            self.send_text(trigger, finish_with_return=True, clean_line=True)
 
     def run_crt(self, data: bytes) -> None:
         """POST /v1/runners:run_crt — start a cartridge image (DESTRUCTIVE).

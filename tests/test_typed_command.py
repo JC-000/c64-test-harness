@@ -65,17 +65,23 @@ class _Hung(MockTransport):
         pass
 
     def reset(self, scope="cpu"):
+        # A reset clears the screen: reading it afterwards finds nothing.
         self.order.append("reset")
+        self._screen_codes = [32] * 1000
 
 
 def test_timeout_message_shows_the_screen_before_the_reset(monkeypatch) -> None:
     monkeypatch.setattr(u, "_TIMEOUT_RESET_SETTLE", 0.0)
-    t = _Hung(_screen(["READY.", "XSYS49152", "?SYNTAX  ERROR", "READY."]))
+    t = _Hung(_screen([
+        "OLD1", "OLD2", "OLD3", "READY.", "XSYS49152", "?SYNTAX  ERROR", "READY.",
+    ]))
     with pytest.raises(HarnessTimeout) as ei:
         u._execute_uci_routine(t, b"\xEA\x60", timeout=0.05)
     msg = str(ei.value)
     assert "XSYS49152" in msg and "?SYNTAX  ERROR" in msg
     assert "reset" in msg and t.order == ["reset"]
+    # The last rows, not the first: older rows are left out.
+    assert "OLD1" not in msg
 
 
 def test_timeout_without_a_readable_screen_keeps_the_plain_message(monkeypatch) -> None:

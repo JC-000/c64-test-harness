@@ -1347,7 +1347,7 @@ def test_run_prg_falls_back_on_404(caplog):
     def fake_write_mem(addr: int, data: bytes) -> None:
         write_mem_calls.append((addr, bytes(data)))
 
-    def fake_send_text(text: str, *, finish_with_return: bool = True) -> None:
+    def fake_send_text(text: str, *, finish_with_return: bool = True, clean_line: bool = False) -> None:
         send_text_calls.append((text, finish_with_return))
 
     with patch.object(c, "_post_binary", side_effect=fake_post_binary), \
@@ -1360,6 +1360,34 @@ def test_run_prg_falls_back_on_404(caplog):
     assert send_text_calls == [("SYS 864", True)]
     assert any("404" in r.message and "fallback" not in r.message.lower() or
                "writemem" in r.message for r in caplog.records)
+
+
+def test_run_prg_404_fallback_types_its_trigger_on_a_clean_line():
+    """The sideload types RUN/SYS with no reset before it, so the keys must
+    start with SHIFT+RETURN or a stray character on the cursor line turns
+    ``SYS 864`` into ``XSYS 864`` (#658)."""
+    c = Ultimate64Client("h")
+    prg = bytes([0x60, 0x03]) + b"\xAA"
+    kb: list[bytes] = []
+
+    def fake_post_binary(path, data, query=None):
+        raise Ultimate64Error(f"POST {path} returned HTTP 404", status=404)
+
+    def fake_write_mem(addr, data):
+        if addr == Ultimate64Client.KEYBUF_ADDR:
+            kb.append(bytes(data))
+
+    def fake_read_mem(addr, length):
+        return b"\x00"
+
+    with patch.object(c, "_post_binary", side_effect=fake_post_binary), \
+         patch.object(c, "write_mem", side_effect=fake_write_mem), \
+         patch.object(c, "read_mem", side_effect=fake_read_mem):
+        c.run_prg(prg)
+
+    flat = b"".join(kb)
+    assert flat[0] == 0x8D
+    assert flat[1:].upper() == b"SYS 864\r"
 
 
 def test_run_prg_falls_back_on_404_basic_stub_types_run(caplog):
@@ -1392,7 +1420,7 @@ def test_run_prg_falls_back_on_404_basic_stub_types_run(caplog):
     def fake_write_mem(addr: int, data: bytes) -> None:
         write_mem_calls.append((addr, bytes(data)))
 
-    def fake_send_text(text: str, *, finish_with_return: bool = True) -> None:
+    def fake_send_text(text: str, *, finish_with_return: bool = True, clean_line: bool = False) -> None:
         send_text_calls.append((text, finish_with_return))
 
     with patch.object(c, "_post_binary", side_effect=fake_post_binary), \

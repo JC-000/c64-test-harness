@@ -49,7 +49,7 @@ def _inject(transport: C64Transport, codes: list[int]) -> None:
 
 
 def type_command(transport: C64Transport, command: str) -> None:
-    """Type *command* at the BASIC prompt on a fresh logical line.
+    """Type *command* at the BASIC prompt, on the next line.
 
     Every harness start that types into BASIC (``SYS``, ``LOAD``) goes
     through this.  Typed keys are appended to whatever already sits on the
@@ -59,8 +59,10 @@ def type_command(transport: C64Transport, command: str) -> None:
     (:data:`SHIFT_RETURN`) leaves that line without executing it (a plain
     RETURN would run ``NEW``, or edit the program on a numbered line) and
     also clears quote and insert mode, so a stray ``"`` cannot turn the
-    command into literal characters.  On a clean line it costs one blank
-    row and no memory read.  *command* includes its own RETURN.  See
+    command into literal characters.  It does not clear the row it lands
+    on: text already on that row beyond the command's length is still read
+    on RETURN.  On a clean line it costs one blank row and no memory
+    read.  *command* includes its own RETURN.  See
     :func:`send_text` for what the backends do with the keys.
     """
     _inject(transport, [SHIFT_RETURN] + [char_to_petscii(ch) for ch in command])
