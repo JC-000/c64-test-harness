@@ -25,6 +25,21 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`DeviceLock(allow_nested=True)` joins a verified lock shell's hold instead of queueing behind it (#661).**
+  - *What changed:* an `acquire` with `allow_nested=True` that finds no hold in
+    this process now checks `lock_shell_holds` (the lockfile's live holder, after
+    alias folding, is `C64U_LOCK_PID`, and that PID is an ancestor of this
+    process; default lock directory only) and, when the claim verifies, joins
+    that hold: no flock, no lockfile write, no heartbeat; `held_by_this_process`
+    and the `/Temp` hygiene see the device as held, and the last joined release in
+    the process runs this process's `/Temp` release drain while the shell still
+    holds the lock (skipped with a WARNING if the claim no longer verifies). A
+    claim that does not verify queues as before. Before, a live module run as a
+    child of a lock shell waited behind its own parent until the timeout.
+  - *Who is affected:* callers that pass `allow_nested=True` (the live fixtures,
+    `tests/conftest.py`'s guard, `create_manager`, `hold_device_lock`) when the
+    environment names a lock shell; nobody else. A plain `DeviceLock` is unchanged.
+
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include

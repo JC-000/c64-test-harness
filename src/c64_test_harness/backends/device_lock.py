@@ -412,6 +412,13 @@ _PROCESS_HELD: dict[str, int] = {}
 _PROCESS_HELD_THREADS: dict[str, list[int]] = {}
 _PROCESS_HELD_GUARD = threading.Lock()
 
+#: Lockfile paths whose :data:`_PROCESS_HELD` entry stands for a *joined lock
+#: shell hold* (#661), not a flock this process owns.  When the last
+#: reference to such an entry is dropped, the release callbacks (the
+#: ``/Temp`` drain) run first, because no outer ``DeviceLock.release`` in
+#: this process will ever run them.  Guarded by :data:`_PROCESS_HELD_GUARD`.
+_SHELL_JOINED_KEYS: set[str] = set()
+
 #: Device lock key -> how many times this process has *taken* that device's
 #: flock: one per outermost acquire, none for a nested join (issue #511).
 #: Each one is the device queue advancing to this process, so whatever
@@ -736,6 +743,16 @@ class DeviceLock:
             then goes through ``create_manager``, which locks again).
             Two independent worker *threads* sharing a device must not
             use it — they are concurrent users, not one nested user.
+
+            It also joins a **verified lock shell's** hold (#661): when
+            ``C64U_LOCK_PID`` names a process that is an ancestor of this
+            one and is the lockfile's current holder (:func:`lock_shell_holds`),
+            the acquire returns at once instead of queueing behind its own
+            parent.  The claim is checked at acquire time only, and only for
+            the default lock directory.  A claim that does not verify
+            changes nothing: the acquire queues as before.  The joiner never
+            touches the lockfile or the flock; see :meth:`release` for what
+            its release does.
         """
         self._device_host = device_host
         self._device_key = normalize_device_host(device_host)
@@ -745,6 +762,7 @@ class DeviceLock:
         self._queue_dir_path = Path(str(self._lock_path) + ".queue")
         self._allow_nested = allow_nested
         self._nested = False
+        self._shell_joined = False
         self._owner_thread: int | None = None
         self._fd: int | None = None
         # Heartbeat: keep the lockfile mtime fresh so waiters using
@@ -773,7 +791,7 @@ class DeviceLock:
         the same right to use the device, it just isn't the instance
         that owns the underlying flock.
         """
-        return self._fd is not None or self._nested
+        return self._fd is not None or self._nested or self._shell_joined
 
     def acquire(
         self,
@@ -923,12 +941,17 @@ class DeviceLock:
             # Already held by us; ensure heartbeat is running (idempotent).
             self._start_heartbeat()
             return True
-        if self._nested:
+        if self._nested or self._shell_joined:
             return True
 
         # This process may already hold the device via another instance —
         # join that hold instead of deadlocking against ourselves.
         if self._allow_nested and self._join_process_hold():
+            return True
+
+        # An ancestor lock shell may hold it for us (#661): joining is
+        # allowed only for a claim that verifies right now.
+        if self._allow_nested and self._join_lock_shell():
             return True
 
         # Best-effort hygiene: a corrupt file shouldn't block legitimate acquirers.
@@ -1409,10 +1432,21 @@ class DeviceLock:
         (:func:`register_release_callback`) fire only on that outermost
         release, while the flock is still held, so the device is still
         exclusively ours while they run.
+
+        A holder that joined a lock shell's hold (#661) owns no flock, so it
+        never unlocks, never bumps or unlinks the lockfile and never stops a
+        heartbeat.  When its release drops the last reference this process
+        has on the device, the release callbacks (this process's ``/Temp``
+        drain) run first, because the shell's own release runs in another
+        process and cannot see this process's ledger.  They run only if the
+        shell's claim still verifies: a shell that has gone, or no longer
+        holds the lock, means the drain would run unlocked, so it is skipped
+        with a WARNING.
         """
-        if self._nested:
+        if self._nested or self._shell_joined:
             self._nested = False
-            self._drop_process_hold()
+            self._shell_joined = False
+            self._drop_process_hold(drain_shell_join=True, device_host=self._device_host)
             return
         if self._fd is None:
             return
@@ -1483,9 +1517,81 @@ class DeviceLock:
         )
         return True
 
-    def _drop_process_hold(self, *, purge: bool = False) -> None:
-        """Drop this instance's reference in the process-hold registry."""
+    def _join_lock_shell(self) -> bool:
+        """Join the hold of a verified ancestor lock shell; ``True`` if joined (#661).
+
+        Verified here, never trusted: :func:`lock_shell_holds` requires the
+        environment's PID to be the lockfile's live holder (through the
+        alias fold, by the flock) and an ancestor of this process.  Only
+        the default lock directory is consulted by that check, so a lock
+        with its own ``lock_dir`` never joins.  Every failure, including an
+        unexpected one, answers ``False`` and the caller queues as it always
+        did.  The join is a reading of this instant: if the shell releases
+        or dies later, this holder is not told.
+
+        Registers in the process-hold registry (so
+        :meth:`held_by_this_process`, the unlocked-client notice and the
+        ``/Temp`` hygiene see the device as held) but does **not** advance
+        the acquire epoch: the shell's hold is one continuous hold, the
+        device queue has not advanced.
+        """
+        try:
+            if self._lock_path != device_lock_path(self._device_host):
+                return False
+            if not lock_shell_holds(self._device_host):
+                return False
+        except LockShellClaimError as exc:
+            _log.debug("DeviceLock %s: not joining a lock shell: %s", self._device_host, exc)
+            return False
+        except Exception:  # noqa: BLE001 - an unverifiable claim is no claim
+            return False
         key = str(self._lock_path)
+        with _PROCESS_HELD_GUARD:
+            count = _PROCESS_HELD.get(key, 0)
+            if count <= 0:
+                _SHELL_JOINED_KEYS.add(key)
+            _PROCESS_HELD[key] = count + 1
+        self._shell_joined = True
+        _log.info(
+            "DeviceLock %s: joined the hold of lock shell pid=%s (this pid=%d)",
+            self._device_host,
+            os.environ.get("C64U_LOCK_PID"),
+            os.getpid(),
+        )
+        return True
+
+    def _drop_process_hold(
+        self,
+        *,
+        purge: bool = False,
+        drain_shell_join: bool = False,
+        device_host: str | None = None,
+    ) -> None:
+        """Drop this instance's reference in the process-hold registry.
+
+        With *drain_shell_join*, the last reference of a joined lock shell
+        hold (:meth:`_join_lock_shell`) first runs the release callbacks,
+        while the entry is still registered, when the shell's claim still
+        verifies.
+        """
+        key = str(self._lock_path)
+        if drain_shell_join and device_host is not None:
+            with _PROCESS_HELD_GUARD:
+                last_of_shell = key in _SHELL_JOINED_KEYS and _PROCESS_HELD.get(key, 0) <= 1
+            if last_of_shell:
+                try:
+                    still_held = lock_shell_holds(device_host)
+                except Exception:  # noqa: BLE001
+                    still_held = False
+                if still_held:
+                    _run_release_callbacks(device_host)
+                else:
+                    _log.warning(
+                        "DeviceLock %s: the lock shell no longer holds the lock; "
+                        "this process's /Temp release drain was skipped (it would "
+                        "run unlocked)",
+                        device_host,
+                    )
         with _PROCESS_HELD_GUARD:
             owners = _PROCESS_HELD_THREADS.get(key)
             if owners and self._owner_thread in owners:
@@ -1493,6 +1599,7 @@ class DeviceLock:
             if purge:
                 _PROCESS_HELD.pop(key, None)
                 _PROCESS_HELD_THREADS.pop(key, None)
+                _SHELL_JOINED_KEYS.discard(key)
                 return
             if owners is not None and not owners:
                 _PROCESS_HELD_THREADS.pop(key, None)
@@ -1501,6 +1608,7 @@ class DeviceLock:
                 _PROCESS_HELD[key] = count
             else:
                 _PROCESS_HELD.pop(key, None)
+                _SHELL_JOINED_KEYS.discard(key)
 
     @classmethod
     def held_by_this_process(
@@ -2494,6 +2602,7 @@ def _reset_advisory_state() -> None:
         _UNLOCKED_WARNED.clear()
         _PROCESS_HELD.clear()
         _PROCESS_HELD_THREADS.clear()
+        _SHELL_JOINED_KEYS.clear()
 
 
 def _pid_alive(pid: int) -> bool:

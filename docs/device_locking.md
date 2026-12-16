@@ -606,12 +606,45 @@ also has no `bound_device_id` (#592): the scripts compute the same answer
 from `normalize_device_host` (`scripts/_u64_host.py`), never an
 ImportError.
 
-**The `/Temp` hygiene does not accept a lock shell.** Its ledger, its
-handover sweep and its release drains belong to the process that holds the
-flock, so `Ultimate64Client` and `liveness_probe` still gate on
-`lock_held_for` alone. On a leak-prone device a lock shell's child is
-refused every attachment-creating request (`Ultimate64TempHygieneError`),
-exactly as an unlocked process is. `flash_firmware`,
+**`DeviceLock(allow_nested=True)` joins a verified lock shell (#661).** A
+live module run as a child of a lock shell used to queue behind its own
+parent until the timeout, in the module-scoped live fixtures, in
+`tests/conftest.py`'s per-test guard and in `create_manager`, because
+`allow_nested` joined only a hold of the same process. Now an `acquire` with
+`allow_nested=True` that finds no in-process hold asks `lock_shell_holds`
+(the claim is verified, never trusted: the lockfile's live holder, after
+alias folding, is the PID in `C64U_LOCK_PID`, and that PID is an ancestor of
+this process) and, if it verifies, returns at once. Any other outcome
+(variable unset, another device, a dead pid, a holder that is not that pid,
+an ancestor that is not the holder, a non-ancestor holder, a `lock_dir` other
+than the default) changes nothing: the acquire queues exactly as before.
+Without `allow_nested` nothing changes. The check is made at acquire time
+only; if the shell releases or dies afterwards the joined holder is not told
+(the shell must keep the lock for as long as the child runs, as above).
+
+A joined hold owns no flock: its `release` never unlocks, rewrites, touches
+or unlinks the lockfile and never starts or stops a heartbeat, and it does
+not advance the acquire epoch (the shell's hold is one continuous hold). It
+registers in the in-process hold registry, so `held_by_this_process`, the
+unlocked-client notice, the leak-prone refusal (#513) and the `/Temp`
+hygiene see the device as held. Hygiene in a joined hold: the shell's own
+release runs in another process and cannot see this process's ledger, so
+when the last joined reference in this process is released, this process
+runs its own release drain (the registered release callbacks), while the
+shell's flock is still held. The drain runs only if the claim still
+verifies at that moment; if the shell has gone or no longer holds the lock,
+the drain is skipped with a WARNING (running it would be unlocked). The
+ledger's budget and handover sweep behave as for any holder: the first
+attachment sweeps, because this process has never swept the device.
+
+**Outside a `DeviceLock` join, the `/Temp` hygiene does not accept a lock
+shell.** Its ledger, its handover sweep and its release drains belong to
+the process that holds the flock or has joined it as above, so
+`Ultimate64Client` and `liveness_probe` still gate on `lock_held_for`
+alone. On a leak-prone device a lock shell's child that did not join (a
+plain `DeviceLock` or no lock at all) is refused every attachment-creating
+request (`Ultimate64TempHygieneError`), exactly as an unlocked process is.
+`flash_firmware`,
 `save_config_item_to_flash`, `save_time_zone_to_flash` and
 `enable_ftp_service` also still need the lock held by this process.
 
