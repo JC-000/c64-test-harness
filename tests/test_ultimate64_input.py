@@ -620,7 +620,7 @@ def test_other_refusals_stay_plain_errors_with_the_devices_message(device, host,
 
 
 #: What a build of the upstream v3.15a tag source answered a mouse event with
-#: (measured 2026-12-16 on an Ultimate 64 Elite): HTTP 400 and this message.
+#: (measured 2026-12-16 (UTC) on an Ultimate 64 Elite): HTTP 400 and this message.
 _NO_MOUSE_400 = json.dumps(
     {"errors": ["events[%d]: `kind` must be one of `keyboard`, `joystick`, or `release_all`."]}
 )
@@ -684,6 +684,43 @@ def test_a_kind_refusal_pointing_at_a_non_mouse_event_stays_plain(device, host):
     batch = [inp.joystick_event(1, ("up",), "press"), inp.mouse_move_event(1, 1)]
     with pytest.raises(Ultimate64Error) as excinfo:
         _client(host).send_input_events(batch)
+    assert type(excinfo.value) is Ultimate64Error
+
+
+def test_a_transition_refusal_on_a_mouse_batch_stays_plain(device, host):
+    """Master's wording for a bad transition names no ``mouse`` either; only
+    the ``kind`` token tells it from a refused kind."""
+    device.input_status = 400
+    device.input_error_body = (
+        b'{"errors": ["events[0]: `transition` must be one of `press`, `release`, or `tap`."]}'
+    )
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).mouse_tap("left")
+    assert type(excinfo.value) is Ultimate64Error
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_non_400_with_the_refusal_body_stays_plain(device, host, status):
+    _no_mouse(device)
+    device.input_status = status
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).mouse_move(1, 1)
+    assert type(excinfo.value) is Ultimate64Error
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"errors": "`kind` must be one of `keyboard`, `joystick`, or `release_all`."}',
+        b'{"error": "`kind` must be one of `keyboard`, `joystick`, or `release_all`."}',
+        b"not json",
+    ],
+)
+def test_a_400_without_an_errors_list_stays_plain(device, host, body):
+    device.input_status = 400
+    device.input_error_body = body
+    with pytest.raises(Ultimate64Error) as excinfo:
+        _client(host).mouse_move(1, 1)
     assert type(excinfo.value) is Ultimate64Error
 
 

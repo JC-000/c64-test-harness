@@ -465,17 +465,30 @@ def _port1_pot(client: Ultimate64Client) -> tuple[int, int]:
 @pytest.fixture
 def mouse(released: Ultimate64Client, unswapped: None) -> Ultimate64Client:
     """``released`` with port 1 idle: no joystick or mouse line already low."""
-    # A build of the upstream v3.15a tag source has the route without mouse
-    # events and answers HTTP 400 (measured 2026-12-16): skip, not fail.
-    # Releasing a button that is not held is accepted, so this changes nothing.
-    try:
-        released.mouse_release("left")
-    except Ultimate64InputMouseUnsupportedError as exc:
-        pytest.skip(f"firmware input route without mouse events: {exc}")
+    # Source-read at the v3.15a tag: a firmware from before mouse events has
+    # no ``mouse`` member in the state.  Detect it without a POST, which would
+    # attach the mouse on firmware that has it.
+    state = released.get_input_state()
+    if "mouse" not in state:
+        pytest.skip(f"firmware input route without mouse events: state members {sorted(state)}")
     cia, seen = _cia(released)
     if cia.held(1) != () or cia.held(2) != ():
         pytest.skip(f"a control port reads a held line with nothing pressed ({seen})")
     return released
+
+
+def test_a_mouse_event_without_mouse_support_raises_the_named_error(
+    released: Ultimate64Client,
+) -> None:
+    """On firmware whose state has no ``mouse`` member a mouse event is
+    refused with the named error.  That absence is source-read at the v3.15a
+    tag; this test is its device check.  Nothing is applied (the firmware
+    validates the whole batch first).  Deliberately not the ``mouse``
+    fixture, which skips on exactly that firmware."""
+    if "mouse" in released.get_input_state():
+        pytest.skip("firmware has mouse events")
+    with pytest.raises(Ultimate64InputMouseUnsupportedError):
+        released.mouse_release("left")
 
 
 @pytest.mark.parametrize("button, line", (("left", "fire"), ("right", "up"), ("middle", "down")))

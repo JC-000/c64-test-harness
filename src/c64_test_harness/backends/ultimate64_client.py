@@ -92,7 +92,7 @@ _IDENTITY_SEEN_WARNED: set[str] = set()
 _IDENTITY_SEEN_GUARD = threading.Lock()
 
 
-_KIND_REFUSAL = re.compile(r"`?kind`?\s+must be one of", re.IGNORECASE)
+_KIND_REFUSAL = re.compile(r"`?kind`?\s+must be one of")
 _EVENT_INDEX = re.compile(r"events\[(\d+)\]")
 
 
@@ -323,7 +323,7 @@ class Ultimate64InputMouseUnsupportedError(Ultimate64Error):
 
     The route is there, as are keyboard, joystick and ``release_all``; the
     build predates the mouse events, which came into upstream master after
-    the ``v3.15a`` tag.  Evidence: measured 2026-12-16 on an Ultimate 64
+    the ``v3.15a`` tag.  Evidence: measured 2026-12-16 (UTC) on an Ultimate 64
     Elite running a build of the upstream ``v3.15a`` tag source (not the
     shipped binary), which answered a mouse event with ``events[0]: `kind`
     must be one of `keyboard`, `joystick`, or `release_all`.``  The match

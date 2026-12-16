@@ -30,7 +30,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     HTTP 400, saying the event `kind` must be one of kinds that do not include
     `mouse`, now raises this new `Ultimate64Error` subclass (exported from the
     package root; `status` 400) instead of a plain `Ultimate64Error`. Any other
-    400 is unchanged. Measured 2026-12-16 on an Ultimate 64 Elite running a
+    400 is unchanged. Measured 2026-12-16 (UTC) on an Ultimate 64 Elite running a
     build of the upstream v3.15a tag source (not the shipped binary): keyboard,
     joystick and `release_all` work, a mouse event is refused.
   - *Who is affected:* code that catches `Ultimate64Error` still does. Code

@@ -203,7 +203,7 @@ Hardware without the block that drives the lines answers 501, and the client
 raises ``Ultimate64InputUnavailableError``.  The two are separate classes
 because a 501 is not a missing route.  A build of the upstream ``v3.15a``
 tag source has the route with keyboard, joystick and ``release_all`` only
-(measured 2026-12-16 on an Ultimate 64 Elite running a build of that source,
+(measured 2026-12-16 (UTC) on an Ultimate 64 Elite running a build of that source,
 not the shipped binary) and answers a mouse event HTTP 400 with
 ``events[0]: `kind` must be one of `keyboard`, `joystick`, or
 `release_all`.``; the client raises ``Ultimate64InputMouseUnsupportedError``
