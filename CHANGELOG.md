@@ -36,6 +36,38 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     at `$0200`, so default allocations are unchanged. Code that enumerates
     `HARNESS_SCRATCH` sees one more entry.
 
+- **`headless_sid_config(base=...)` keeps every field of `base` (#630).**
+  It copied a subset and silently reset the rest (`limit_cycles`,
+  `joyport_io_simulation`, the `ethernet*` fields, `event_*`, `seed`,
+  `sound_record_*`, `exit_screenshot`, `run_as_root`). It now uses
+  `dataclasses.replace`, overriding only `sound`, `sounddev`, `soundarg`,
+  `soundrate`, `soundoutput`, `soundvolume` and a copy of `extra_args`. Callers
+  that passed a `base` carrying any of those fields now get them. A `base` with
+  `ethernet=True` now launches the cartridge in the SID run and may elevate or be
+  refused (see `run_as_root`). With `silent=True` a `base` that sets
+  `sound_record_driver` or `sound_record_file` now raises `ValueError` (the
+  recording would be silence); pass `silent=False` or drop those fields.
+- **`ViceInstanceManager` forwards every `ViceConfig` field to its instances (#630).**
+  - *What changed:* `_start_instance` rebuilt the config field by field and
+    dropped ten: `load_user_config`, `soundvolume`, `event_snapshot_mode`,
+    `event_snapshot_dir`, `event_image_include`, `seed`, `sound_record_driver`,
+    `sound_record_file`, `exit_screenshot` and `run_as_root`. It now uses
+    `dataclasses.replace` on the caller's config, overriding only `port`,
+    `text_monitor_port` and a private copy of `extra_args`, so a field added
+    later cannot be dropped.
+  - *Who is affected:* callers who set any of those ten on a config passed to
+    `ViceInstanceManager` or `UnifiedManager(vice_config=...)`: they were silently
+    ignored before and now take effect (for example
+    `headless_sid_config(silent=True)`'s `-soundvolume 0`). File-valued fields are
+    forwarded as given and are not made unique per instance, so several instances
+    sharing one path overwrite each other.
+  - *What to do:* a file-path field is safe only when the manager runs a single
+    instance; leave those fields unset when running instances in parallel.
+  - *A run that works today can change:* `run_as_root=False` with ethernet on
+    stock VICE used to launch elevated (the flag was dropped) and now raises
+    `ViceElevationRequiredError`; `run_as_root=True` without ethernet now goes
+    through `sudo -n`, or raises `ViceElevationRequiredError` before launch when
+    sudo is not authorised for that binary; `load_user_config=True` now reads the user's vicerc.
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include
