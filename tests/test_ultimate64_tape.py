@@ -667,7 +667,7 @@ def test_load_and_verify_orders_everything_around_the_wait(make, held):
     assert res.loaded and res.check.complete
     kinds = [e[0] for e in t.log]
     keys_at, sleep_at = kinds.index("keys"), kinds.index("sleep")
-    assert t.log[keys_at] == ("keys", b"LOAD\r")
+    assert t.log[keys_at] == ("keys", b"\x8dLOAD\r")
     # Before the LOAD: the area and the end pointer were zeroed.
     writes = [e for e in t.log[:keys_at] if e[0] == "write"]
     assert sum(e[2] for e in writes if e[1] >= 0x0801) == len(prg.data)

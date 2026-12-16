@@ -2308,7 +2308,7 @@ def tape_load_and_verify(transport: Any, host: str, tap_path: str, prg: PrgFile,
     the program lands (default: its own load address; a relocatable program
     loads at the start of BASIC).
     """
-    from ..keyboard import send_text
+    from ..keyboard import type_command
     from ..memory import write_bytes
 
     check_wait(clock_hz=clock_hz, found_pause=found_pause, margin=margin)
@@ -2325,7 +2325,7 @@ def tape_load_and_verify(transport: Any, host: str, tap_path: str, prg: PrgFile,
     with cassette_buffer_reserved(transport):
         write_bytes(transport, where, bytes(len(prg.data)))
         write_bytes(transport, 0x00AE, b"\x00\x00")
-        send_text(transport, "LOAD\r")
+        type_command(transport, "LOAD\r")
         try:
             play = driver.start_tape(tap_path)
             # #573: wait the cassette I/O out; no memory or screen read until it is over.

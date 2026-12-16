@@ -103,7 +103,7 @@ class _Device:
                 self.mem[addr:addr + len(data)] = data
             if addr == 0x00C6 and self.runs:
                 typed = bytes(self.mem[0x0277:0x0277 + data[0]])
-                assert typed == b"SYS49152\r"
+                assert typed == b"\x8dSYS49152\r"
                 cpu = _ControlTargetUci(self)
                 cpu.mem[:] = self.mem
                 cpu.run(max_steps=3_000_000)

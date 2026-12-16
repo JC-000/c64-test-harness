@@ -420,13 +420,18 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(menu_closed: Ultimate64Client
     ), "BASIC did not come up after the reset"
     time.sleep(_BASIC_SETTLE_SECONDS)
     _require_menu_closed(released)
-    released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
-    time.sleep(_TYPING_SECONDS)
-    grid = wait_for_text(
-        transport, _TYPED_WORD, timeout=10.0, poll_interval=1.0, verbose=False
-    )
-    assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
-    assert released.get_input_state()["keyboard"]["inputs"] == []
+    try:
+        released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
+        time.sleep(_TYPING_SECONDS)
+        grid = wait_for_text(
+            transport, _TYPED_WORD, timeout=10.0, poll_interval=1.0, verbose=False
+        )
+        assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
+        assert released.get_input_state()["keyboard"]["inputs"] == []
+    finally:
+        # The word has no RETURN: it stays on the cursor line, and a later
+        # typed SYS would be appended to it (#658).  A reset clears the line.
+        released.reset()
 
 
 # --------------------------------------------------------------------- mouse
