@@ -25,10 +25,6 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **New `sweep_stale_vice_rc_files()` and `cleanup_vice_ports.py --sweep-rc-files` remove rc files a killed launcher left behind (#636).**
-  - *What changed:* `ViceProcess` writes its ethernet rc file under the user's temp directory (on macOS `/var/folders/.../T/`), while the root bridge scripts sweep only `/tmp`, so a launcher killed before `stop()` (the watchdog does not remove the file) left it for good. The scripts are unchanged, because root must not delete by path in a user-owned directory. The new user-side function (in `backends/vice_lifecycle.py`) and the opt-in CLI flag remove leftovers: regular files named `vice_eth_*.rc`, owned by the caller, at least 60 s old, not named on any running process's command line; it refuses to run as root and deletes nothing when the process listing fails or is empty.
-  - *Who is affected:* nobody unless they call it; nothing runs it automatically.
-
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include
@@ -412,6 +408,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `docs/development.md` § "Live test gates".
 
 ### Additions
+
+- **New `sweep_stale_vice_rc_files()` and `cleanup_vice_ports.py --sweep-rc-files` remove rc files a killed launcher left behind (#636).**
+  - *What changed:* `ViceProcess` writes its ethernet rc file under the user's temp directory (on macOS `/var/folders/.../T/`), while the root bridge scripts sweep only `/tmp`, so a launcher killed before `stop()` (the watchdog does not remove the file) left it for good. The scripts are unchanged, because root must not delete by path in a user-owned directory. The new user-side function (in `backends/vice_lifecycle.py`) and the opt-in CLI flag remove leftovers: regular files named `vice_eth_*.rc`, owned by the caller, at least 60 s old, not named on any running process's command line; it refuses to run as root and deletes nothing when the process listing fails or is empty.
+  - *Who is affected:* nobody unless they call it (exit codes 4 and 5 of the flag are new); nothing runs it automatically.
 
 - `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. Not measured on C64 Ultimate hardware yet.
 - **Mouse events on the firmware input route** (issue #605,

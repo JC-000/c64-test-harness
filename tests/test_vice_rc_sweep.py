@@ -26,8 +26,8 @@ def _old(path: Path, age: float = 3600.0) -> Path:
 
 def _sweep(tmp_path: Path, **kw):
     # Guard: never let a test sweep anything outside its own tmp_path.
-    d = Path(kw.pop("directory", tmp_path))
-    assert str(d.resolve()).startswith(str(tmp_path.resolve()))
+    d = kw.pop("directory", tmp_path)
+    assert os.path.realpath(d).startswith(os.path.realpath(tmp_path))
     kw.setdefault("process_args", PS)
     return sweep_stale_vice_rc_files(d, **kw)
 
@@ -135,3 +135,33 @@ def test_trailing_slash_directory_matches_listing(tmp_path):
     listing = f"x64sc -addconfig {f}\n"
     assert _sweep(tmp_path, directory=str(tmp_path) + "/", process_args=listing) == []
     assert f.exists()
+    got = _sweep(tmp_path, directory=str(tmp_path) + "/")  # not listed: removed
+    assert got == [str(f)]
+
+
+def test_in_use_match_ignores_how_the_directory_is_spelled(tmp_path, monkeypatch):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    f = _old(tmp_path / "vice_eth_spell.rc")
+    listing = f"x64sc -addconfig {f}\n"
+    monkeypatch.chdir(tmp_path)
+    for spelling in ("sub/..", "./", str(sub) + "/.."):
+        assert _sweep(tmp_path, directory=spelling, process_args=listing) == []
+        assert f.exists()
+
+
+def test_default_directory_is_resolved_but_explicit_one_is_strict(tmp_path, monkeypatch):
+    import tempfile
+
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "T"
+    link.symlink_to(real)
+    f = _old(real / "vice_eth_default.rc")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(link))
+    got = sweep_stale_vice_rc_files(process_args=PS)
+    assert got == [str(f)]
+    g = _old(real / "vice_eth_strict.rc")
+    with pytest.raises(OSError):
+        sweep_stale_vice_rc_files(link, process_args=PS)
+    assert g.exists()

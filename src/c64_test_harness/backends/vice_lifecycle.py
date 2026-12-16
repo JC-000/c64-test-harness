@@ -72,8 +72,11 @@ def sweep_stale_vice_rc_files(
         raise PermissionError(
             "sweep_stale_vice_rc_files must run as the invoking user, not root"
         )
-    base = os.fspath(directory) if directory is not None else tempfile.gettempdir()
-    base = base.rstrip("/") or "/"
+    if directory is not None:
+        base = os.fspath(directory)  # an explicit directory stays strict
+    else:
+        # gettempdir() may be a symlink (/tmp on macOS), which O_NOFOLLOW refuses.
+        base = os.path.realpath(tempfile.gettempdir())
     dfd = os.open(base, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW)
     removed: list[str] = []
     try:
@@ -100,7 +103,7 @@ def sweep_stale_vice_rc_files(
             return removed  # cannot see processes: fail closed
         now = time.time()
         for n in names:
-            path = f"{base}/{n}"
+            path = os.path.join(base, n)
             try:
                 st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
             except OSError:
@@ -109,7 +112,9 @@ def sweep_stale_vice_rc_files(
                 continue
             if now - st.st_mtime < min_age:
                 continue
-            if re.search(rf"(?<![^\s=]){re.escape(path)}(?!\S)", process_args):
+            # Match the file name as the last component of a token, so the
+            # spelling of the directory (symlink, relative, "..") is moot.
+            if re.search(rf"(?:^|[\s=/]){re.escape(n)}(?!\S)", process_args, re.M):
                 continue
             try:
                 os.unlink(n, dir_fd=dfd)

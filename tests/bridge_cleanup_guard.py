@@ -65,9 +65,9 @@ Residuals, which this cannot close from the test side:
 * ``/tmp/vice_eth_*.rc``.  The repo copies of both teardown scripts and of
   both cleanup scripts ``rm -f /tmp/vice_eth_*.rc`` for every owner, and no
   probe here looks at those files.  ``ViceProcess`` writes its rc file under
-  ``$TMPDIR`` (``/tmp`` when unset, as on a typical Linux box), so another lane that has written one but whose
-  ``x64sc`` has not read it yet loses its ethernet configuration.  On macOS
-  the harness writes them under ``$TMPDIR``, and the hardened copies some
+  ``$TMPDIR`` (``/tmp`` when unset, as on a typical Linux box), so on such
+  a box another lane that has written one but whose ``x64sc`` has not read
+  it yet loses its ethernet configuration.  The hardened copies some
   benches install under ``/usr/local/libexec`` dropped the ``rm``.
 * Linux ``hidepid``.  ``_linux_processes`` skips ``/proc`` entries it
   cannot read, so with ``hidepid`` another user's ``dnsmasq`` is invisible
