@@ -25,6 +25,22 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`ViceInstanceManager` forwards every `ViceConfig` field to its instances (#630).**
+  - *What changed:* `_start_instance` rebuilt the config field by field and
+    dropped ten: `load_user_config`, `soundvolume`, `event_snapshot_mode`,
+    `event_snapshot_dir`, `event_image_include`, `seed`, `sound_record_driver`,
+    `sound_record_file`, `exit_screenshot` and `run_as_root`. It now uses
+    `dataclasses.replace` on the caller's config, overriding only `port`,
+    `text_monitor_port` and a private copy of `extra_args`, so a field added
+    later cannot be dropped.
+  - *Who is affected:* callers who set any of those ten on a config passed to
+    `ViceInstanceManager` or `UnifiedManager(vice_config=...)`: they were silently
+    ignored before and now take effect (for example
+    `headless_sid_config(silent=True)`'s `-soundvolume 0`). File-valued fields are
+    forwarded as given and are not made unique per instance, so several instances
+    sharing one path overwrite each other.
+  - *What to do:* give each instance its own path (one manager per path), or
+    leave those fields unset when running instances in parallel.
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include
