@@ -1057,7 +1057,9 @@ def headless_sid_config(
     :param base: Optional config to start from.  Every field is kept
         except the sound ones this function sets (``sound``, ``sounddev``,
         ``soundarg``, ``soundrate``, ``soundoutput``, ``soundvolume``);
-        ``extra_args`` is copied.
+        ``extra_args`` is copied.  With ``silent=True`` a base that sets
+        ``sound_record_driver`` or ``sound_record_file`` raises
+        ``ValueError`` (the recording would be silence).
     :param silent: Pass ``-soundvolume 0``.  Safe for register reads,
         and it stops warped runs screeching.  Set False when the WAV
         contents matter.
@@ -1066,6 +1068,14 @@ def headless_sid_config(
     :returns: A new :class:`ViceConfig`.
     """
     src = base or ViceConfig()
+    if silent and (
+        src.sound_record_driver is not None or src.sound_record_file is not None
+    ):
+        raise ValueError(
+            "headless_sid_config(silent=True) with a base that sets "
+            "sound_record_driver / sound_record_file would record silence "
+            "(-soundvolume 0); pass silent=False or drop the recording fields"
+        )
     if wav_path is None:
         fd, wav_path = tempfile.mkstemp(prefix="c64-sid-", suffix=".wav")
         os.close(fd)

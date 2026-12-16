@@ -509,9 +509,9 @@ class TestHeadlessSidConfigBase:
         import dataclasses
         from c64_test_harness.backends.vice_lifecycle import headless_sid_config
         base = TestConfigForwarding._non_default_config()
-        got = headless_sid_config(tmp_path / "a.wav", base=base, silent=True)
+        got = headless_sid_config(tmp_path / "a.wav", base=base, silent=False)
         assert got.sounddev == "wav" and got.sound is True
-        assert got.soundvolume == 0
+        assert got.soundvolume is None
         assert got.extra_args == base.extra_args
         assert got.extra_args is not base.extra_args
         for f in dataclasses.fields(ViceConfig):
@@ -520,3 +520,12 @@ class TestHeadlessSidConfigBase:
             assert getattr(base, f.name) != getattr(ViceConfig(), f.name) or \
                 f.name in ("port", "text_monitor_port"), f.name
             assert getattr(got, f.name) == getattr(base, f.name), f.name
+
+    def test_silent_with_recording_fields_is_refused(self, tmp_path):
+        from c64_test_harness.backends.vice_lifecycle import headless_sid_config
+        base = ViceConfig(sound_record_driver="wav", sound_record_file="r.wav")
+        with pytest.raises(ValueError, match="sound_record"):
+            headless_sid_config(tmp_path / "a.wav", base=base)
+        got = headless_sid_config(tmp_path / "a.wav", base=base, silent=False)
+        assert (got.sound_record_driver, got.sound_record_file) == ("wav", "r.wav")
+        assert headless_sid_config(tmp_path / "b.wav").soundvolume == 0
