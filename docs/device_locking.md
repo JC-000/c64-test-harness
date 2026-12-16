@@ -637,7 +637,9 @@ What a joined child may and may not do:
   saying a sibling holds the turn; the flock queue could not succeed while
   the shell holds, and waiting there would last as long as the shell run
   (#661 again, for siblings). If the claim no longer verifies, the acquire
-  queues as for any caller without a shell. Each first join advances the acquire epoch: for the
+  queues as for any caller without a shell, with a fresh timeout, so a
+  caller whose claim stopped verifying during the turn wait can wait up to
+  twice its budget in total. Each first join advances the acquire epoch: for the
   `/Temp` hygiene it is a handover, so the ledger sweeps before its next
   attachment, exactly as between consecutive real holders; no other joiner
   has an upload in flight while it does.

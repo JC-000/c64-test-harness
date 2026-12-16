@@ -541,7 +541,7 @@ _PARENT_OF_GRANDCHILD = textwrap.dedent(
     """
 )
 
-_WARNING_TEXT = "timed out waiting for a sibling process"
+_WARNING_TEXT = "timed out waiting for another process under the same lock shell"
 
 
 @pytest.fixture
@@ -694,3 +694,30 @@ def test_enable_ftp_service_accepts_a_joined_hold_and_refuses_once_the_shell_let
             enable_ftp_service(client)
     finally:
         lock.release()
+
+
+_NO_PROGRESS_CHILD = _DEFAULT_WINDOW_CHILD.replace("lock.acquire(timeout=float(sys.argv[2]))", "lock.acquire(timeout=float(sys.argv[2]), progress_window=None)")
+
+
+def test_a_timed_out_turn_with_a_claim_that_no_longer_verifies_queues_normally(shell, lockdir):
+    first = _spawn_joiner()  # A holds the turn past B's timeout
+    other = None
+    try:
+        assert "first" in json.loads(first.stdout.readline())
+        b = subprocess.Popen([sys.executable, "-c", _NO_PROGRESS_CHILD, HOST, "3"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True,
+                             env=_env(C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST))
+        time.sleep(1.0)  # B is waiting for .join
+        shell.release()  # the shell lets go during the wait ...
+        other = subprocess.Popen([sys.executable, "-c", _HOLDER, HOST], stdout=subprocess.PIPE, text=True, env=_env())
+        assert other.stdout.readline().strip() == "held"  # ... and a third process holds the device
+        res, err = _child_json(b, 30)
+        assert res["got"] is False and res["joined"] is False
+        assert "not queueing behind the shell" not in err  # the claim is gone: the normal queue, not the busy verdict
+        assert res["elapsed"] > 4.5, res  # the fallback queue ran its own fresh timeout after the turn wait's
+    finally:
+        first.kill()
+        first.wait()
+        if other is not None:
+            other.kill()
+            other.wait()

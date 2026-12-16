@@ -1658,8 +1658,9 @@ class DeviceLock:
         if self._claim_verifies():
             self._join_turn_busy = True
             _log.warning(
-                "DeviceLock %s: timed out waiting for a sibling process to finish "
-                "its turn on the lock shell's hold (pid=%s holds the device and "
+                "DeviceLock %s: timed out waiting for another process under the same "
+                "lock shell (a sibling, or this process's own joined parent) to "
+                "finish its turn on the shell's hold (pid=%s holds the device and "
                 "this process is its descendant); not queueing behind the shell, "
                 "which would wait for the whole shell run",
                 self._device_host, os.environ.get("C64U_LOCK_PID"),
