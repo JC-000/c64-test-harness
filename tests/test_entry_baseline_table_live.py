@@ -242,8 +242,9 @@ def test_item_counts_and_totals_match_the_record(
     same_version = not firmware_mismatch(record, info.get("firmware_version"))
     build_note = (
         " The device reports the recorded version string, so this is a "
-        "different build of that version: the record describes a build of "
-        "upstream master at or after the commit named in its counts_source."
+        "different build of that version: the record's counts equal upstream "
+        "master source at the commit named in its counts_source, and do not "
+        "equal the public v3.15 / v3.15a tags."
         if same_version else ""
     )
     assert not diffs, (
