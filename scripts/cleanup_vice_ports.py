@@ -22,6 +22,7 @@ for rationale.
 Usage:
     python3 scripts/cleanup_vice_ports.py --range 6511:6531,6560:6580
     python3 scripts/cleanup_vice_ports.py --range 6511:6531 --dry-run
+    python3 scripts/cleanup_vice_ports.py --sweep-rc-files   # as yourself, not sudo
     python3 scripts/cleanup_vice_ports.py --help
 
 Exit codes:
@@ -463,7 +464,31 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only print errors and the final summary",
     )
+    parser.add_argument(
+        "--sweep-rc-files",
+        action="store_true",
+        help=(
+            "Instead of the port scan, remove stale vice_eth_*.rc files left "
+            "in the temp directory by a launcher that died without stop() "
+            "(#636). Run as yourself, never with sudo."
+        ),
+    )
     args = parser.parse_args(argv)
+
+    if args.sweep_rc_files:
+        try:
+            from c64_test_harness.backends.vice_lifecycle import (
+                sweep_stale_vice_rc_files,
+            )
+
+            removed = sweep_stale_vice_rc_files()
+        except PermissionError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        for path in removed:
+            print(f"removed {path}")
+        print(f"{len(removed)} stale rc file(s) removed")
+        return 0
 
     try:
         ranges = parse_ranges(args.range_spec)

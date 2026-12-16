@@ -13,7 +13,7 @@
 # Kills leftover VICE processes (scoped to harness ports), tears down the
 # br-c64 bridge and its tap-c64-0/tap-c64-1 interfaces, removes the iptables
 # FORWARD rules added by setup-bridge-tap.sh, and cleans up stale
-# vice_eth_*.rc files (/tmp and the invoking user's temp dir).
+# /tmp/vice_eth_*.rc files.
 #
 # Unlike the normal test lifecycle (ViceProcess context manager), this
 # script is a last-resort cleanup when a test has crashed mid-run and left
@@ -145,59 +145,17 @@ fi
 echo
 
 # --- 5. Remove stale temp vicerc files ------------------------------------
-echo "[5/5] Removing stale vice_eth_*.rc files (/tmp and the invoking user's temp dir)..."
-# BEGIN vice-rc-sweep
-# ViceProcess writes its ethernet rc file with tempfile.mkstemp(), i.e. under
-# the invoking user's $TMPDIR (on macOS a per-user /var/folders/.../T/), not
-# under /tmp.  sudo resets the environment, so $TMPDIR in a root script is
-# not that directory: ask for the invoking user's own.  Scripts are copied
-# and digest-pinned in sudoers, so this block is inlined, not sourced.
-vice_rc_dirs() {
-    echo /tmp
-    if [[ -n "${TMPDIR:-}" ]]; then
-        echo "${TMPDIR%/}"
-    fi
-    if [[ "$(uname -s)" == "Darwin" ]]; then
-        if [[ "$(id -u)" == "0" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-            sudo -n -u "$SUDO_USER" getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true
-        else
-            getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true
-        fi
-    fi
-}
-
-# sweep_vice_rc DIR...: remove regular files DIR/vice_eth_*.rc.  Symlinks and
-# directories with that name are left alone, and so is a file named on the
-# command line of a running process (a live x64sc was started with
-# -addconfig <that file>; other projects run x64sc on this machine).
-sweep_vice_rc() {
-    local d f running found=0
-    running="$(ps -axww -o args= 2>/dev/null || true)"
-    for d in "$@"; do
-        d="${d%/}"
-        [[ -n "$d" && -d "$d" ]] || continue
-        for f in "$d"/vice_eth_*.rc; do
-            [[ -f "$f" && ! -L "$f" ]] || continue
-            if grep -qF -- "$f" <<<"$running"; then
-                echo "  [in use, kept] $f"
-                continue
-            fi
-            if rm -f -- "$f"; then
-                echo "  [removed] $f"
-                found=1
-            fi
-        done
+echo "[5/5] Removing stale /tmp/vice_eth_*.rc files..."
+shopt -s nullglob
+rc_files=(/tmp/vice_eth_*.rc)
+if [[ ${#rc_files[@]} -gt 0 ]]; then
+    for f in "${rc_files[@]}"; do
+        rm -f "$f" && echo "  [removed] $f"
     done
-    if [[ "$found" -eq 0 ]]; then
-        echo "  no stale vicerc files"
-    fi
-    return 0
-}
-# END vice-rc-sweep
-
-rc_dirs=()
-while IFS= read -r d; do rc_dirs+=("$d"); done < <(vice_rc_dirs | sort -u)
-sweep_vice_rc "${rc_dirs[@]}"
+else
+    echo "  no stale vicerc files"
+fi
+shopt -u nullglob
 echo
 
 echo "=== Cleanup complete ==="

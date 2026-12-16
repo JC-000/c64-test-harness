@@ -40,10 +40,10 @@ whoever owns them, so every script this test runs goes through
     setup started and one of the interfaces still exists, runs the
     *teardown* script after the same re-check.  It never runs the cleanup
     script.  The teardown script signals no process and removes the three
-    interfaces; the repo copy also sweeps ``vice_eth_*.rc`` (``/tmp`` and the
-    user's ``$TMPDIR``) for every owner, skipping files a running process
-    names (so does the repo cleanup), while the hardened copy under
-    ``/usr/local/libexec`` does not.
+    interfaces; the repo copy also runs ``rm -f /tmp/vice_eth_*.rc`` for
+    every owner (so does the repo cleanup), while the hardened copy under
+    ``/usr/local/libexec`` does not.  The harness writes its own rc files
+    under ``$TMPDIR`` on macOS, not ``/tmp``.
 
 Residual race: a check and the script run it guards are two steps.  The
 window runs from shortly before the re-check (a foreign ``x64sc`` already

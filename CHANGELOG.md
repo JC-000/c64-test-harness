@@ -25,9 +25,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **The bridge teardown and cleanup scripts sweep the directory `ViceProcess` really writes its rc file to (#636).**
-  - *What changed:* the four scripts (`teardown-bridge-feth-macos.sh`, `teardown-bridge-tap.sh`, `cleanup-bridge-feth-macos.sh`, `cleanup-bridge-networking.sh`) removed `/tmp/vice_eth_*.rc`, but `ViceProcess` writes under the user's temp directory (on macOS `/var/folders/.../T/`), so they never saw its files. They now sweep `/tmp`, `$TMPDIR` and, on macOS, the invoking user's temp directory (found as `$SUDO_USER`, since sudo resets `$TMPDIR`). Only regular files named `vice_eth_*.rc` are removed (never a symlink or a directory), and a file named on the command line of a running process is kept. Script paths and invocation are unchanged, so sudoers rules still match, but a rule pinned by `sha256:` must be re-installed because the script contents changed.
-  - *Who is affected:* benches that install copies of these scripts under a sudoers digest.
+- **New `sweep_stale_vice_rc_files()` and `cleanup_vice_ports.py --sweep-rc-files` remove rc files a killed launcher left behind (#636).**
+  - *What changed:* `ViceProcess` writes its ethernet rc file under the user's temp directory (on macOS `/var/folders/.../T/`), while the root bridge scripts sweep only `/tmp`, so a launcher killed before `stop()` (the watchdog does not remove the file) left it for good. The scripts are unchanged, because root must not delete by path in a user-owned directory. The new user-side function (in `backends/vice_lifecycle.py`) and the opt-in CLI flag remove leftovers: regular files named `vice_eth_*.rc`, owned by the caller, at least 60 s old, not named on any running process's command line; it refuses to run as root and deletes nothing when the process listing fails or is empty.
+  - *Who is affected:* nobody unless they call it; nothing runs it automatically.
 
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with

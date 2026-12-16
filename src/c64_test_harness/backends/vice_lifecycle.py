@@ -10,6 +10,7 @@ import atexit
 import logging
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -43,6 +44,82 @@ if TYPE_CHECKING:
 
 
 _log = logging.getLogger(__name__)
+
+
+def sweep_stale_vice_rc_files(
+    directory: str | os.PathLike[str] | None = None,
+    *,
+    min_age: float = 60.0,
+    process_args: str | None = None,
+) -> list[str]:
+    """Remove ``vice_eth_*.rc`` files a launcher left behind (#636).
+
+    ``ViceProcess.stop()`` deletes its own rc file; a launcher killed
+    without running ``stop()`` leaves it (the watchdog only signals x64sc).
+    This runs as the invoking user, never root, and only in *directory*
+    (default ``tempfile.gettempdir()``, where ``ViceProcess`` writes).
+    It opens the directory once and works relative to that descriptor, so a
+    swapped path component cannot redirect it.  A file is removed only if it
+    is a regular file (not a symlink) owned by the current uid, at least
+    *min_age* seconds old (covers the gap between ``mkstemp`` and the x64sc
+    exec), and not named on the command line of any running process.  If the
+    process listing fails or is empty, nothing is removed.  *process_args*
+    replaces the ``ps`` listing (tests).  Returns the removed paths.
+    """
+    import stat as _stat
+
+    if os.geteuid() == 0:
+        raise PermissionError(
+            "sweep_stale_vice_rc_files must run as the invoking user, not root"
+        )
+    base = os.fspath(directory) if directory is not None else tempfile.gettempdir()
+    base = base.rstrip("/") or "/"
+    dfd = os.open(base, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW)
+    removed: list[str] = []
+    try:
+        names = []
+        with os.scandir(dfd) as it:
+            for entry in it:
+                n = entry.name
+                if n.startswith("vice_eth_") and n.endswith(".rc"):
+                    names.append(n)
+        if not names:
+            return removed
+        if process_args is None:
+            try:
+                out = subprocess.run(
+                    ["ps", "-axww", "-o", "args="],
+                    capture_output=True, text=True, timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return removed
+            if out.returncode != 0:
+                return removed
+            process_args = out.stdout
+        if not process_args.strip():
+            return removed  # cannot see processes: fail closed
+        now = time.time()
+        for n in names:
+            path = f"{base}/{n}"
+            try:
+                st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                continue
+            if not _stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                continue
+            if now - st.st_mtime < min_age:
+                continue
+            if re.search(rf"(?<![^\s=]){re.escape(path)}(?!\S)", process_args):
+                continue
+            try:
+                os.unlink(n, dir_fd=dfd)
+            except OSError:
+                continue
+            removed.append(path)
+            _log.info("removed stale VICE rc file %s", path)
+    finally:
+        os.close(dfd)
+    return removed
 
 _IS_MACOS = platform.system() == "Darwin"
 

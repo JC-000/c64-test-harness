@@ -29,12 +29,11 @@ interface remains.  It never runs the cleanup script.
 
 What the guard does not cover:
 
-* Both the cleanup and the teardown script sweep ``vice_eth_*.rc`` in
-  ``/tmp`` and the user temp directory for every owner (``ViceProcess``
-  writes its rc file under ``$TMPDIR``).  A file that a running process
-  names on its command line is kept, but another lane that has written one
-  and whose ``x64sc`` has not started yet loses its ethernet configuration,
-  and the guard cannot see that lane because it is not listening yet.  The teardown script otherwise
+* Both the cleanup and the teardown script run ``rm -f /tmp/vice_eth_*.rc``
+  for every owner, and on a Linux box with ``TMPDIR`` unset that is where
+  ``ViceProcess`` writes its rc file.  Another lane that has written one but whose ``x64sc`` has not read
+  it yet loses its ethernet configuration, and the guard cannot see that
+  lane because it is not listening yet.  The teardown script otherwise
   removes the interfaces and FORWARD rules and signals no process.
 * Race: a check and the script run it guards are two steps.  The window
   runs from shortly before the re-check (a foreign ``x64sc`` launched but
@@ -397,7 +396,7 @@ class TestBridgeCleanupScoping:
 
             # Take down what this test created: the teardown script
             # (interfaces and FORWARD rules, signals no process; it also
-            # sweeps vice_eth_*.rc, see the module docstring),
+            # deletes every /tmp/vice_eth_*.rc, see the module docstring),
             # only if setup started and an interface is still there, and
             # only after the guard's re-check.  Never the cleanup script.
             teardown_failures = attempt_steps([
