@@ -25,6 +25,17 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`HARNESS_SCRATCH` registers `$00AE-$00AF` (#634).**
+  - *What changed:* `tape_load_and_verify` zeroes the KERNAL end pointer
+    (EAL) from the host, an address the registry omitted. It is now an
+    entry owned by `backends.ultimate64_tape.tape_load_and_verify`, non-transient
+    (the prior value is not written back and no reset follows to wipe it).
+  - *Who is affected:* `MemoryArbiter` with an explicit zero-page `window=`
+    no longer returns `$AE/$AF` (`is_free` is False there); `MemoryPolicy.from_prg`
+    now warns for a PRG whose load image covers them. The default window starts
+    at `$0200`, so default allocations are unchanged. Code that enumerates
+    `HARNESS_SCRATCH` sees one more entry.
+
 - **`headless_sid_config(base=...)` keeps every field of `base` (#630).**
   It copied a subset and silently reset the rest (`limit_cycles`,
   `joyport_io_simulation`, the `ethernet*` fields, `event_*`, `seed`,

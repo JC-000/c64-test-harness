@@ -1309,6 +1309,9 @@ ST=$40, and a repeated LOAD of the same file leaves the earlier copy's tail in
 RAM. Only the end pointer `$AE/$AF` (`check.end_pointer`, `check.short`) tells
 them apart, and only for this LOAD if you cleared it first: a LOAD that was
 never run (a dropped key, `?SYNTAX ERROR`) leaves the earlier LOAD's pointer.
+`$AE/$AF` is registered harness scratch (`HARNESS_SCRATCH`): that matters for a
+`MemoryArbiter` with an explicit zero-page `window=` (the default starts at
+`$0200`) and for the `MemoryPolicy.from_prg` overlap warning.
 Printing has no such check; compare the printer's output file.
 
 ### Tape on an Ultimate: capture, playback, stimulus (#584)

@@ -41,6 +41,8 @@ class TestIssue169Table:
             0xC400,  # build_socket_write inner-loop scratch
             0xC500,  # uci_socket_write data buffer
             0xCF00,  # tests/test_vice_core.py::_restore_basic stub
+            0x00AE,  # tape_load_and_verify end pointer (#634)
+            0x00AF,
             0x0000,  # snapshot.py CPU port direction
             0x0001,  # snapshot.py CPU port data
         ],
@@ -273,7 +275,7 @@ _NON_TRANSIENT_STARTS = [
     # $00F0 and $00FB are the 6510-side zero-page scratch (#437): written
     # by the emitted 6502 code, not by a host write_memory, so no policy
     # check can see them.  Non-transient — nothing writes them back.
-    0x0000, 0x00C6, 0x00F0, 0x00FB, 0x0277, 0x0314, 0x0334, 0x0339, 0x033C,
+    0x0000, 0x00AE, 0x00C6, 0x00F0, 0x00FB, 0x0277, 0x0314, 0x0334, 0x0339, 0x033C,
     0x0360, 0x03F0,
     0xC000, 0xC100, 0xC400, 0xC403, 0xC500, 0xCF00,
 ]
