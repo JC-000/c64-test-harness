@@ -356,9 +356,7 @@ def test_every_flash_and_persistence_gate_refuses_a_joined_hold(lockdir, monkeyp
     from c64_test_harness.backends.ultimate64_firmware_flash import (
         FirmwareFlashRefusedError, flash_firmware)
     from c64_test_harness.backends.ultimate64_flash import FlashSaveRefusedError, save_config_item_to_flash
-    from c64_test_harness.backends.ultimate64_helpers import enable_ftp_service
     from c64_test_harness.backends.ultimate64_time import TimeZoneSaveRefusedError, save_time_zone_to_flash
-    from c64_test_harness.backends.ultimate64_client import Ultimate64Error
 
     lock = _joined(monkeypatch)
     try:
@@ -368,8 +366,6 @@ def test_every_flash_and_persistence_gate_refuses_a_joined_hold(lockdir, monkeyp
             save_config_item_to_flash(client, "Cat", "Item", "v")
         with pytest.raises(TimeZoneSaveRefusedError, match="joined from a lock shell"):
             save_time_zone_to_flash(client, "Iceland", restart_from_flash=lambda: None)
-        with pytest.raises(Ultimate64Error, match="joined from a lock shell"):
-            enable_ftp_service(client)
         with pytest.raises(FirmwareFlashRefusedError, match="joined from a lock shell"):
             flash_firmware(HOST, MagicMock(), reformat_flash_disk=False, dry_run=True)
     finally:
@@ -513,3 +509,188 @@ def test_a_join_arriving_during_the_drain_waits_for_it(lockdir, monkeypatch):
     assert dl._SHELL_JOINS and list(dl._SHELL_JOINS.values()) == [1]
     second.release()
     assert dl._SHELL_JOINS == {}
+
+
+# ---- R2: a timed-out wait for the join turn does not queue behind the shell ----------------------------
+
+_DEFAULT_WINDOW_CHILD = textwrap.dedent(
+    """
+    import json, logging, sys, time
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    from c64_test_harness.backends.device_lock import DeviceLock
+    lock = DeviceLock(sys.argv[1], allow_nested=True)
+    t0 = time.monotonic()
+    got = lock.acquire(timeout=float(sys.argv[2]))          # the DEFAULT progress_window
+    print(json.dumps({"got": got, "joined": lock._shell_joined, "elapsed": time.monotonic() - t0}), flush=True)
+    lock.release()
+    """
+)
+
+# Joins, then runs a grandchild that tries to join too, and reports what the grandchild saw.
+_PARENT_OF_GRANDCHILD = textwrap.dedent(
+    """
+    import subprocess, sys
+    from c64_test_harness.backends.device_lock import DeviceLock
+    host = sys.argv[1]
+    lock = DeviceLock(host, allow_nested=True)
+    assert lock.acquire(timeout=20, progress_window=None)
+    out = subprocess.run([sys.executable, "-c", sys.argv[2], host, "1.5"], capture_output=True, text=True, timeout=60)
+    print(out.stdout.strip().splitlines()[-1], flush=True)
+    print(out.stderr, file=sys.stderr, flush=True)
+    lock.release()
+    """
+)
+
+_WARNING_TEXT = "timed out waiting for a sibling process"
+
+
+@pytest.fixture
+def heartbeating_shell(lockdir):
+    """This process is a lock shell that heartbeats like a real one (default interval)."""
+    lock = DeviceLock(HOST, heartbeat_interval=0.2)
+    assert lock.acquire(timeout=5)
+    yield lock
+    lock.release()
+
+
+def _child_json(proc, timeout):
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise AssertionError("child still waiting: it queued behind its own lock shell")
+    return json.loads(out.strip().splitlines()[-1]), err
+
+
+def test_a_joiner_whose_turn_wait_times_out_fails_fast_instead_of_queueing_behind_the_shell(heartbeating_shell):
+    first = _spawn_joiner()  # sibling A: joined, holds the turn until told to go
+    try:
+        assert "first" in json.loads(first.stdout.readline())
+        t0 = time.monotonic()
+        b = subprocess.Popen([sys.executable, "-c", _DEFAULT_WINDOW_CHILD, HOST, "1.5"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True,
+                             env=_env(C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST))
+        res, err = _child_json(b, 15)
+        assert res["got"] is False and res["joined"] is False
+        assert time.monotonic() - t0 < 10 and res["elapsed"] < 6, res
+        assert _WARNING_TEXT in err and "not queueing behind the shell" in err
+        assert _flock_is_held(device_lock_path(HOST))  # the shell is still holding throughout
+    finally:
+        first.kill()
+        first.wait()
+
+
+def test_a_grandchild_of_a_joined_child_fails_after_one_timeout_with_the_same_warning(heartbeating_shell):
+    parent = subprocess.Popen([sys.executable, "-c", _PARENT_OF_GRANDCHILD, HOST, _DEFAULT_WINDOW_CHILD],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              env=_env(C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST))
+    res, err = _child_json(parent, 30)
+    assert res["got"] is False and res["joined"] is False
+    assert 1.0 < res["elapsed"] < 5.0, res  # one timeout (1.5 s), not two and not the shell's lifetime
+    assert _WARNING_TEXT in err
+
+
+_JOINER_THEN_REPORT = textwrap.dedent(
+    """
+    import json, sys, time
+    from c64_test_harness.backends.device_lock import DeviceLock
+    lock = DeviceLock(sys.argv[1], allow_nested=True)
+    got = lock.acquire(timeout=float(sys.argv[2]), progress_window=None)
+    print(json.dumps({"got": got, "joined": lock._shell_joined,
+                      "held": DeviceLock.held_by_this_process(sys.argv[1])}), flush=True)
+    lock.release()
+    """
+)
+
+
+def test_a_joiner_waiting_for_its_turn_does_not_come_back_joined_when_the_shell_let_go(shell, lockdir):
+    first = _spawn_joiner()  # A holds the turn on .join
+    other = None
+    try:
+        assert "first" in json.loads(first.stdout.readline())
+        b = subprocess.Popen([sys.executable, "-c", _JOINER_THEN_REPORT, HOST, "6"], stdout=subprocess.PIPE,
+                             text=True, env=_env(C64U_LOCK_PID=str(os.getpid()), C64U_LOCK_HOST=HOST))
+        time.sleep(1.5)  # B is now waiting for .join
+        shell.release()  # the shell lets go ...
+        other = subprocess.Popen([sys.executable, "-c", _HOLDER, HOST], stdout=subprocess.PIPE, text=True, env=_env())
+        assert other.stdout.readline().strip() == "held"  # ... and a third process takes the device
+        first.stdin.write("go\n")  # A gives up its turn; B gets .join and must re-check the claim
+        first.stdin.flush()
+        res, _ = _child_json(b, 30)
+        assert res["joined"] is False and res["held"] is False
+        assert res["got"] is False  # it queued behind the third process and ran out of time
+    finally:
+        first.kill()
+        first.wait()
+        if other is not None:
+            other.kill()
+            other.wait()
+
+
+# ---- R2: an unreadable process table is reported as such ------------------------------------------------
+
+
+def test_unreadable_ancestry_is_named_in_the_refusal_and_the_warning(lockdir, monkeypatch, caplog):
+    from c64_test_harness.backends.ultimate64_temp_gc import lock_shell_refusal
+
+    fake_lock_shell(monkeypatch, HOST, ancestors=None)
+    why = lock_shell_refusal(HOST)
+    assert why is not None and "could not be read" in why and "not an ancestor" not in why
+    lock = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    with caplog.at_level("WARNING", logger="c64_test_harness.backends.device_lock"):
+        assert lock._join_lock_shell(1.0) is False
+    assert any("could not be read" in r.message for r in caplog.records)
+    assert not DeviceLock.held_by_this_process(HOST)  # fail closed
+
+
+def test_release_drain_skip_names_an_unreadable_process_table(lockdir, monkeypatch, caplog):
+    d = _Drain()
+    register_release_callback(HOST, d, "drain")
+    lock = _joined(monkeypatch)
+    fake_lock_shell(monkeypatch, HOST, ancestors=None)  # ps stops working before the release
+    with caplog.at_level("WARNING", logger="c64_test_harness.backends.device_lock"):
+        lock.release()
+    assert d.calls == []
+    skipped = [r.message for r in caplog.records if "drain was skipped" in r.message]
+    assert skipped and "could not be read" in skipped[0] and "no longer holds" not in skipped[0]
+
+
+def test_a_shell_bound_to_another_device_is_logged_at_info_not_warning(lockdir, monkeypatch, caplog):
+    fake_lock_shell(monkeypatch, "192.0.2.99")
+    lock = DeviceLock(HOST, allow_nested=True, heartbeat_interval=None)
+    with caplog.at_level("INFO", logger="c64_test_harness.backends.device_lock"):
+        assert lock._join_lock_shell(1.0) is False
+    recs = [r for r in caplog.records if "does not verify" in r.message]
+    assert recs and all(r.levelname == "INFO" for r in recs)
+
+
+def test_join_waits_on_two_devices_do_not_block_each_other(lockdir, monkeypatch):
+    a = dl._shell_join_mutex(str(device_lock_path(HOST)))
+    b = dl._shell_join_mutex(str(device_lock_path("192.0.2.77")))
+    assert a is not b and dl._shell_join_mutex(str(device_lock_path(HOST))) is a
+    assert a.acquire(timeout=1)
+    try:
+        assert b.acquire(timeout=0.2)
+        b.release()
+    finally:
+        a.release()
+
+
+# ---- R2: enable_ftp_service accepts a fresh-verified join (RAM-only write) ------------------------------
+
+
+def test_enable_ftp_service_accepts_a_joined_hold_and_refuses_once_the_shell_lets_go(lockdir, monkeypatch):
+    from c64_test_harness.backends.ultimate64_client import Ultimate64Client, Ultimate64Error
+    from c64_test_harness.backends.ultimate64_helpers import enable_ftp_service
+
+    lock = _joined(monkeypatch)
+    try:
+        client = Ultimate64Client(HOST, warn_unlocked=False)
+        client.get_config_value = lambda c, i: "Enabled"
+        assert enable_ftp_service(client) is False  # held: the gate passed (and nothing to write)
+        fake_lock_shell(monkeypatch, HOST, holder=None)  # the shell lets go
+        with pytest.raises(Ultimate64Error, match="does not hold the device's DeviceLock"):
+            enable_ftp_service(client)
+    finally:
+        lock.release()

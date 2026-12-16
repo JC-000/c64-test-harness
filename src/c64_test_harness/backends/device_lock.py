@@ -423,9 +423,23 @@ _SHELL_JOINS: dict[str, int] = {}
 #: Lockfile path -> the fd holding ``<lockfile>.join``, the flock that lets
 #: one process at a time join a shell's hold.  Guarded like the above.
 _SHELL_JOIN_FDS: dict[str, int] = {}
-#: Serialises the first join and the last release of joins in this process
-#: (and so the drain); held while waiting for another process's join.
-_SHELL_JOIN_MUTEX = threading.Lock()
+#: Lockfile path -> the mutex that serialises the first join and the last
+#: release of joins for that device in this process (and so the drain); held
+#: while waiting for another process's join.  Per device, so a wait on one
+#: device never blocks a join or release on another.  Guarded by
+#: :data:`_PROCESS_HELD_GUARD`.
+_SHELL_JOIN_MUTEXES: dict[str, threading.Lock] = {}
+
+
+def _shell_join_mutex(key: str) -> threading.Lock:
+    """The join mutex for lockfile *key* (created on first use)."""
+    with _PROCESS_HELD_GUARD:
+        mutex = _SHELL_JOIN_MUTEXES.get(key)
+        if mutex is None:
+            mutex = _SHELL_JOIN_MUTEXES[key] = threading.Lock()
+        return mutex
+
+
 #: Device keys whose unverifiable lock-shell claim has been reported.
 _SHELL_CLAIM_WARNED: set[str] = set()
 
@@ -780,6 +794,7 @@ class DeviceLock:
         self._allow_nested = allow_nested
         self._nested = False
         self._shell_joined = False
+        self._join_turn_busy = False
         self._owner_thread: int | None = None
         self._fd: int | None = None
         # Heartbeat: keep the lockfile mtime fresh so waiters using
@@ -968,8 +983,15 @@ class DeviceLock:
 
         # An ancestor lock shell may hold it for us (#661): joined only for
         # a claim that verifies right now.
+        self._join_turn_busy = False
         if self._allow_nested and self._join_lock_shell(timeout, on_wait):
             return True
+        if self._join_turn_busy:
+            # The shell's claim verifies but a sibling has the turn on
+            # ``.join``.  The flock queue cannot succeed while the shell
+            # holds, so queueing there would only wait out the whole shell
+            # (#661 again): fail now, like any acquire timeout.
+            return False
 
         # Best-effort hygiene: a corrupt file shouldn't block legitimate acquirers.
         try:
@@ -1545,9 +1567,11 @@ class DeviceLock:
         silent (#661).  Never raises.
         """
         env_pid = os.environ.get("C64U_LOCK_PID")
+        mismatch = False
         try:
             if lock_shell_holds(self._device_host):
                 return True
+            mismatch = True
             why = (
                 f"C64U_LOCK_HOST={os.environ.get('C64U_LOCK_HOST')!r} names another "
                 f"device than {self._device_host!r}"
@@ -1561,7 +1585,9 @@ class DeviceLock:
                 first = self._device_key not in _SHELL_CLAIM_WARNED
                 _SHELL_CLAIM_WARNED.add(self._device_key)
             if first:
-                _log.warning(
+                # A shell bound to another device is normal, not a fault.
+                _emit = _log.info if mismatch else _log.warning
+                _emit(
                     "DeviceLock %s: C64U_LOCK_PID=%s is set but its claim does not "
                     "verify, so this process queues for the lock instead of joining "
                     "the shell's hold: %s",
@@ -1592,15 +1618,16 @@ class DeviceLock:
             return False
         key = str(self._lock_path)
         deadline = time.monotonic() + timeout
-        if not _SHELL_JOIN_MUTEX.acquire(timeout=max(0.0, timeout)):
-            return False
+        mutex = _shell_join_mutex(key)
+        if not mutex.acquire(timeout=max(0.0, timeout)):
+            return self._join_turn_timed_out()
         try:
             with _PROCESS_HELD_GUARD:
                 count = _SHELL_JOINS.get(key)
             if count is None:
                 fd = self._take_join_flock(deadline, on_wait)
                 if fd is None:
-                    return False
+                    return self._join_turn_timed_out()
                 if not self._claim_verifies():
                     os.close(fd)
                     return False
@@ -1612,13 +1639,32 @@ class DeviceLock:
                 with _PROCESS_HELD_GUARD:
                     _SHELL_JOINS[key] = count + 1
         finally:
-            _SHELL_JOIN_MUTEX.release()
+            mutex.release()
         self._shell_joined = True
         _log.info(
             "DeviceLock %s: joined the hold of lock shell pid=%s (this pid=%d)",
             self._device_host, os.environ.get("C64U_LOCK_PID"), os.getpid(),
         )
         return True
+
+    def _join_turn_timed_out(self) -> bool:
+        """The wait for the join turn ran out; always ``False``.
+
+        If the shell's claim still verifies, a sibling holds the turn: set
+        ``_join_turn_busy`` so :meth:`acquire` fails instead of queueing
+        behind the shell, and say so.  If it no longer verifies, the normal
+        queue is right (as for any caller without a shell).
+        """
+        if self._claim_verifies():
+            self._join_turn_busy = True
+            _log.warning(
+                "DeviceLock %s: timed out waiting for a sibling process to finish "
+                "its turn on the lock shell's hold (pid=%s holds the device and "
+                "this process is its descendant); not queueing behind the shell, "
+                "which would wait for the whole shell run",
+                self._device_host, os.environ.get("C64U_LOCK_PID"),
+            )
+        return False
 
     def _take_join_flock(self, deadline: float, on_wait: object) -> int | None:
         """Take ``<lockfile>.join`` exclusively; the fd, or ``None`` on timeout."""
@@ -1657,7 +1703,7 @@ class DeviceLock:
     def _release_shell_join(self) -> None:
         """Drop this instance's join; the last one in the process drains and lets go of ``.join``."""
         key = str(self._lock_path)
-        with _SHELL_JOIN_MUTEX:
+        with _shell_join_mutex(key):
             with _PROCESS_HELD_GUARD:
                 count = _SHELL_JOINS.get(key, 0) - 1
                 if count > 0:
@@ -1667,18 +1713,24 @@ class DeviceLock:
                     return
                 _SHELL_JOINS[key] = 0  # still answers "joined" while it drains
             try:
+                unreadable = False
                 try:
                     still_held = lock_shell_holds(self._device_host)
+                except LockShellAncestryUnreadable:
+                    still_held, unreadable = False, True
                 except Exception:  # noqa: BLE001
                     still_held = False
                 if still_held:
                     _run_release_callbacks(self._device_host)
                 else:
                     _log.warning(
-                        "DeviceLock %s: the lock shell no longer holds the lock; "
-                        "this process's /Temp release drain was skipped (it would "
-                        "run unlocked)",
+                        "DeviceLock %s: %s; this process's /Temp release drain "
+                        "was skipped (it would run unlocked)",
                         self._device_host,
+                        "this process's ancestry could not be read (ps failed), so "
+                        "the lock shell's hold could not be confirmed"
+                        if unreadable
+                        else "the lock shell no longer holds the lock",
                     )
             finally:
                 with _PROCESS_HELD_GUARD:
@@ -2539,6 +2591,10 @@ class LockShellClaimError(RuntimeError):
     """``C64U_LOCK_PID`` names a process whose hold of the device's ``DeviceLock`` is not this process's cover."""
 
 
+class LockShellAncestryUnreadable(LockShellClaimError):
+    """The claim could not be checked because this process's parent could not be read (``ps`` failed)."""
+
+
 def _parent_pid(pid: int) -> int | None:
     """The parent of *pid*, or None when it cannot be read (``ps``, so macOS and Linux alike)."""
     try:
@@ -2593,6 +2649,12 @@ def lock_shell_holds(device_host: str, *, normalize: Callable[[str], str] | None
             f"C64U_LOCK_PID={pid} does not hold the DeviceLock for {device_host} (holder {holder})"
         )
     if not (pid.isdigit() and _is_ancestor(int(pid))):
+        if _parent_pid(os.getpid()) is None:
+            raise LockShellAncestryUnreadable(
+                f"C64U_LOCK_PID={pid} holds the DeviceLock for {device_host} but this "
+                f"process's ancestry could not be read (ps failed), so the claim cannot "
+                f"be confirmed; refused (fail closed)"
+            )
         raise LockShellClaimError(
             f"C64U_LOCK_PID={pid} holds the DeviceLock for {device_host} but is not an ancestor "
             f"of this process ({os.getpid()}): its hold is not for this run"

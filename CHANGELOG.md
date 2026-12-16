@@ -34,7 +34,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     behind its own parent until the timeout. A claim that does not verify
     queues as before and logs a WARNING once per process and device.
     Joining processes take turns on `<lockfile>.join` (one at a time, with the
-    acquire's timeout), and each first join advances the acquire epoch, so the
+    acquire's timeout; a wait that runs out while the shell still holds
+    returns `False` after one WARNING and never queues behind the shell), and
+    each first join advances the acquire epoch, so the
     `/Temp` ledger treats it as a handover. A joined hold owns no flock and
     never touches the shell's lockfile; the last joined release runs this
     process's `/Temp` drain while the shell still holds the lock.
@@ -43,10 +45,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     the storage, Remote Menu, tape and UCI gates and the leak-prone refusal) is
     answered by a fresh verification of the shell's claim, so a shell that
     released or died stops its child at the next question (an operation in
-    flight is not interrupted). `flash_firmware`, `save_config_item_to_flash`,
-    `save_time_zone_to_flash` and `enable_ftp_service` refuse a joined hold and
-    need a flock this process took (new `owned_by_this_process_in_any_dir`,
-    `lock_owned_for`).
+    flight is not interrupted). `flash_firmware`, `save_config_item_to_flash`
+    and `save_time_zone_to_flash` refuse a joined hold and need a flock this
+    process took (new `owned_by_this_process_in_any_dir`, `lock_owned_for`);
+    `enable_ftp_service` (a RAM-only write) accepts a freshly verified join.
+    A process tree under a lock shell gets one joined process at a time: a
+    joined process must not spawn another process that takes the lock while it
+    still holds its join (the grandchild fails after one timeout with the same
+    WARNING). When the process table cannot be read (`ps` fails) the refusal
+    says so instead of "not an ancestor"; behaviour stays fail-closed.
   - *Who is affected:* callers that pass `allow_nested=True` (the live
     fixtures, `tests/conftest.py`'s guard, `create_manager`, `hold_device_lock`)
     when the environment names a lock shell; nobody else. A plain

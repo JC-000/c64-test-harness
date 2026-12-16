@@ -629,7 +629,15 @@ What a joined child may and may not do:
   progress lines, taken at the first join in a process and dropped at its
   last joined release. So `scripts/run_u64_parallel_locked.py` or xdist
   inside a lock shell runs its children one at a time, as the per-test guard
-  does without a shell. Each first join advances the acquire epoch: for the
+  does without a shell. **A wait for the turn that runs out does not queue
+  behind the shell.** The wait is bounded by the acquire's timeout, once:
+  when it runs out, the claim is verified again. If it still verifies (a
+  sibling has the turn and the shell is still holding), `acquire` returns
+  `False` (`acquire_or_raise` raises its timeout error) after one WARNING
+  saying a sibling holds the turn; the flock queue could not succeed while
+  the shell holds, and waiting there would last as long as the shell run
+  (#661 again, for siblings). If the claim no longer verifies, the acquire
+  queues as for any caller without a shell. Each first join advances the acquire epoch: for the
   `/Temp` hygiene it is a handover, so the ledger sweeps before its next
   attachment, exactly as between consecutive real holders; no other joiner
   has an upload in flight while it does.
@@ -643,12 +651,14 @@ What a joined child may and may not do:
   paragraph above says. An operation already in flight is not interrupted.
   A real flock hold in the same process wins over a join.
 - **Flash and persistence gates refuse a join.** `flash_firmware` (and its
-  re-check during the flash), `save_config_item_to_flash`,
-  `save_time_zone_to_flash` and `enable_ftp_service` need a flock this
-  process took (`owned_by_this_process_in_any_dir`, `lock_owned_for`) and say
-  so. All the other gates (`storage_*`, Remote Menu, `read_wifi_ident`, tape,
-  `uci_control_command`, the `/Temp` hygiene, the client's identity check)
-  accept a freshly verified join.
+  re-check during the flash), `save_config_item_to_flash` and
+  `save_time_zone_to_flash` need a flock this process took
+  (`owned_by_this_process_in_any_dir`, `lock_owned_for`) and say so. All the
+  other gates (`storage_*`, Remote Menu, `read_wifi_ident`, tape,
+  `uci_control_command`, the `/Temp` hygiene, the client's identity check and
+  `enable_ftp_service`) accept a freshly verified join: the FTP enable is a
+  RAM-only config write that the joined process's own `/Temp` handover sweep
+  makes anyway.
 - **Hygiene.** The shell's own release runs in another process and cannot
   see this process's ledger, so the last joined release in the process runs
   this process's release drain (the registered release callbacks), while the
@@ -656,6 +666,14 @@ What a joined child may and may not do:
   shell has gone the drain is skipped with a WARNING (it would run
   unlocked). A child that crashes leaves its uploads for the next process
   that sweeps.
+- **One joined process at a time, and no nesting across processes.** A
+  process tree under a lock shell gets one joined process at a time. A joined
+  process must not spawn another process that takes the lock while it still
+  holds its join: the grandchild would queue for the turn behind its own
+  parent. It fails after one timeout with the WARNING above, not with a hang.
+  A joined process is not a lock shell for its children. Finish the join
+  (release the lock) before starting a child that needs it, or run the
+  children as siblings of the joined process.
 - **Joining happens at acquire time.** If the shell goes away mid-run, the
   next lock question fails; nothing already running is stopped.
 
@@ -667,9 +685,8 @@ alone. On a leak-prone device a lock shell's child that did not join (a
 plain `DeviceLock` or no lock at all) is refused every attachment-creating
 request (`Ultimate64TempHygieneError`), exactly as an unlocked process is.
 `flash_firmware`,
-`save_config_item_to_flash`, `save_time_zone_to_flash` and
-`enable_ftp_service` need a lock this process took itself; a lock shell's
-hold does not count, joined or not.
+`save_config_item_to_flash` and `save_time_zone_to_flash` need a lock this
+process took itself; a lock shell's hold does not count, joined or not.
 
 `scripts/volatile_load.py`'s session takes the lock in this process (or leaves it to a verified lock
 shell), so the storage helpers, the Remote Menu driver and the bench scripts called in its
