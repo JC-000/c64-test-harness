@@ -87,9 +87,11 @@ Env gates (all unset -> skips cleanly):
 A device whose firmware lacks the route (``Ultimate64RouteUnavailableError``:
 a 404 without the API's JSON envelope) or whose hardware lacks the block
 (``Ultimate64InputUnavailableError``: HTTP 501) skips the whole module,
-naming which.  A route without mouse events (``Ultimate64InputMouseUnsupportedError``,
-HTTP 400 on a mouse event) skips the mouse tests, naming it.  Any other failure of the first GET, an enveloped 404
-included, is an error, not a skip.
+naming which.  The mouse tests skip when the state read has no ``mouse``
+member (firmware from before mouse events), and one test expects
+``Ultimate64InputMouseUnsupportedError`` from a mouse event on such firmware.
+Any other failure of the first GET, an enveloped 404 included, is an error,
+not a skip.
 """
 from __future__ import annotations
 

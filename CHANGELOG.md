@@ -35,7 +35,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     joystick and `release_all` work, a mouse event is refused.
   - *Who is affected:* code that catches `Ultimate64Error` still does. Code
     that matched the 400 by message can catch the new class. The mouse live
-    tests skip on it.
+    tests skip when the state has no `mouse` member, and one live test checks
+    the error on such firmware.
 
 - **`BASELINE_RECORDED_CATEGORY_SETS` re-read on 3.15a development builds; a second Ultimate-line record.** (#641)
   - *What changed:* the `"ultimate"` record is now the Ultimate 64 Elite on a
