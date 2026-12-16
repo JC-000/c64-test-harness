@@ -25,6 +25,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`headless_sid_config(base=...)` keeps every field of `base` (#630).**
+  It copied a subset and silently reset the rest (`limit_cycles`,
+  `joyport_io_simulation`, the `ethernet*` fields, `event_*`, `seed`,
+  `sound_record_*`, `exit_screenshot`, `run_as_root`). It now uses
+  `dataclasses.replace`, overriding only `sound`, `sounddev`, `soundarg`,
+  `soundrate`, `soundoutput`, `soundvolume` and a copy of `extra_args`. Callers
+  that passed a `base` carrying any of those fields now get them.
 - **`ViceInstanceManager` forwards every `ViceConfig` field to its instances (#630).**
   - *What changed:* `_start_instance` rebuilt the config field by field and
     dropped ten: `load_user_config`, `soundvolume`, `event_snapshot_mode`,
@@ -39,8 +46,12 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `headless_sid_config(silent=True)`'s `-soundvolume 0`). File-valued fields are
     forwarded as given and are not made unique per instance, so several instances
     sharing one path overwrite each other.
-  - *What to do:* give each instance its own path (one manager per path), or
-    leave those fields unset when running instances in parallel.
+  - *What to do:* a file-path field is safe only when the manager runs a single
+    instance; leave those fields unset when running instances in parallel.
+  - *A run that works today can change:* `run_as_root=False` with ethernet on
+    stock VICE used to launch elevated (the flag was dropped) and now raises
+    `ViceElevationRequiredError`; `run_as_root=True` without ethernet now goes
+    through `sudo -n`; `load_user_config=True` now reads the user's vicerc.
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include

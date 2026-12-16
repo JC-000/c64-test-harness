@@ -206,8 +206,9 @@ class ViceInstanceManager:
     and the file-valued fields ``sound_record_file``, ``soundarg``,
     ``exit_screenshot`` and ``event_snapshot_dir``.  Those paths are NOT
     made unique: with more than one instance, a shared path is written by
-    all of them, so give each instance its own config (one manager per
-    path) or leave such fields unset when running instances in parallel.
+    all of them, so a file-path field is safe only when the manager runs a
+    single instance; leave such fields unset when running instances in
+    parallel.
     """
 
     def __init__(

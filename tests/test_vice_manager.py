@@ -443,7 +443,7 @@ class TestConfigForwarding:
             elif f.name == "env":
                 overrides[f.name] = {"K": "V"}
             elif f.name == "disk_image":
-                continue
+                overrides[f.name] = object()
             elif f.name == "ethernet_mac":
                 overrides[f.name] = b"\x02\x00\x00\x00\x00\x09"
             elif f.name == "run_as_root":
@@ -473,6 +473,8 @@ class TestConfigForwarding:
             if f.name in self.MANAGER_OWNED:
                 continue
             assert getattr(got, f.name) == getattr(cfg, f.name), f.name
+            # a planted value equal to the default would prove nothing
+            assert getattr(cfg, f.name) != getattr(ViceConfig(), f.name), f.name
             checked.append(f.name)
         # the previously dropped ten are among them, with non-default values
         for name in ("load_user_config", "soundvolume", "event_snapshot_mode",
@@ -494,3 +496,27 @@ class TestConfigForwarding:
         assert got.text_monitor_port == 0
         assert got.extra_args == ["-a"] and got.extra_args is not cfg.extra_args
         assert cfg.port == 1111
+
+
+class TestHeadlessSidConfigBase:
+    """``headless_sid_config(base=)`` keeps every field of *base* except
+    the sound ones it sets."""
+
+    SOUND_OWNED = {"sound", "sounddev", "soundarg", "soundrate",
+                   "soundoutput", "soundvolume"}
+
+    def test_every_other_field_survives(self, tmp_path):
+        import dataclasses
+        from c64_test_harness.backends.vice_lifecycle import headless_sid_config
+        base = TestConfigForwarding._non_default_config()
+        got = headless_sid_config(tmp_path / "a.wav", base=base, silent=True)
+        assert got.sounddev == "wav" and got.sound is True
+        assert got.soundvolume == 0
+        assert got.extra_args == base.extra_args
+        assert got.extra_args is not base.extra_args
+        for f in dataclasses.fields(ViceConfig):
+            if f.name in self.SOUND_OWNED:
+                continue
+            assert getattr(base, f.name) != getattr(ViceConfig(), f.name) or \
+                f.name in ("port", "text_monitor_port"), f.name
+            assert getattr(got, f.name) == getattr(base, f.name), f.name

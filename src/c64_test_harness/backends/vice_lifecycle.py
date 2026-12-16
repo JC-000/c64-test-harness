@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import dataclasses
 import os
 import platform
 import shutil
@@ -1053,9 +1054,10 @@ def headless_sid_config(
 
     :param wav_path: Where the drained audio goes.  ``None`` allocates a
         file in the system temp directory; the caller owns it.
-    :param base: Optional config to inherit ``executable``, ``prg_path``,
-        ``port``, ``ntsc``, ``monitor``, ``console`` and ``extra_args``
-        from.
+    :param base: Optional config to start from.  Every field is kept
+        except the sound ones this function sets (``sound``, ``sounddev``,
+        ``soundarg``, ``soundrate``, ``soundoutput``, ``soundvolume``);
+        ``extra_args`` is copied.
     :param silent: Pass ``-soundvolume 0``.  Safe for register reads,
         and it stops warped runs screeching.  Set False when the WAV
         contents matter.
@@ -1067,27 +1069,15 @@ def headless_sid_config(
     if wav_path is None:
         fd, wav_path = tempfile.mkstemp(prefix="c64-sid-", suffix=".wav")
         os.close(fd)
-    return ViceConfig(
-        executable=src.executable,
-        prg_path=src.prg_path,
-        port=src.port,
-        text_monitor_port=src.text_monitor_port,
-        warp=src.warp,
-        ntsc=src.ntsc,
+    return dataclasses.replace(
+        src,
         sound=True,
-        monitor=src.monitor,
-        console=src.console,
-        minimize=src.minimize,
-        load_user_config=src.load_user_config,
         extra_args=list(src.extra_args),
-        disk_image=src.disk_image,
-        drive_unit=src.drive_unit,
         sounddev="wav",
         soundarg=str(wav_path),
         soundrate=soundrate,
         soundoutput=soundoutput,
         soundvolume=0 if silent else None,
-        env=src.env,
     )
 
 
