@@ -96,10 +96,9 @@ cleanup there leaves `/tmp` alone; `ViceProcess.stop()` removes its own rc file.
   cleanly. The cleanup script is only for the "my session crashed"
   case.
 - **Setup and teardown are symmetric.** On macOS the scope is `bridge10`
-  + `/tmp/vice_eth_*.rc` (stale temporary vicerc files from older launches;
-  `ViceProcess` now writes its own under `$TMPDIR` and deletes it in `stop()`); no pf state is involved. On Linux it is the
+  + stale `vice_eth_*.rc` temporary vicerc files (a launcher killed before `stop()` leaves its own, written under the user's `$TMPDIR`; the scripts sweep `/tmp` and that directory, see below); no pf state is involved. On Linux it is the
   `br-c64` bridge, the `tap-c64-0` / `tap-c64-1` TAP devices, their
-  iptables FORWARD rules, and `/tmp/vice_eth_*.rc`; `/proc/sys/net/ipv4/ip_forward`
+  iptables FORWARD rules, and stale `vice_eth_*.rc` files; `/proc/sys/net/ipv4/ip_forward`
   is never touched.
 - **Interface names are canonical per platform** — `bridge10` /
   `feth{0,1}` (macOS) or `br-c64` / `tap-c64-{0,1}` (Linux). The fixtures
@@ -116,7 +115,7 @@ Both platforms ship a standalone sudo cleanup script
 (`scripts/cleanup-bridge-feth-macos.sh`, `scripts/cleanup-bridge-networking.sh`)
 that calls `scripts/cleanup_vice_ports.py --range 6511:6531,6560:6580`
 for the scoped VICE-kill step, then removes interfaces and stale
-stale `/tmp/vice_eth_*.rc` files (the harness's own live under `$TMPDIR`).
+stale `vice_eth_*.rc` files. `ViceProcess` writes its rc file with `tempfile.mkstemp`, i.e. under the user's `$TMPDIR` (a per-user `/var/folders/.../T/` on macOS), and `stop()` deletes it; the watchdog (`backends/vice_watchdog.py`) only signals x64sc and does not, so a launcher killed by a signal leaves the file behind. The four scripts therefore sweep `/tmp`, `$TMPDIR` and, on macOS, the invoking user's `DARWIN_USER_TEMP_DIR` (sudo resets `$TMPDIR`, so the script asks for it as `$SUDO_USER`). The sweep removes only regular files named `vice_eth_*.rc`, never a symlink or directory, and keeps a file that a running process names on its command line (a live x64sc was started with `-addconfig <file>`). The sweep block is inlined identically in all four scripts, because they are copied and digest-pinned in sudoers and must not source another file.
 
 `scripts/cleanup_vice_ports.py` is the port-range-scoped VICE killer:
 

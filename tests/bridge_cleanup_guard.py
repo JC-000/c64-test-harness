@@ -62,13 +62,14 @@ Residuals, which this cannot close from the test side:
   signalled.  A rig that comes up in it, or that adopts the interfaces
   without leaving a pid file, still loses them.  The re-check shortens the
   window from the whole test to those few seconds; it does not remove it.
-* ``/tmp/vice_eth_*.rc``.  The repo copies of both teardown scripts and of
-  both cleanup scripts ``rm -f /tmp/vice_eth_*.rc`` for every owner, and no
-  probe here looks at those files.  On Linux ``ViceProcess`` writes its rc
-  file under ``/tmp``, so another lane that has written one but whose
-  ``x64sc`` has not read it yet loses its ethernet configuration.  On macOS
-  the harness writes them under ``$TMPDIR``, and the hardened copies some
-  benches install under ``/usr/local/libexec`` dropped the ``rm``.
+* ``vice_eth_*.rc``.  The repo copies of both teardown scripts and of both
+  cleanup scripts sweep ``/tmp``, ``$TMPDIR`` and the invoking user's temp
+  directory for every owner, and no probe here looks at those files.  The
+  sweep keeps a file that a running process names on its command line, but
+  a lane that has written one and whose ``x64sc`` has not started yet is
+  invisible to that check and loses its ethernet configuration.  The
+  hardened copies some benches install under ``/usr/local/libexec`` dropped
+  the sweep.
 * Linux ``hidepid``.  ``_linux_processes`` skips ``/proc`` entries it
   cannot read, so with ``hidepid`` another user's ``dnsmasq`` is invisible
   here but not to the root script.
