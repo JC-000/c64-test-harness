@@ -2844,15 +2844,17 @@ def uci_socket_read(
 
     * *max_len* above 893 when the client's cached grade rules #802 out or
       is missing -- the C64U on 1.1.0, pre-3.15, an unprobed client;
-    * *max_len* == 894 when the grade cannot tell -- every 3.15 build grades
-      ``uci_socket_read_multiblock = None``, because #802 is in the public v3.15
-      but not in the release-candidate commit that began the line, and both
-      report ``"3.15"``.  Only
-      an override of ``True`` allows 894.
+    * *max_len* == 894 when the grade cannot tell -- a build reporting the bare
+      ``"3.15"`` grades ``uci_socket_read_multiblock = None``, because #802 is
+      in the public v3.15 but not in the release-candidate commit that began
+      the line, and both report ``"3.15"``.  A build reporting ``"3.15a"`` or
+      later grades ``True`` (the string was bumped after #802, dddd29b2) and
+      allows 894.  On ``None`` an override of ``True`` allows 894, and so does
+      a read above 894 that came back whole (the grade is recorded ``True``).
 
     895 and up stay allowed on a ``None`` grade: a 3.15 build without #802
     refuses them with ``82,PARAMETER(S) OUT OF RANGE``, which returns
-    ``b""`` and logs a WARNING naming the status.
+    ``b""``, logs a WARNING naming the status and records ``False``.
 
     An empty socket (``02,NO DATA``, header ``$FFFF``) returns ``b""``.
     With *turbo_safe* the timeout grows by
@@ -2940,11 +2942,14 @@ def _uci_socket_read_multiblock(
     _execute_uci_routine(transport, code, timeout=timeout,
                          output_spans=_MULTIBLOCK_READ_OUTPUT_SPANS)
 
+    grade_was = _multiblock_read_grade(transport)
     raw = transport.read_memory(_RESP_LEN_ADDR, 2)
     drained = raw[0] | (raw[1] << 8)
     if drained < _SOCKET_READ_HEADER_LEN:
         status = _read_status_string(transport)
         if status.startswith("82"):
+            if grade_was is None:
+                _record_multiblock_grade(transport, False)
             _log.warning(
                 "uci_socket_read: READ_SOCKET of %d bytes returned no reply "
                 "(status %r); this firmware refuses READ_SOCKET above 894 bytes",
@@ -2958,6 +2963,13 @@ def _uci_socket_read_multiblock(
         # target does not own (#428).
         _raise_if_not_owned(transport, "READ_SOCKET", socket_id)
         return b""
+    if (
+        grade_was is None
+        and payload_len > _PRE_315_SAFE_READ
+        and drained - _SOCKET_READ_HEADER_LEN == payload_len
+    ):
+        # A whole reply above one block arrived: the firmware spans blocks.
+        _record_multiblock_grade(transport, True)
     available = drained - _SOCKET_READ_HEADER_LEN
     if payload_len > available:
         # The routine stores at most max_len + 2 bytes, so this is also the
@@ -2979,13 +2991,26 @@ def _multiblock_read_grade(transport: C64Transport) -> bool | None:
 
     Reads the client's cached grade only (no device traffic).  No client or
     an unprobed one is ``False``.  ``DeviceCapabilities.from_info`` sets
-    ``uci_socket_read_multiblock`` to ``False`` everywhere except
-    Ultimate-line 3.15+, where builds with and without #802 all report
-    ``"3.15"`` and the version cannot tell,
-    so it is ``None``; ``True`` comes only from an override.
+    ``uci_socket_read_multiblock`` to ``False`` below Ultimate-line 3.15,
+    ``True`` from ``"3.15a"`` (the string was bumped after #802), and
+    ``None`` on the bare ``"3.15"``, which the release candidate (without
+    #802) and the public ``v3.15`` tag (with it) both report.  On ``None``
+    the first read above one block records the answer (#644); an override
+    also sets it.
     """
     caps = getattr(getattr(transport, "client", None), "cached_capabilities", None)
     return False if caps is None else caps.uci_socket_read_multiblock
+
+
+def _record_multiblock_grade(transport: C64Transport, value: bool) -> None:
+    """Record what a read observed in the client's cached grade (#644).
+
+    Called only when the grade was ``None`` (the bare ``3.15`` string).  A
+    transport without a recording client is left alone.
+    """
+    record = getattr(getattr(transport, "client", None), "record_capability", None)
+    if record is not None:
+        record("uci_socket_read_multiblock", value)
 
 
 def uci_socket_close(

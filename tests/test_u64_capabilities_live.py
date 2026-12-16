@@ -9,14 +9,12 @@ Gated by ``U64_HOST`` like the other live suites, so they skip cleanly until
 a device is deliberately pointed at.
 
 Everything here is **read-only** except two classes.  ``TestSocketLifetime``
-(first run on the U64E at bce4535e, 2026-09-23) enables the Command Interface and
-resets the C64; it also skips without ``U64_ALLOW_MUTATE``: stricter than the
-contract, which covers config changes only (#333).  ``TestSocketReadCeiling``
-runs UCI routines -- RAM writes through ``transport.write_memory`` and a typed
-``SYS`` -- which #333 allows on ``U64_HOST`` alone.  It writes no config: it
-skips unless ``Command Interface`` is already Enabled, and it runs only on a
-post-safe Ultimate-line device (generation ``ultimate`` and ``writemem_post_safe``
-true on the firmware grade), never stock 1.1.0.
+(first run on the U64E at bce4535e, 2026-09-23) and ``TestSocketReadCeiling``
+(since #644) enable the Command Interface in RAM, reset the C64 and put the
+item back to its read default afterwards; both skip without
+``U64_ALLOW_MUTATE`` (it is a config write).  Both run only on a post-safe
+Ultimate-line device (generation ``ultimate`` and ``writemem_post_safe`` true
+on the firmware grade), never stock 1.1.0.
 
 What each probe distinguishes
 -----------------------------
@@ -137,12 +135,25 @@ class TestReadmemBounds:
         self, client: Ultimate64Client
     ) -> None:
         """The probe sends the request itself and records what came back."""
+        derived = client.capabilities.readmem_rejects_zero_length
         observed = client.probe_readmem_zero_length()
         assert observed is not None, "device answer was inconclusive"
+        # The version-derived grade (True from 3.15a, None on a bare 3.15)
+        # must agree with the device wherever it claimed an answer (#644).
+        if derived is not None:
+            assert observed is derived
         assert client.capabilities.readmem_rejects_zero_length is observed
 
 
 # --------------------------------------- UCI socket read length ceiling (#802)
+_UCI_CATEGORY = "C64 and Cartridge Settings"
+_UCI_ITEM = "Command Interface"
+
+
+@pytest.mark.skipif(
+    not _ALLOW_MUTATE,
+    reason="U64_ALLOW_MUTATE not set — the fixture enables Command Interface",
+)
 class TestSocketReadCeiling:
     """3.15 raised the accepted read length to 1472 and split the reply.
 
@@ -153,20 +164,43 @@ class TestSocketReadCeiling:
     check.  Post-safe Ultimate-line devices only: see the module docstring.
     """
 
-    @pytest.fixture
-    def uci(self, client: Ultimate64Client) -> Ultimate64Transport:
+    @pytest.fixture(scope="class")
+    def uci(self, client: Ultimate64Client):
+        """The transport with the Command Interface enabled in RAM (#644).
+
+        Same precondition handling as ``TestSocketLifetime``: read the
+        item's default, enable, reset, settle; teardown resets and writes
+        the default back.  The first UCI routine after the enable may time
+        out (#658); nothing here retries it.
+        """
+        import time
+
+        from c64_test_harness import uci_network as un
+        from live_fixture_teardown import (
+            attempt_steps,
+            read_restore_defaults,
+            restore_default_steps,
+        )
+
         caps = client.capabilities
         if caps.generation != "ultimate" or not caps.writemem_post_safe:
             pytest.skip(
                 f"post-safe Ultimate line only: {caps.generation} fw {caps.firmware_version} is "
                 "not a post-safe Ultimate-line device"
             )
-        if not get_uci_enabled(client):
-            pytest.skip(
-                "Command Interface is Disabled; this suite writes no config "
-                "-- enable it deliberately first"
-            )
-        return Ultimate64Transport(host=_HOST or "", client=client)
+        plan = read_restore_defaults(client, {_UCI_CATEGORY: [_UCI_ITEM]})
+        failures: list = []
+        try:
+            un.enable_uci(client)
+            client.reset()
+            time.sleep(3.0)
+            yield Ultimate64Transport(host=_HOST or "", client=client)
+        finally:
+            failures = attempt_steps([
+                ("client.reset()", client.reset),
+                *restore_default_steps(client, plan),
+            ])
+        raise_teardown_failures("TestSocketReadCeiling uci teardown", failures)
 
     @pytest.mark.parametrize("size", [100, 253, 895, NET_MAX_SOCKET_READ])
     def test_read_socket_accepts_a_length_above_one_block(
@@ -204,6 +238,16 @@ class TestSocketReadCeiling:
         finally:
             restore_speed_defaults(client)
         assert got == datagram
+
+    def test_894_reads_whole_where_the_version_grades_multiblock_true(
+        self, uci: Ultimate64Transport, client: Ultimate64Client
+    ) -> None:
+        """The boundary check (#644): a string graded ``True`` from ``3.15a``
+        must really take 894, the length a build without #802 never drains."""
+        if client.capabilities.uci_socket_read_multiblock is not True:
+            pytest.skip("grade is not True on this firmware string")
+        datagram = _pattern(894)
+        assert _round_trip(uci, datagram, 894, turbo_safe=False) == datagram
 
     def test_the_firmware_refuses_a_read_above_its_ceiling(
         self, uci: Ultimate64Transport
@@ -269,9 +313,6 @@ def _round_trip(uci: Ultimate64Transport, datagram: bytes, max_len: int, *,
 #: OPEN can return this; a READ_SOCKET on it takes the ``owns_socket``
 #: refusal -- the control the reset case is compared against.
 _NEVER_OPENED = 0xC8
-
-_UCI_CATEGORY = "C64 and Cartridge Settings"
-_UCI_ITEM = "Command Interface"
 
 
 @pytest.mark.skipif(

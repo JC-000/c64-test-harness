@@ -168,8 +168,15 @@ def _notice_cbm_constant_stale(version: tuple[int, ...]) -> None:
         message, CbmFixConstantStaleWarning, stacklevel=_stacklevel_outside_package()
     )
 
-#: Capabilities that no version string can settle on the ``3.x`` line, because
-#: they landed after the version was bumped. Knowable (and False) elsewhere.
+#: Capabilities that the bare ``3.15`` string cannot settle, because they
+#: landed after the version was bumped to 3.15 (ee005041) but before the
+#: public ``v3.15`` tag (which still reports ``3.15``): upstream #760 (readmem
+#: length), #802/#806 (multi-block READ_SOCKET, c0fd6d70) and #808/#814
+#: (sockets closed on reset, d2acbd4e).  All three are ancestors of the
+#: ``v3.15`` and ``v3.15a`` tags, and the version string became ``3.15a`` only
+#: after them (dddd29b2, "Bump version to 3.15a"), so a string at or above
+#: ``3.15a`` carries them (see :func:`_carries_post_rc_work`).  Knowable
+#: (and False) below 3.15.
 _POST_TAG_CAPABILITIES = (
     "uci_socket_read_multiblock",
     "uci_sockets_close_on_reset",
@@ -196,6 +203,34 @@ def _parse_version(raw: Any) -> tuple[int, ...] | None:
     if match is None:
         return None
     return tuple(int(g) for g in match.groups() if g is not None)
+
+
+def _version_letter(raw: Any) -> str:
+    """The point-release letter of ``"3.15a"`` (``"a"``), ``""`` if none."""
+    if not isinstance(raw, str):
+        return ""
+    match = re.match(r"^\d+\.\d+(?:\.\d+)?([A-Za-z])", raw.strip().lstrip("Vv"))
+    return match.group(1).lower() if match else ""
+
+
+def _carries_post_rc_work(
+    raw: Any, version: tuple[int, ...] | None
+) -> bool | None:
+    """Ultimate-line only: does the string show the post-RC 3.15 work?
+
+    ``True`` for ``3.15a`` and later letters and for 3.16 and up: upstream
+    bumped the string to ``3.15a`` (dddd29b2) after #760, #802 and #808, so
+    any upstream build reporting it descends from them.  ``None`` for the
+    bare ``3.15``, which both the release-candidate commit that began the
+    line (without the work) and the public ``v3.15`` tag (with it) report.
+    A fork that bumps the string without the work would be graded wrongly;
+    ``overrides=`` and the probes are the corrective paths.
+    """
+    if version is None:
+        return None
+    if version[:2] > _ULTIMATE_WRITEMEM_FIXED_FROM:
+        return True
+    return True if _version_letter(raw) else None
 
 
 @dataclass(frozen=True)
@@ -237,14 +272,16 @@ class DeviceCapabilities:
     #: The runner subsystem can wedge under write load (the inverse of above).
     runner_wedge_possible: bool | None
     #: ``READ_SOCKET`` accepts up to 1472 bytes and spans reply blocks.
-    #: ``None`` on Ultimate 3.15+: the version cannot tell, and no client
-    #: probe exists (it needs the Command Interface); only an override sets it.
+    #: ``None`` on the bare ``3.15`` string (the release candidate lacks #802,
+    #: the public tag has it): ``uci_socket_read`` records ``True`` or ``False``
+    #: after its first read above one block.  ``True`` from ``3.15a`` on.
     uci_socket_read_multiblock: bool | None
     #: UCI sockets are bounded and closed on C64 reset.
     uci_sockets_close_on_reset: bool | None
     #: ``GET /v1/machine:readmem?length=0`` answers 400 rather than 200.
-    #: ``None`` on every Ultimate 3.15+ grade until
-    #: ``Ultimate64Client.probe_readmem_zero_length()`` has asked the device.
+    #: ``None`` on the bare ``3.15`` string until
+    #: ``Ultimate64Client.probe_readmem_zero_length()`` has asked the device;
+    #: ``True`` from ``3.15a`` on.
     readmem_rejects_zero_length: bool | None
 
     def __post_init__(self) -> None:
@@ -276,13 +313,18 @@ class DeviceCapabilities:
         generation = cls._generation_for(version)
 
         writemem_post_safe = cls._writemem_post_safe(generation, version)
-        # Work merged after ee005041 sits on the 3.15 line only. Below it the answer is
-        # knowable and negative; on it the version string cannot tell.
-        post_tag = None if (
+        # Work merged after ee005041 sits on the 3.15 line only. Below it the
+        # answer is knowable and negative; on bare "3.15" the version string
+        # cannot tell; from "3.15a" on it is carried (#644).
+        post_tag: bool | None
+        if (
             generation == "ultimate"
             and version is not None
             and version[:2] >= _ULTIMATE_WRITEMEM_FIXED_FROM
-        ) else False
+        ):
+            post_tag = _carries_post_rc_work(raw_version, version)
+        else:
+            post_tag = False
 
         caps = cls(
             firmware_version=raw_version if isinstance(raw_version, str) else None,

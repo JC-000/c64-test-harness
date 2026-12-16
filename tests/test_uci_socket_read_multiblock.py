@@ -609,3 +609,67 @@ def test_the_coverage_check_fails_on_a_store_outside_every_span() -> None:
     missed = _uncovered(cpu.stores, u._MULTIBLOCK_READ_OUTPUT_SPANS,
                         code_addr=_CODE_ADDR, code_len=len(code))
     assert missed == set(range(0x6000, 0x6000 + 102))
+
+
+# ------------------------------------- grades from behaviour and tag (#644)
+U64E_315A = DeviceCapabilities.from_info(
+    {"firmware_version": "3.15a", "product": "Ultimate 64-II"}
+)
+
+
+class _RecordingClient:
+    """A client stand-in with the real client's recording contract."""
+
+    def __init__(self, caps: DeviceCapabilities) -> None:
+        self.cached_capabilities = caps
+
+    def record_capability(self, name: str, value: bool) -> bool:
+        from dataclasses import replace
+
+        self.cached_capabilities = replace(
+            self.cached_capabilities, **{name: value}
+        )
+        return True
+
+
+def _recording_transport(datagram, caps, **kw) -> _SimTransport:
+    t = _SimTransport(datagram, caps=caps, **kw)
+    t.client = _RecordingClient(caps)
+    return t
+
+
+def test_894_reads_whole_on_a_3_15a_string_without_an_override() -> None:
+    assert U64E_315A.uci_socket_read_multiblock is True
+    t = _SimTransport(_datagram(894), caps=U64E_315A)
+    assert uci_socket_read(t, 5, max_len=894) == _datagram(894)
+
+
+def test_a_whole_reply_above_one_block_records_true_on_a_none_grade() -> None:
+    t = _recording_transport(_datagram(1000), U64E)
+    assert uci_socket_read(t, 5, max_len=1000) == _datagram(1000)
+    assert t.client.cached_capabilities.uci_socket_read_multiblock is True
+    # ... which is what allows 894 afterwards
+    t2 = _recording_transport(_datagram(894), t.client.cached_capabilities)
+    assert uci_socket_read(t2, 5, max_len=894) == _datagram(894)
+
+
+def test_the_82_refusal_records_false_on_a_none_grade() -> None:
+    t = _recording_transport(_datagram(1000), U64E, split=False)
+    assert uci_socket_read(t, 5, max_len=1000) == b""
+    assert t.client.cached_capabilities.uci_socket_read_multiblock is False
+    t2 = _recording_transport(_datagram(1000), t.client.cached_capabilities,
+                              split=False)
+    with pytest.raises(ValueError, match="893"):
+        uci_socket_read(t2, 5, max_len=1000)
+
+
+def test_a_short_read_proves_nothing_and_records_nothing() -> None:
+    t = _recording_transport(_datagram(500), U64E)
+    assert uci_socket_read(t, 5, max_len=1000) == _datagram(500)
+    assert t.client.cached_capabilities.uci_socket_read_multiblock is None
+
+
+def test_a_known_grade_is_never_rewritten() -> None:
+    t = _recording_transport(_datagram(1000), U64E_315A, split=False)
+    uci_socket_read(t, 5, max_len=1000)  # 82 on a True grade: a fault, not news
+    assert t.client.cached_capabilities.uci_socket_read_multiblock is True
