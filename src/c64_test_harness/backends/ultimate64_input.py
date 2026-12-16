@@ -177,14 +177,14 @@ settle), the two devices giving identical rows:
 * **Wheel.**  With ``Mouse Mode`` ``Mouse`` the wheel moves the pointer, not
   a button: at the default wheel settings one vertical detent moved POT Y
   by +40 raw (20 counts, the opposite sense to ``move`` ``y``), two moved it
-  by +80 raw; one horizontal detent moved POT X by -32 raw.  The POT
-  registers wrap every 128 raw (64 counts), so a large wheel turn aliases:
-  three vertical detents are 60 counts = 120 raw, which reads as -8 raw
-  (:func:`mouse_position_delta` folds it to 4 counts, ``dy`` +4), and -3
-  reads +8 raw, on both an Ultimate 64 Elite and C64 Ultimate hardware
-  (2026-12-15, n=1 per step).  The one-detent figure is linear in the
-  detent count (+1, +2, +3, -3 all fit 20 counts per detent) but a turn of
-  more than one detent folds, so keep a wheel read-back to one detent.  The
+  by +80 raw; one horizontal detent moved POT X by -32 raw (an earlier
+  measurement).  Observed 2026-12-15 (n=1 per step, an Ultimate 64 Elite
+  and C64 Ultimate hardware): three vertical detents read -8 raw on POT Y
+  (:func:`mouse_position_delta` ``dy`` +4) and -3 read +8 raw.  That is what
+  20 counts per detent gives once the POT readout wraps (+60 counts is +120
+  raw, which is -8 raw modulo 128; as ``dy``, -60 is +4 modulo 64); the
+  POT readout cannot tell 20 counts from any value that is 20 modulo 64.
+  Keep a wheel read-back to one detent.  The
   sizes follow ``Mouse Wheel Sensitivity`` / ``Wheel Direction``; only the
   default was measured, so treat a wheel as "moves the pointer" and read the
   result.  ``Mouse Mode`` decides whether it does (rows below).
@@ -192,13 +192,15 @@ settle), the two devices giving identical rows:
   ``Mouse + Cursor``, ``Mouse + Wheel``; default ``Mouse``).  Measured on
   an Ultimate 64 Elite and on C64 Ultimate hardware (3.15a development
   builds based on upstream master, 2026-12-15, n=1 per step, identical rows;
-  the Elite's build hash was not recorded): ``Cursor`` moves no POT and no
-  CIA line for a ``move`` or a wheel; ``Mouse + Cursor`` and ``Mouse +
-  Wheel``: a ``move`` of x +10 moves POT X by 10 counts and the wheel moves
-  nothing (no POT change, no CIA change, no keyboard input in the route
-  state); ``Mouse``: the wheel moves POT Y and ``move`` works.
+  the Elite's build hash was not recorded).  Every read was taken 0.5 s
+  after the queue drained, so a short pulse or a typed key would not show.
+  ``Cursor``: no POT or CIA change for a ``move`` or a wheel in that read
+  (whether keys reach the C64 was not measured).  ``Mouse + Cursor`` and
+  ``Mouse + Wheel``: a ``move`` of x +10 moves POT X by 10 counts, and the
+  wheel left no trace in that read (POT, CIA, route keyboard state).  Only
+  ``Mouse`` moves POT Y with the wheel.
 * **Mouse Sensitivity** (1..16, default 8).  Measured on C64 Ultimate
-  hardware only (same build and date, n=3 per cell, ``Mouse Mode`` ``Mouse``;
+  hardware only (build as above, same date, n=3 per cell, ``Mouse Mode`` ``Mouse``;
   the Elite was not run): the pointer moves ``count * sensitivity / 8``
   counts, with the fractional remainder carried across moves (``move`` x +20
   gave 2, 3, 2 counts at 1; 13, 12, 13 at 5; 22, 23, 22 at 9; x +4 gave 8, 8,
@@ -215,8 +217,8 @@ settle), the two devices giving identical rows:
   1's POT pair reading ``$FF``/``$FF``.  The route's state GET still reports
   the port the event named, whatever the setting.  ``WASD Port 1`` behaved
   like ``Swapped`` and ``WASD Port 2`` like ``Normal`` for route events.
-  The harness does not change the setting; with anything but ``Normal`` the
-  port 1 reads in this module describe the wrong port.
+  The harness does not change the setting; on ``Swapped`` or ``WASD Port
+  1`` the port 1 reads in this module describe the wrong port.
 * **Other settings** (source-read, not measured): ``Mouse Acceleration``
   applies as for a USB mouse.  ``Paddle Override`` ``Enabled`` is a
   precondition of the POT rows: by source it is what enables the paddle
