@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import dataclasses
 import os
 import platform
 import re
@@ -1135,9 +1136,12 @@ def headless_sid_config(
 
     :param wav_path: Where the drained audio goes.  ``None`` allocates a
         file in the system temp directory; the caller owns it.
-    :param base: Optional config to inherit ``executable``, ``prg_path``,
-        ``port``, ``ntsc``, ``monitor``, ``console`` and ``extra_args``
-        from.
+    :param base: Optional config to start from.  Every field is kept
+        except the sound ones this function sets (``sound``, ``sounddev``,
+        ``soundarg``, ``soundrate``, ``soundoutput``, ``soundvolume``);
+        ``extra_args`` is copied.  With ``silent=True`` a base that sets
+        ``sound_record_driver`` or ``sound_record_file`` raises
+        ``ValueError`` (the recording would be silence).
     :param silent: Pass ``-soundvolume 0``.  Safe for register reads,
         and it stops warped runs screeching.  Set False when the WAV
         contents matter.
@@ -1146,30 +1150,26 @@ def headless_sid_config(
     :returns: A new :class:`ViceConfig`.
     """
     src = base or ViceConfig()
+    if silent and (
+        src.sound_record_driver is not None or src.sound_record_file is not None
+    ):
+        raise ValueError(
+            "headless_sid_config(silent=True) with a base that sets "
+            "sound_record_driver / sound_record_file would record silence "
+            "(-soundvolume 0); pass silent=False or drop the recording fields"
+        )
     if wav_path is None:
         fd, wav_path = tempfile.mkstemp(prefix="c64-sid-", suffix=".wav")
         os.close(fd)
-    return ViceConfig(
-        executable=src.executable,
-        prg_path=src.prg_path,
-        port=src.port,
-        text_monitor_port=src.text_monitor_port,
-        warp=src.warp,
-        ntsc=src.ntsc,
+    return dataclasses.replace(
+        src,
         sound=True,
-        monitor=src.monitor,
-        console=src.console,
-        minimize=src.minimize,
-        load_user_config=src.load_user_config,
         extra_args=list(src.extra_args),
-        disk_image=src.disk_image,
-        drive_unit=src.drive_unit,
         sounddev="wav",
         soundarg=str(wav_path),
         soundrate=soundrate,
         soundoutput=soundoutput,
         soundvolume=0 if silent else None,
-        env=src.env,
     )
 
 

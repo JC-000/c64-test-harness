@@ -230,7 +230,8 @@ def test_category_list_matches_the_record(
 
 
 def test_item_counts_and_totals_match_the_record(
-    client: Ultimate64Client, listed: list[str], record: RecordedCategorySet
+    client: Ultimate64Client, listed: list[str], record: RecordedCategorySet,
+    info: dict[str, Any],
 ) -> None:
     live = {cat: _item_count(client, cat) for cat in listed if cat in record.categories}
     for cat, n in sorted(live.items()):
@@ -238,9 +239,17 @@ def test_item_counts_and_totals_match_the_record(
               f"({'+'.join(record.item_counts[cat].basis)})")
     diffs = {cat: (n, record.item_counts[cat].items)
              for cat, n in live.items() if n != record.item_counts[cat].items}
+    same_version = not firmware_mismatch(record, info.get("firmware_version"))
+    build_note = (
+        " The device reports the recorded version string, so this is a "
+        "different build of that version: the record's counts equal upstream "
+        "master source at the commit named in its counts_source, and do not "
+        "equal the public v3.15 / v3.15a tags."
+        if same_version else ""
+    )
     assert not diffs, (
         f"{record.generation} ({record.firmware}): per-category item counts "
-        f"differ, category -> (device, record): {diffs!r}"
+        f"differ, category -> (device, record): {diffs!r}.{build_note}"
     )
     # Vacuity guard: a count comparison over nothing passes.
     assert set(live) == record.categories, (
