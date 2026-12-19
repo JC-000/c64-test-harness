@@ -30,7 +30,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `method="auto"` and `file_timeout=None`; `extract_snapshot` has
     `reu_method="auto"`. On an `Ultimate64Transport`, `auto` has the firmware
     save the REU to a file on the device's storage and fetches it
-    (`extract_reu_via_file`) when its prerequisites hold: `DeviceLock` held,
+    (`extract_reu_via_file`) when the REU is at least 512 KB
+    (`uci_reu_file.REU_FILE_AUTO_MIN_BYTES`; below it `auto` stages exactly as
+    before, so nothing changes for a 128 KB or 256 KB REU) and its
+    prerequisites hold: `DeviceLock` held,
     `Command Interface` already enabled, FTP File Service already enabled, a
     writable volume, the machine at a BASIC prompt, the REU enabled at the
     requested size with `REU Preload Offset` `0 KB`, `Cartridge Preference`
@@ -45,7 +48,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     wired link): at 512 KB the file path took 2.5-3.5 s against 4.2 s on an
     Ultimate 64 Elite and 4.0-4.2 s against 4.4 s on C64 Ultimate hardware;
     **at 128 KB it is slower**, 1.7-2.1 s against 1.2 s (Elite) and 2.1-2.5 s
-    against 1.25 s (C64 Ultimate). A 16 MB file extract took 42.8 s (Elite)
+    against 1.25 s (C64 Ultimate), which is why `auto` stages below 512 KB
+    (256 KB was not measured, so it stages too; an explicit `method="file"`
+    ignores the threshold). A 16 MB file extract took 42.8 s (Elite)
     and 84.2 s (C64 Ultimate), n=1 each, staging not measured at 16 MB. VICE
     and other transports are unchanged.
   - *Who is affected:* callers on Ultimate hardware that extract the REU

@@ -31,7 +31,8 @@ device.
 
 :func:`extract_reu_via_file` builds the REU extract on the pair, and
 ``extract_reu_contents`` / ``Snapshot`` use it by default on Ultimate
-hardware (owner decision 2026-12-19, for speed), falling back to the
+hardware for a REU of at least :data:`REU_FILE_AUTO_MIN_BYTES` (512 KB; the
+default is by measured speed, below it staging is faster), falling back to the
 staging window when a prerequisite does not hold.
 
 What the source says, and what follows from it here:
@@ -532,6 +533,20 @@ def reu_load_from_file(
 # --------------------------------------------------------------------------- #
 # The extract: the whole REU through a file (issue #607)                       #
 # --------------------------------------------------------------------------- #
+
+#: The smallest REU size (bytes) for which ``extract_reu_contents(method="auto")``
+#: picks the file path; below it ``auto`` stages, because staging is faster
+#: there. Measured (``extract_reu_contents`` file vs staging, same REU
+#: content, n=3 per cell, 2026-12-19, 3.15a development builds based on
+#: upstream master): 128 KB, staging faster on both devices (file 1.70-2.05 s
+#: vs 1.21-1.22 s on an Ultimate 64 Elite; 2.06-2.48 s vs 1.24-1.27 s on
+#: C64 Ultimate hardware, wired); 512 KB, file faster on the Elite (2.46-3.49 s
+#: vs 4.19-4.23 s) and marginally on C64 Ultimate hardware (3.97-4.22 s vs
+#: 4.38 s). 256 KB was not measured, so it stages. Above 512 KB the file path
+#: was measured at 16 MB only (n=1 per device: 42.8 s Elite, 84.2 s C64
+#: Ultimate); staging was not measured above 512 KB. An explicit
+#: ``method="file"`` ignores this.
+REU_FILE_AUTO_MIN_BYTES = 512 * 1024
 
 #: The directory the extract works in, directly below the chosen volume. Short
 #: on purpose: ``/<volume>/c64h-reu/<8 hex>.reu`` is 27 characters on a

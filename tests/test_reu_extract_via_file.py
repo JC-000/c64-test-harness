@@ -123,6 +123,7 @@ def fx(rf, monkeypatch, caplog):
     monkeypatch.setattr(snap, "_extract_via_staging", staging)
 
     def make(**kw):
+        kw.setdefault("size", "512 KB")      # auto takes the file path from 512 KB
         dev, transport = _rig(rf, **kw)
         dev.dirs.add("/usb1")
         _with_jiffy(dev)
@@ -151,9 +152,9 @@ def test_auto_uses_the_file_path_and_returns_the_staging_shape(sleeps, held, fx,
     before = _snapshot_of(dev)
     window = bytes(dev.mem[0x0800:0x8800])
 
-    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
 
-    assert type(out) is bytes and out == bytes(dev.reu) and len(out) == SIZES["128 KB"]
+    assert type(out) is bytes and out == bytes(dev.reu) and len(out) == SIZES["512 KB"]
     assert fx["staging_calls"] == []
     assert [c[:2] for c in dev.commands] == [bytes([0x04, 0x09])]   # one SAVE_REU
     assert bytes(dev.mem[0x0800:0x8800]) == window        # staging window untouched
@@ -166,13 +167,13 @@ def test_the_file_path_does_not_warn_about_the_staging_window(sleeps, held, fx, 
     warned = []
     monkeypatch.setattr(snap, "_warn_if_layout_overlaps_staging_window",
                         lambda t: warned.append(t))
-    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert warned == []
 
 
 def test_explicit_staging_never_touches_the_device(sleeps, held, fx):
     dev, transport = fx["make"]()
-    out = snap.extract_reu_contents(transport, SIZES["128 KB"], method="staging")
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"], method="staging")
     assert out == b"STAGING" and dev.calls == [] and dev.commands == []
 
 
@@ -302,7 +303,7 @@ def test_auto_falls_back_to_staging_naming_the_prerequisite(
     before = _snapshot_of(dev)
     puts, commands = len(dev.config_puts), len(dev.commands)
 
-    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
 
     assert out == b"STAGING" and len(fx["staging_calls"]) == 1
     assert len(dev.config_puts) == puts and len(dev.commands) == commands
@@ -317,7 +318,7 @@ def test_explicit_file_raises_instead_of_falling_back(
     breaker(fx, dev, transport, held)
     before = _snapshot_of(dev)
     with pytest.raises(REUFileUnavailableError) as info:
-        snap.extract_reu_contents(transport, SIZES["128 KB"], method="file")
+        snap.extract_reu_contents(transport, SIZES["512 KB"], method="file")
     assert info.value.prerequisite == slug
     assert fx["staging_calls"] == [] and dev.commands == []
     assert dev.config_puts == [] and _snapshot_of(dev) == before
@@ -331,14 +332,14 @@ def test_a_workdir_that_was_there_is_kept_and_its_other_files_untouched(sleeps, 
     dev, transport = fx["make"]()
     dev.dirs.add(WORK)
     dev.files[WORK + "/other.dat"] = b"mine"
-    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert WORK in dev.dirs and dev.files == {WORK + "/other.dat": b"mine"}
     assert fx["rmdirs"] == []
 
 
 def test_a_workdir_this_call_made_is_removed_again(sleeps, held, fx):
     dev, transport = fx["make"]()
-    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert fx["mkdirs"] == ["/USB1/c64h-reu"] and fx["rmdirs"] == ["/USB1/c64h-reu"]
     assert WORK not in dev.dirs
 
@@ -349,7 +350,7 @@ def test_a_failing_save_leaves_no_file_no_directory_and_the_config_as_found(
     dev.save_limit = 1000                                  # a write that stops short
     before = _snapshot_of(dev)
     with pytest.raises(Exception, match="1000"):
-        snap.extract_reu_contents(transport, SIZES["128 KB"])
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert _snapshot_of(dev) == before
     assert fx["staging_calls"] == []                       # no silent fallback after the command
 
@@ -382,7 +383,7 @@ def test_a_save_that_did_not_answer_leaves_file_and_directory_and_restores_the_c
     dev, transport = _starts_a_save_then(fx, rf, monkeypatch, make_exc())
     entry = dict(dev.config)
     with pytest.raises(kind) as info:
-        snap.extract_reu_contents(transport, SIZES["128 KB"])
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
     left = [p for p in dev.files]
     assert len(left) == 1 and left[0].startswith(WORK + "/")      # the firmware's file
     assert WORK in dev.dirs and fx["rmdirs"] == []
@@ -399,7 +400,7 @@ def test_a_failure_the_firmware_reported_is_a_finished_save_and_is_cleaned_up(
         UCIReuError(0x09, "85,REU FILE CANNOT BE OPENED", 85, -1, ""))
     entry = dict(dev.config)
     with pytest.raises(UCIReuError):
-        snap.extract_reu_contents(transport, SIZES["128 KB"])
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert dev.files == {} and WORK not in dev.dirs and dev.config == entry
 
 
@@ -409,14 +410,14 @@ def test_an_interrupt_before_the_command_started_leaves_nothing(
     entry = dict(dev.config)
     dev.fail_put_number = 1                 # the config PUT that points at the file
     with pytest.raises(Ultimate64Error):
-        snap.extract_reu_contents(transport, SIZES["128 KB"])
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert dev.commands == [] and WORK not in dev.dirs and dev.config == entry
 
 
 def test_each_call_uses_its_own_file_name(sleeps, held, fx):
     dev, transport = fx["make"]()
-    snap.extract_reu_contents(transport, SIZES["128 KB"])
-    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert len(set(dev.image_at_command)) == 2
     assert all(p.startswith(WORK.replace("usb1", "USB1") + "/") and len(p) <= 31
                for p in dev.image_at_command)
@@ -534,7 +535,7 @@ def test_extract_reu_contents_forwards_file_timeout_to_the_command(
     monkeypatch.setattr(rf, "uci_reu_save", spy)
     dev, transport = fx["make"]()
     with pytest.raises(_Stop):
-        snap.extract_reu_contents(transport, SIZES["128 KB"], file_timeout=77.0)
+        snap.extract_reu_contents(transport, SIZES["512 KB"], file_timeout=77.0)
     assert seen == [77.0]
 
 
@@ -544,7 +545,7 @@ def test_a_volume_that_cannot_make_the_directory_is_skipped_for_the_next(
     dev.dirs.add("/bad")
     fx["volumes"] = ["BAD", "USB1"]
     fx["mkdir_fail_paths"].add("/BAD/c64h-reu")
-    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert out == bytes(dev.reu) and fx["staging_calls"] == []
     assert dev.image_at_command[0].startswith("/USB1/")
     assert "/bad/c64h-reu" not in dev.dirs
@@ -555,7 +556,7 @@ def test_the_checks_leave_a_paused_machine_paused_and_say_so(
     dev, transport = fx["make"]()
     dev.ticking = False
     before = len(dev.calls)
-    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert out == b"STAGING"
     new = [c for c in dev.calls[before:]]
     assert all(not path.startswith("/v1/machine:resume") for _, path in new)
@@ -601,5 +602,36 @@ def test_the_basic_line_flag_of_an_idle_prompt_does_not_stop_the_file_path(
         sleeps, held, fx, line_hi):
     dev, transport = fx["make"]()
     dev.mem[0x3A] = line_hi
-    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert out == bytes(dev.reu) and fx["staging_calls"] == []
+
+
+# --------------------------------------------------------------------------- #
+# The size threshold of ``auto`` (measured: staging is faster below 512 KB)    #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("label", ["128 KB", "256 KB"])
+def test_auto_below_512kb_stages_and_touches_nothing_on_the_device(
+        sleeps, held, fx, caplog, label):
+    dev, transport = fx["make"](size=label)
+    out = snap.extract_reu_contents(transport, SIZES[label])
+    assert out == b"STAGING" and len(fx["staging_calls"]) == 1
+    assert dev.calls == [] and dev.commands == [] and dev.config_puts == []
+    assert fx["mkdirs"] == [] and fx["rmdirs"] == []
+    assert "reu-size-below-threshold" in _reasons(caplog)
+
+
+@pytest.mark.parametrize("label", ["512 KB", "16 MB"])
+def test_auto_from_512kb_up_takes_the_file_path(sleeps, held, fx, caplog, label):
+    dev, transport = fx["make"](size=label)
+    out = snap.extract_reu_contents(transport, SIZES[label])
+    assert out == bytes(dev.reu) and fx["staging_calls"] == []
+    assert len(dev.commands) == 1 and "file path used" in _reasons(caplog)
+
+
+@pytest.mark.parametrize("label", ["128 KB", "256 KB"])
+def test_explicit_file_ignores_the_threshold(sleeps, held, fx, label):
+    dev, transport = fx["make"](size=label)
+    out = snap.extract_reu_contents(transport, SIZES[label], method="file")
+    assert out == bytes(dev.reu) and fx["staging_calls"] == []
+    assert len(dev.commands) == 1

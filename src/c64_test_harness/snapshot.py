@@ -697,13 +697,16 @@ def extract_reu_contents(
     """Read *size_bytes* of REU expansion memory.
 
     **Method (*method*).** ``"auto"`` (the default): on an Ultimate hardware
-    transport use the file path (:func:`~c64_test_harness.uci_reu_file.extract_reu_via_file`:
+    transport and a REU of at least 512 KB
+    (``uci_reu_file.REU_FILE_AUTO_MIN_BYTES``; below that ``auto`` stages
+    without reading the device, because staging was measured faster at
+    128 KB) use the file path (:func:`~c64_test_harness.uci_reu_file.extract_reu_via_file`:
     the firmware saves the REU to a file on the device's storage and the
     file is fetched) when its prerequisites hold, and otherwise the staging
     window below exactly as before, logging at INFO which one ran and, on a
     fallback, which prerequisite failed. ``"file"`` requires the file path
     and raises :class:`~c64_test_harness.uci_reu_file.REUFileUnavailableError`
-    (``.prerequisite``) when one does not hold. ``"staging"`` always uses the
+    (``.prerequisite``) when one does not hold, at any size. ``"staging"`` always uses the
     staging window, which is the way to get the pre-0.16 behaviour. Any
     other transport (VICE, fakes) has no file path and always stages. The
     file path needs a BASIC prompt on a running machine, the Command
@@ -827,7 +830,15 @@ def extract_reu_contents(
             f"method must be one of {_REU_EXTRACT_METHODS}, got {method!r}"
         )
 
-    if method != "staging":
+    from .uci_reu_file import REU_FILE_AUTO_MIN_BYTES
+
+    if method == "auto" and size_bytes < REU_FILE_AUTO_MIN_BYTES:
+        # Checked first: it reads nothing from the device and writes nothing.
+        _log.info(
+            "extract_reu_contents: staging window used; the file path is not "
+            "tried below %d bytes (reu-size-below-threshold), staging is faster "
+            "there", REU_FILE_AUTO_MIN_BYTES)
+    elif method != "staging":
         from .uci_reu_file import (
             REUFileUnavailableError,
             extract_reu_via_file,

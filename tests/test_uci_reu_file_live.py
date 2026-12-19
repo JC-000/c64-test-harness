@@ -344,12 +344,12 @@ def _record_head():
     print(f"\nHARNESS HEAD {head or 'unknown'} FILE {c64_test_harness.__file__}")
 
 
-@pytest.mark.parametrize("size_label,size_bytes",
-                         [("128 KB", 128 * 1024), ("512 KB", 512 * 1024)])
-def test_extract_by_file_equals_extract_by_staging_and_auto_picks_the_file(
-        rig, caplog, size_label, size_bytes):
+@pytest.mark.parametrize("size_label,size_bytes,auto_uses_file",
+                         [("128 KB", 128 * 1024, False), ("512 KB", 512 * 1024, True)])
+def test_extract_by_file_equals_extract_by_staging_and_auto_picks_by_size(
+        rig, caplog, size_label, size_bytes, auto_uses_file):
     """Both methods on the same REU content give the same bytes; ``auto`` ran
-    the file path; the C64 and Cartridge config, the work volume's top-level
+    the file path at 512 KB and staged at 128 KB (below the threshold); the C64 and Cartridge config, the work volume's top-level
     listing are as found afterwards, and the file path left ``$0800-$87FF``
     (the staging window) as it was."""
     transport, client, _files = rig
@@ -375,8 +375,12 @@ def test_extract_by_file_equals_extract_by_staging_and_auto_picks_the_file(
         assert bytes(transport.read_memory(_REU_STAGING_BASE, 0x8000)) == window_before, (
             "the file path changed $0800-$87FF")
 
-        assert any("file path used" in r.getMessage() for r in caplog.records), (
+        wanted = "file path used" if auto_uses_file else "reu-size-below-threshold"
+        assert any(wanted in r.getMessage() for r in caplog.records), (
             [r.getMessage() for r in caplog.records])
+        if not auto_uses_file:
+            # staged: the explicit file method must still agree with it
+            assert extract_reu_contents(transport, size_bytes, method="file") == staged
         assert type(auto) is bytes and len(auto) == size_bytes
         assert auto == staged, (
             "the file path and the staging window disagree; first difference at "
