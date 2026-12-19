@@ -46,7 +46,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     same REU content, n=3 per cell, bytes equal in every run (3.15a
     development builds based on upstream master; C64 Ultimate hardware on its
     wired link): at 512 KB the file path took 2.5-3.5 s against 4.2 s on an
-    Ultimate 64 Elite and 4.0-4.2 s against 4.4 s on C64 Ultimate hardware;
+    Ultimate 64 Elite and 4.0-4.2 s against 4.4 s on C64 Ultimate hardware (about 5%, not separated
+    from an order effect: every run timed the file first and staging second);
     **at 128 KB it is slower**, 1.7-2.1 s against 1.2 s (Elite) and 2.1-2.5 s
     against 1.25 s (C64 Ultimate), which is why `auto` stages below 512 KB
     (256 KB was not measured, so it stages too; an explicit `method="file"`
@@ -66,8 +67,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     **What it no longer does:** the stash and restore of `$0800-$87FF`, the
     parking of the CPU, the `REUExtractUnstableError` check. It falls back to
     staging when the transport's `MemoryPolicy` would refuse the routine's
-    writes, or the machine looks paused, has its IRQ masked, or is running a
-    BASIC program on a line of 256 or more. **If the machine is not at a
+    writes, or the machine looks paused or has its IRQ masked (the jiffy
+    clock does not advance). It cannot detect a running program that shows
+    `READY.` above the cursor. **If the machine is not at a
     prompt and those checks miss it, the call waits for its timeout (120 s or
     more) and then resets the 6510, which ends whatever was running.**
   - *To get the old behaviour:* `extract_reu_contents(..., method="staging")`

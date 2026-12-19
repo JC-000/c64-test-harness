@@ -116,6 +116,7 @@ from .backends.ultimate64_storage import (
     _walk,
     storage_delete_file,
     storage_get_file,
+    storage_list_dir,
     storage_mkdir,
     storage_put_file,
     storage_rmdir,
@@ -541,9 +542,10 @@ def reu_load_from_file(
 #: upstream master): 128 KB, staging faster on both devices (file 1.70-2.05 s
 #: vs 1.21-1.22 s on an Ultimate 64 Elite; 2.06-2.48 s vs 1.24-1.27 s on
 #: C64 Ultimate hardware, wired); 512 KB, file faster on the Elite (2.46-3.49 s
-#: vs 4.19-4.23 s) and marginally on C64 Ultimate hardware (3.97-4.22 s vs
-#: 4.38 s). 256 KB was not measured, so it stages. Above 512 KB the file path
-#: was measured at 16 MB only (n=1 per device: 42.8 s Elite, 84.2 s C64
+#: vs 4.19-4.23 s) and by about 5% on C64 Ultimate hardware (3.97-4.22 s vs
+#: 4.38 s), a margin that is not separated from an order effect: every run
+#: timed the file first and staging second. 256 KB was not measured, so it
+#: stages. Above 512 KB the file path was measured at 16 MB only (n=1 per device: 42.8 s Elite, 84.2 s C64
 #: Ultimate); staging was not measured above 512 KB. An explicit
 #: ``method="file"`` ignores this.
 REU_FILE_AUTO_MIN_BYTES = 512 * 1024
@@ -570,40 +572,33 @@ def _unavailable(prerequisite: str, detail: str) -> REUFileUnavailableError:
     return REUFileUnavailableError(prerequisite, detail)
 
 
-_ZP_BASIC_LINE_HI = 0x3A      # high byte of the BASIC line being run; $FF in direct mode
 _ZP_JIFFY = 0xA0              # 3-byte jiffy clock, advanced by the KERNAL IRQ
 _JIFFY_GAP = 0.1              # seconds between the two jiffy reads (6 ticks)
 
 
 def _liveness_problem(transport: C64Transport) -> str | None:
-    """Why the machine does not look like it is running at a BASIC prompt,
-    or ``None``. Two reads of the jiffy clock (``$A0-$A2``) a tenth of a
-    second apart, and one of ``$3A``.
+    """Why the machine does not look like it is running, or ``None``: two
+    reads of the jiffy clock (``$A0-$A2``) a tenth of a second apart.
 
-    * The jiffy clock does not advance on a machine the caller paused (memory
-      reads still work while it is paused, so the screen alone cannot tell),
-      or whose program has the IRQ masked. Either would let the typed ``SYS``
-      sit unread until the command times out and the machine is reset.
-    * ``$3A`` (``CURLIN`` high byte) is ``$FF`` in direct mode and ``$00``
-      after a reset; a BASIC program that is running at a line of 256 or
-      more has a value between ``$01`` and ``$FA`` there.
+    The clock does not advance on a machine the caller paused (memory reads
+    still work while it is paused, so the screen alone cannot tell), or whose
+    program has the IRQ masked. Either would let the typed ``SYS`` sit
+    unread until the command times out and the machine is reset.
 
-    **What this cannot detect:** a BASIC program on a line below 256, a
-    machine-code program that keeps the KERNAL IRQ running and does not read
-    the keyboard, and a program that is waiting at ``READY.`` for a key
-    (the typed ``SYS`` is then read by that program). For those the typed
-    line never runs the routine, and the wait ends in the reset.
+    **What this cannot detect:** a program that keeps the KERNAL IRQ running,
+    whether BASIC or machine code, and has ``READY.`` above its cursor, and a
+    program that is waiting at ``READY.`` for a key (the typed ``SYS`` is then
+    read by that program). For those the typed line never runs the routine,
+    and the wait ends in the timeout and the reset. BASIC's line-number
+    bytes (``$39/$3A``) are no help: nothing clears ``$3A`` when a program
+    ends, so it still holds the last line's high byte at ``READY.``.
     """
     first = bytes(transport.read_memory(_ZP_JIFFY, 3))
-    line_hi = transport.read_memory(_ZP_BASIC_LINE_HI, 1)[0]
     time.sleep(_JIFFY_GAP)
     second = bytes(transport.read_memory(_ZP_JIFFY, 3))
     if first == second:
         return ("the jiffy clock ($A0-$A2) did not advance in "
                 f"{_JIFFY_GAP} s: the machine is paused or its IRQ is masked")
-    if 1 <= line_hi <= 0xFA:
-        return (f"BASIC is running a program (line number high byte ${line_hi:02X} "
-                "at $3A, not direct mode)")
     return None
 
 
@@ -637,10 +632,9 @@ def _basic_prompt_problem(transport: C64Transport) -> str | None:
     best-effort look, **not proof**: the nearest non-blank screen line above
     the cursor must start with ``READY.``. A program that is running with
     ``READY.`` still above its cursor passes (BASIC's direct-mode flag,
-    ``$3A``, is not usable alone: it reads ``$00`` after a reset until a
-    first direct command, measured on an Ultimate 64 Elite;
-    :func:`_liveness_problem` uses it only for the running-program values).
-    It costs three small memory reads, each of which stops the 6510 for a
+    ``$3A``, is not usable: it reads ``$00`` after a reset until a first
+    direct command, measured on an Ultimate 64 Elite, and still holds the
+    last line's high byte after a program ends). It costs three small memory reads, each of which stops the 6510 for a
     moment (#573: not during IEC I/O).
     """
     page = transport.read_memory(_SCREEN_PAGE, 1)[0]
@@ -656,6 +650,28 @@ def _basic_prompt_problem(transport: C64Transport) -> str | None:
             return None
         return f"the nearest text above the cursor (row {r}) is not 'READY.'"
     return "no 'READY.' on the screen above the cursor"
+
+
+_LEFTOVERS_LISTED = 3
+
+
+def _warn_about_leftovers(host: str, workdir: str) -> None:
+    """Log one WARNING if *workdir*, which an earlier call made, still holds
+    ``*.reu`` files: the leavings of a save that was started and did not
+    answer. They are never deleted here (the firmware may still be writing
+    one). A listing that fails says nothing: this is a courtesy."""
+    try:
+        names = sorted(e.name for e in storage_list_dir(host, workdir)
+                       if e.kind == "file" and e.name.lower().endswith(".reu"))
+    except Exception:  # noqa: BLE001
+        return
+    if names:
+        shown = ", ".join(names[:_LEFTOVERS_LISTED])
+        more = f" and {len(names) - _LEFTOVERS_LISTED} more" if len(names) > _LEFTOVERS_LISTED else ""
+        _log.warning("extract_reu_via_file: %s already holds %d *.reu file(s) this call "
+                     "did not make (%s%s), probably left by an earlier save that was "
+                     "interrupted or did not answer; they are not deleted here",
+                     workdir, len(names), shown, more)
 
 
 class _FilePlan:
@@ -778,12 +794,11 @@ def extract_reu_via_file(
     routine's writes (``"memory-policy"``, asked of the policy's own
     ``check_write``); the machine running (``"machine-running"``: the jiffy
     clock advances over 0.1 s, which a paused machine or one with its IRQ
-    masked fails, and ``$3A`` does not show a BASIC program on a line of 256
-    or more); a BASIC prompt (:func:`_basic_prompt_problem`, best effort:
-    ``READY.`` above the cursor on the screen). **These cannot detect** a
-    BASIC program on a line below 256, a machine-code program that keeps
-    the KERNAL IRQ going, or a program waiting for a key with ``READY.``
-    above the cursor; each ends in the timeout and reset above. The checks
+    masked fails); a BASIC prompt (:func:`_basic_prompt_problem`, best
+    effort: ``READY.`` above the cursor on the screen). **These cannot
+    detect** a running program, BASIC or machine code, that keeps the KERNAL
+    IRQ going with ``READY.`` above the cursor, or a program waiting for a
+    key; each ends in the timeout and reset above. The checks
     are memory reads, which stop the 6510 for a moment (#573: not during IEC
     I/O); they never resume a paused machine (#189). Then FTP File Service
     answering (not enabled here) and a writable volume other than ``/Temp``
@@ -835,6 +850,7 @@ def extract_reu_via_file(
                 continue
             if any(k is not None for k in taken):
                 raise _unavailable("file-name", f"{path} or its .bu name already exists")
+            _warn_about_leftovers(host, workdir)
         created = False
         if dir_kind is None:
             try:

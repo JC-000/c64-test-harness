@@ -27,9 +27,10 @@ import pytest
 import c64_test_harness.snapshot as snap
 import c64_test_harness.uci_reu_file as rfmod
 from c64_test_harness.backends.ultimate64_client import Ultimate64Error
+from c64_test_harness.backends.ultimate64_storage import StorageEntry
 from c64_test_harness.memory_policy import MemoryPolicy, MemoryRegion, UnknownPolicy
 from c64_test_harness.transport import TimeoutError as HarnessTimeout
-from c64_test_harness.uci_network import UCIReuError
+from c64_test_harness.uci_network import UCIReuError, build_reu_save
 from c64_test_harness.uci_reu_file import (
     REUFileUnavailableError,
     reu_file_timeout,
@@ -115,6 +116,15 @@ def fx(rf, monkeypatch, caplog):
     monkeypatch.setattr(rf, "storage_writable_volumes", volumes)
     monkeypatch.setattr(rf, "storage_mkdir", mkdir)
     monkeypatch.setattr(rf, "storage_rmdir", rmdir)
+
+    def list_dir(host, path, **kw):
+        dev = rf.model["dev"]
+        prefix = path.casefold() + "/"
+        return [StorageEntry(f[len(prefix):], "file", len(b))
+                for f, b in sorted(dev.files.items())
+                if f.startswith(prefix) and "/" not in f[len(prefix):]]
+
+    monkeypatch.setattr(rf, "storage_list_dir", list_dir, raising=False)
 
     def staging(transport, size_bytes, **kw):
         state["staging_calls"].append((size_bytes, kw))
@@ -241,9 +251,6 @@ def _policy_denies_unknown(fx, dev, transport, held):
 def _paused(fx, dev, transport, held):
     dev.ticking = False             # the jiffy clock does not move: paused, or IRQs masked
 
-def _program_running(fx, dev, transport, held):
-    dev.mem[0x3A] = 0x0A            # BASIC is running a line of 2560 or more
-
 def _ftp_down(fx, dev, transport, held):
     fx["volumes"] = Ultimate64Error("FTP connect refused (model)")
 
@@ -279,7 +286,7 @@ PREREQ = [
     (_policy_reserves_scratch, "memory-policy"),
     (_policy_reserves_keyboard_buffer, "memory-policy"),
     (_policy_denies_unknown, "memory-policy"),
-    (_paused, "machine-running"), (_program_running, "machine-running"),
+    (_paused, "machine-running"),
     (_ftp_down, "ftp"), (_no_volume, "volume"),
     (_volume_too_long, "volume"), (_workdir_is_a_file, "volume"),
     (_mkdir_fails, "volume"), (_target_exists, "file-name"),
@@ -597,7 +604,9 @@ def test_the_longest_rec_transfer_is_programmed_as_a_zero_length_register():
     assert t.writes[0][1][5:7] == b"\x00\x00"
 
 
-@pytest.mark.parametrize("line_hi", [0x00, 0xFF], ids=["after-reset", "direct-mode"])
+@pytest.mark.parametrize("line_hi", [0x00, 0xFF, 0x0A, 0x7F],
+                         ids=["after-reset", "direct-mode", "after-line-2560",
+                              "after-line-32512"])
 def test_the_basic_line_flag_of_an_idle_prompt_does_not_stop_the_file_path(
         sleeps, held, fx, line_hi):
     dev, transport = fx["make"]()
@@ -635,3 +644,65 @@ def test_explicit_file_ignores_the_threshold(sleeps, held, fx, label):
     out = snap.extract_reu_contents(transport, SIZES[label], method="file")
     assert out == bytes(dev.reu) and fx["staging_calls"] == []
     assert len(dev.commands) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Each of the routine's six write spans, refused alone by the memory policy   #
+# --------------------------------------------------------------------------- #
+
+POLICY_SPANS = [
+    pytest.param("$C000-$C000", id="routine-code-first-byte"),
+    pytest.param(f"${0xC000 + len(build_reu_save()) - 1:04X}-"
+                 f"${0xC000 + len(build_reu_save()) - 1:04X}",
+                 id="routine-code-last-byte"),
+    pytest.param("$C3FE-$C3FE", id="sentinel"),
+    pytest.param("$C3FF-$C3FF", id="error-flag"),
+    pytest.param("$DF1C-$DF1C", id="uci-register"),
+    pytest.param("$0280-$0280", id="keyboard-buffer-last-byte"),
+    pytest.param("$00C6-$00C6", id="keyboard-count"),
+]
+
+
+@pytest.mark.parametrize("region", POLICY_SPANS)
+def test_a_policy_refusing_any_one_write_span_makes_auto_stage_and_file_raise(
+        sleeps, held, fx, caplog, region):
+    dev, transport = fx["make"]()
+    transport.memory_policy = MemoryPolicy().with_reserved(MemoryRegion.parse(region))
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert out == b"STAGING" and dev.commands == [] and dev.config_puts == []
+    assert "memory-policy" in _reasons(caplog)
+    with pytest.raises(REUFileUnavailableError) as info:
+        snap.extract_reu_contents(transport, SIZES["512 KB"], method="file")
+    assert info.value.prerequisite == "memory-policy" and dev.commands == []
+
+
+# --------------------------------------------------------------------------- #
+# Leftovers of an earlier interrupted save                                    #
+# --------------------------------------------------------------------------- #
+
+def test_reu_files_an_earlier_save_left_in_the_workdir_are_named_and_kept(
+        sleeps, held, fx, caplog):
+    dev, transport = fx["make"]()
+    dev.dirs.add(WORK)
+    names = ["aaaa0001.reu", "aaaa0002.reu", "aaaa0003.reu", "aaaa0004.reu"]
+    for n in names:
+        dev.files[WORK + "/" + n] = b"partial"
+    dev.files[WORK + "/notes.txt"] = b"mine"
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert out == bytes(dev.reu)
+    warned = [r.getMessage() for r in caplog.records
+              if r.levelno == logging.WARNING and "already holds" in r.getMessage()]
+    assert len(warned) == 1
+    assert "4 *.reu" in warned[0] and "aaaa0001.reu" in warned[0]
+    assert "aaaa0004.reu" not in warned[0] and "1 more" in warned[0]
+    assert "notes.txt" not in warned[0]
+    assert all(WORK + "/" + n in dev.files for n in names)       # kept
+    assert dev.files[WORK + "/notes.txt"] == b"mine"
+
+
+def test_a_workdir_with_no_leftover_reu_files_says_nothing(sleeps, held, fx, caplog):
+    dev, transport = fx["make"]()
+    dev.dirs.add(WORK)
+    dev.files[WORK + "/notes.txt"] = b"mine"
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert "already holds" not in _reasons(caplog)
