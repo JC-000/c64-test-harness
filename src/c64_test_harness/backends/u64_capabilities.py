@@ -85,15 +85,19 @@ _ULTIMATE_WRITEMEM_FIXED_FROM = (3, 15)
 #: ``User Interface Settings`` -> ``Temp Auto Cleanup`` is on (it was, by
 #: default), and it never tracks a file written to ``/Temp`` by path. A unit
 #: whose owner turned that setting off is graded post-safe by version and is
-#: not protected; the grade does not read the setting. Other body-carrying
-#: routes, an open file and a flashed (not JTAG-loaded) 1.2.1 were not
-#: measured.
+#: not protected; the grade does not read the setting (open gap, #674). Other
+#: body-carrying routes, an open file and a flashed (not JTAG-loaded) 1.2.1
+#: were not measured.
 #:
 #: **Releases between** :data:`_CBM_LAST_KNOWN_UNFIXED` **and this constant**
 #: (1.1.1, 1.2.0, ...) are unmeasured: they stay graded leak-prone (threshold
 #: 128, hygiene armed) and emit :class:`CbmFixConstantStaleWarning` once per
-#: version. A release above this constant is assumed to keep the fix, as the
-#: Ultimate line's ``>=`` rule does for a future major. Should this constant
+#: version. A later 1.x release is assumed to keep the fix; a 2.x release
+#: grades ``unknown`` (leak-prone), because only major 1 maps to the CBM line.
+#: Generation comes from the version's major number alone, never from the
+#: ``product`` string. The version parser ignores a pre-release suffix, so
+#: ``1.2.1-rc1`` and ``1.2.1beta`` grade as 1.2.1, as ``3.15a`` does on the
+#: Ultimate line. Should this constant
 #: ever be ``None`` again, no CBM release can grade as fixed, and every
 #: version above :data:`_CBM_LAST_KNOWN_UNFIXED` emits the notice.
 _CBM_WRITEMEM_FIXED_FROM: tuple[int, ...] | None = (1, 2, 1)

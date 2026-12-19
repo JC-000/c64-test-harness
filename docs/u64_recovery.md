@@ -1,6 +1,6 @@
 # Ultimate 64 recovery primitives
 
-Ultimate firmware without the #686 Temp-folder cleanup (Ultimate-line 3.14d, C64U 1.1.0 and below 1.2.1) has several distinct wedge modes, each
+Ultimate firmware without the #686 Temp-folder cleanup (Ultimate-line 3.14d, C64U 1.1.0) has several distinct wedge modes, each
 with its own observable shape and its own recovery path. The harness
 exposes a probe primitive and a recovery primitive for each, plus a hard
 guard around `poweroff()` (which is irrecoverable over the network).
@@ -56,7 +56,7 @@ listing could not have seen the files. On #686 firmware uploads go to
 at `v3.15`), the cleaner caps the managed files under `/Temp/cache/` at
 `kManagedTempMaxFiles = 10` in total, and `gc_temp_folder` lists only `/Temp`
 itself. `u64_capabilities` encodes the same
-fact (`writemem_post_safe=True` for Ultimate-line ≥ 3.15, POST cutoff 48
+fact (`writemem_post_safe=True` for Ultimate-line ≥ 3.15 and C64 Ultimate ≥ 1.2.1, POST cutoff 48
 bytes). **The C64 Ultimate on 1.1.0 is not fixed**; the harness grades the
 official 1.2.1 and later as fixed (`_CBM_WRITEMEM_FIXED_FROM = (1, 2, 1)`, #622),
 on one behavioural run of an official 1.2.1 image loaded over JTAG (16
@@ -67,9 +67,11 @@ leak-prone, including releases nobody measured. The firmware's cleanup is a
 cap of 10 managed files, only while `Temp Auto Cleanup`
 (`User Interface Settings`) is on, and it never tracks a file written to
 `/Temp` by path; the grade reads the version, not that setting, so a unit
-with it switched off is graded post-safe and is not protected. Everything
-below applies as written to the leak-prone grades: C64 Ultimate below 1.2.1,
-and any Ultimate-line device still on 3.14.
+with it switched off is graded post-safe and is not protected (an open gap,
+#674). Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
+have it; releases between are unmeasured and merely *graded* leak-prone.
+Everything below applies as written to the leak-prone grades: C64 Ultimate
+below 1.2.1, and any Ultimate-line device still on 3.14.
 
 Two practical consequences on unfixed firmware:
 
@@ -96,7 +98,7 @@ on-device (#686); the C64U on 1.1.0 does not. This is shared 1541ultimate firmwa
 specific to either device generation. `ultimate64_temp_gc.gc_temp_folder(host, ...)`
 deletes those files over FTP, oldest-first, keeping the youngest N
 (default 1, #511). 1541ultimate#686 applies the same oldest-first policy
-on-device on Ultimate-line ≥ 3.15, where it keeps 10. Any FTP/network failure is captured
+on-device on Ultimate-line ≥ 3.15 and C64 Ultimate ≥ 1.2.1 (graded), where it keeps 10. Any FTP/network failure is captured
 in the returned `TempGCResult.error` rather than raised; the harness pass
 that calls it then turns a failure into a refusal of the next
 attachment-creating request (`Ultimate64TempHygieneError`, see below), which
@@ -175,7 +177,7 @@ forces it off — the documented escape hatch); then the device's firmware,
 via `DeviceCapabilities.runner_wedge_possible` — the inverse of
 `writemem_post_safe`, and the honest name for the question being asked
 ("can this device wedge under write load"). `False` (the upstream
-collector is present: Ultimate-line ≥ 3.15) disarms; `True` or `None`
+collector is present: Ultimate-line ≥ 3.15, C64 Ultimate ≥ 1.2.1) disarms; `True` or `None`
 arms, because unknown firmware resolves conservatively. Note what this is
 *not* keyed on: the device's address. Consumer lanes reach the C64U
 through `$U64_HOST`/`--host` and it moves between addresses, so an IP
@@ -227,7 +229,7 @@ splits every write into chunks of at most the transport's
 128) on any device not graded `writemem_post_safe` — leak-prone,
 unprobed, or unknown. Every chunk is a bodyless PUT, so a routine upload,
 a UCI socket write's payload and its socket-id and length bytes all cost
-**nothing** on the C64U. A post-safe device keeps the single POST, which
+**nothing** on a leak-prone device. A post-safe device keeps the single POST, which
 that firmware collects. The price on the leak-prone grade is one round
 trip per chunk, and the 6510 runs between chunks, so no chunked write is
 atomic; the timing-sensitive paths (the ip65 "≥ 0.2 s after `ip65_init`"
@@ -368,7 +370,7 @@ device follows one FTP session: connect, login, `CWD /Temp`, `NLST`, quit.
 From the third upload of a hold on, that session also sends one `DELE`
 and one bodyless `GET /v1/drives` (the mounted-image probe, asked only
 when something would be deleted). None of it costs a `/Temp` attachment.
-A post-safe device (the U64E) is disarmed and sees **no** new request:
+A post-safe device (the U64E, a C64 Ultimate ≥ 1.2.1) is disarmed and sees **no** new request:
 no epoch probe, no FTP.
 
 **The residual across processes** (it narrows
@@ -541,10 +543,10 @@ Other knobs: `U64_TEMP_GC_KEEP` (keep-count) and
 `U64_TEMP_GC_FTP_USER` / `U64_TEMP_GC_FTP_PASSWORD` (bench devices run
 anonymous FTP; override for a device with FTP credentials configured).
 Call `client.gc_temp_folder()` directly for a manual pass regardless of
-arming. On firmware carrying #686 (Ultimate-line ≥ 3.15) the pass is a
+arming. On firmware carrying #686 (Ultimate-line ≥ 3.15, C64 Ultimate ≥ 1.2.1) the pass is a
 no-op that finds nothing to delete in `/Temp` (it does not list
 `/Temp/cache/<kind>/`, where #686 firmware keeps its uploads),
-so all of this matters only for the C64U until its firmware catches up.
+so all of this matters only for firmware graded leak-prone (C64 Ultimate below 1.2.1, Ultimate-line below 3.15).
 
 **Attachment names are hex.** The firmware's counter is hex, not decimal —
 `temp0009` is followed by `temp000A` (#153) — so `gc_temp_folder` matches

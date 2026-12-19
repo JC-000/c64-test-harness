@@ -171,13 +171,13 @@ Hardware reading, in order:
   - If FTP is off at that first sweep it enables FTP File Service once per process and retries. It refuses body-carrying calls, before sending anything, raising `Ultimate64TempHygieneError` (from `backends.ultimate64_client`; catch `Ultimate64Error` at the root), if the sweep still cannot run, or if this process does not hold the device's `DeviceLock`.
   - To turn FTP on yourself (for the `storage_*` helpers, say), call `enable_ftp_service(client)` while holding the `DeviceLock`. It writes only when FTP is off, verifies the write by read-back, logs a WARNING, and never saves to flash, so the setting lasts until power-on.
   - The pass is prevention only. Once the firmware has crashed, FTP is gone too, and only a physical power-cycle recovers the device.
-  - It stays disarmed on firmware that collects its own attachments (Ultimate-line ≥ 3.15, C64 Ultimate ≥ 1.2.1). The firmware's cleanup is a cap of 10 managed files, and only while `Temp Auto Cleanup` (`User Interface Settings`) is on; the grade reads the version, not that setting.
+  - It stays disarmed on firmware that collects its own attachments (Ultimate-line ≥ 3.15, C64 Ultimate ≥ 1.2.1). The firmware's cleanup is a cap of 10 managed files, and only while `Temp Auto Cleanup` (`User Interface Settings`) is on; the grade reads the version, not that setting (open gap, #674).
   - Env knobs `U64_AUTO_TEMP_GC`, `U64_TEMP_GC_BUDGET`, `U64_TEMP_GC_KEEP` and `U64_TEMP_GC_REQUIRED=0` are covered, with the mechanism, in [docs/u64_recovery.md](docs/u64_recovery.md).
 - **`Ultimate64Client` robustness:**
   - `send_text(text, *, finish_with_return=True)` waits for the KERNAL keyboard buffer to drain (`$C6 == 0`) before each chunk.
   - `run_prg(..., fallback_on_404=True)` sideloads via `write_mem` when a wedged runner answers HTTP 404 (observed on fw 3.14d).
   - Connection drops map to `Ultimate64TimeoutError`, and short `readmem` payloads raise `Ultimate64ProtocolError`.
-  - `write_mem_query_threshold` is auto-detected per device: 128 on firmware without the Temp-folder fix, 48 on Ultimate-line ≥ 3.15.
+  - `write_mem_query_threshold` is auto-detected per device: 128 on firmware without the Temp-folder fix, 48 on Ultimate-line ≥ 3.15 and C64 Ultimate ≥ 1.2.1.
 - **Device storage, flash and firmware** (each needs the caller to hold the `DeviceLock`, and none costs a `/Temp` attachment):
   - `storage_*` read, write and rename files on the device's own volumes over FTP. `storage_put_rom` / `storage_delete_rom` are the only writes under `/Flash`, one ROM image in `/Flash/roms`, size- and signature-checked.
   - `save_config_item_to_flash()` saves one config key, and refuses unless it is the only RAM-vs-flash difference. It is the only sanctioned save of an arbitrary key (the time zone has its own, `save_time_zone_to_flash`, below); the public `Ultimate64Client.save_config_to_flash` saves every dirty store, and the harness calls it only from this function and from `save_time_zone_to_flash`.

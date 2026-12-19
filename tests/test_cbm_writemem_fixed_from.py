@@ -45,6 +45,15 @@ class _Resp:
         return self._body
 
 
+def _client_for(firmware: str, **kw):
+    """Client over a fake device; the gap-release notice is consumed here."""
+    mock, wire = _device(firmware)
+    with patch("urllib.request.urlopen", mock), warnings.catch_warnings():
+        warnings.simplefilter("ignore", CbmFixConstantStaleWarning)
+        c = Ultimate64Client("h", warn_unlocked=False, **kw)
+    return c, wire, mock
+
+
 def _device(firmware: str, product: str = "C64 Ultimate"):
     wire: list[object] = []
 
@@ -74,7 +83,10 @@ def _grade(raw: str, product: str = "C64 Ultimate") -> DeviceCapabilities:
         )
 
 
-POST_SAFE = ["1.2.1", "1.2.2", "1.3.0", "1.10.0", "1.2.1.0"]
+# A pre-release suffix is ignored by the version parser, the way the Ultimate
+# line treats "3.15a": "1.2.1-rc1" grades as 1.2.1.
+POST_SAFE = ["1.2.1", "1.2.2", "1.3.0", "1.10.0", "1.2.1.0",
+             "1.2.1-rc1", "1.2.1beta", "V1.2.1"]
 LEAK_PRONE = ["1.1.0", "1.1.1", "1.2.0", "1.2", "1.0.9"]
 
 
@@ -104,9 +116,8 @@ def test_ultimate_line_and_unknown_unchanged():
 @pytest.mark.parametrize("raw, post_safe", [("1.2.1", True), ("1.3.0", True),
                                              ("1.1.0", False), ("1.2.0", False)])
 def test_grade_drives_the_client_threshold_and_write_path(raw, post_safe):
-    mock, wire = _device(raw)
+    c, wire, mock = _client_for(raw)
     with patch("urllib.request.urlopen", mock):
-        c = Ultimate64Client("h", warn_unlocked=False)
         wire.clear()
         c.write_mem(0x4000, bytes(100))
     methods = [r.get_method() for r in wire if "/v1/machine:writemem" in r.get_full_url()]
@@ -118,16 +129,13 @@ def test_grade_drives_the_client_threshold_and_write_path(raw, post_safe):
 @pytest.mark.parametrize("raw, armed", [("1.2.1", False), ("1.3.0", False),
                                          ("1.1.0", True), ("1.2.0", True)])
 def test_grade_drives_hygiene_arming(raw, armed):
-    mock, _ = _device(raw)
-    with patch("urllib.request.urlopen", mock):
-        c = Ultimate64Client("h", warn_unlocked=False)
+    c, _, _ = _client_for(raw)
     assert c.temp_hygiene_armed is armed
 
 
 def test_unlocked_upload_refused_on_1_2_0_but_goes_through_on_1_2_1():
-    mock, wire = _device("1.2.0")
+    c, wire, mock = _client_for("1.2.0")
     with patch("urllib.request.urlopen", mock):
-        c = Ultimate64Client("h", warn_unlocked=False)
         with pytest.raises(Ultimate64TempHygieneError):
             c.run_prg(b"\x01\x08x")
     mock, wire = _device("1.2.1")
@@ -160,19 +168,14 @@ def test_unmeasured_release_between_the_known_points_is_noticed_and_leak_prone(r
     assert "1.2.1" in str(rec[0].message)
 
 
-def test_constants_are_consistent_with_the_measured_row():
-    assert caps_mod._CBM_LAST_KNOWN_UNFIXED == (1, 1, 0)
-    fixed = caps_mod._CBM_WRITEMEM_FIXED_FROM
-    assert fixed is not None and caps_mod._padded(fixed) == (1, 2, 1)
-
-
-def test_pinned_false_grade_at_or_above_the_fix_is_not_noticed():
+@pytest.mark.parametrize("raw", ["1.2.1", "1.3.0"])
+def test_pinned_false_grade_at_or_above_the_fix_is_not_noticed(raw):
     """A caller who pins the grade False on a 1.2.1+ unit chose it; the notice
     ("below the fix") would be false there."""
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         caps = DeviceCapabilities.from_info(
-            {"firmware_version": "1.3.0"}, overrides={"writemem_post_safe": False}
+            {"firmware_version": raw}, overrides={"writemem_post_safe": False}
         )
     assert caps.writemem_post_safe is False
     assert [w for w in rec if issubclass(w.category, CbmFixConstantStaleWarning)] == []

@@ -797,7 +797,7 @@ project's local brief.
 ### `/Temp` hygiene on leak-prone firmware
 
 Every review also enforces the `/Temp` hygiene contract. Firmware that
-predates GideonZ/1541ultimate#686 (C64 Ultimate 1.1.0 and anything below 1.2.1; Ultimate-line
+predates GideonZ/1541ultimate#686 (C64 Ultimate 1.1.0; Ultimate-line
 firmware below 3.15) never collects the managed `/Temp` attachments left by body-carrying REST calls. The
 attachments fill `/Temp`, and a full `/Temp` crashes the device firmware,
 taking REST and the UCI bridge down together; only a physical power-cycle
@@ -806,7 +806,7 @@ official 1.2.1 and later post-safe (`_CBM_WRITEMEM_FIXED_FROM`, #622; one
 behavioural run, see `docs/u64_recovery.md`), so a diff on a post-safe grade
 still gets the question where its hygiene comes from: the firmware's cap of
 10 managed files holds only while `Temp Auto Cleanup` is on and never covers
-a file written to `/Temp` by path. No count of uploads before that crash is
+a file written to `/Temp` by path (reading that setting is open: #674). No count of uploads before that crash is
 known, and none is kept (#256), so the harness sweeps before every upload to a
 leak-prone device and refuses the upload if that sweep fails (#511). So a change that adds, moves, or widens such a call
 must show where its hygiene comes from and must not be reachable in an
@@ -816,8 +816,8 @@ unless their brief says so; live checks run under the `DeviceLock`, by
 whoever holds it.
 
 The contract is in force for a device until
-`DeviceCapabilities.writemem_post_safe` reports `True` for it. **It does not lapse on its own.**
-For the C64 Ultimate that needs a version at or above
+`DeviceCapabilities.writemem_post_safe` reports `True` for it, and that
+follows the version. For the C64 Ultimate it needs a version at or above
 `_CBM_WRITEMEM_FIXED_FROM` (in
 `src/c64_test_harness/backends/u64_capabilities.py`), which is `(1, 2, 1)`
 since #622: a firmware bump to 1.2.1 or later regrades the device, and

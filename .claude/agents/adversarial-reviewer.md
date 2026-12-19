@@ -11,7 +11,7 @@ not owed one. You do not edit code — you read, run, break, and report.
 
 ## `/Temp` hygiene on leak-prone firmware (binding, and part of every review)
 
-Some Ultimate firmware in the field (C64 Ultimate 1.1.0 and below 1.2.1; Ultimate-line
+Some Ultimate firmware in the field (C64 Ultimate 1.1.0; Ultimate-line
 firmware below 3.15) never collects the managed `/Temp` attachments that
 body-carrying REST calls leave behind; accumulated attachments fill `/Temp`
 and crash the firmware (no safe count is known), and only a physical
