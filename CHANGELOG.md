@@ -127,10 +127,28 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     based on upstream master: HTTP 400 `Invalid length` (n=1 per device, 2026-12-14/15,
     unpaired; not repeated). An unknown grade (`firmware_version` `None`) is not
     written onto: the value is returned uncached.
-  - *Who is affected:* nobody by default; no grade changes unless the method is called.
-    `uci_socket_read_multiblock` and `uci_sockets_close_on_reset` stay `None` on every
-    Ultimate 3.15+ grade (the version string cannot tell, and their probes need the
-    Command Interface), settable by `overrides=` as before.
+  - *Who is affected:* callers of the new method only. (The version boundary added
+    for #644, below, now grades these fields from the string.)
+
+- **Three capabilities grade from the version string's letter and from behaviour (#644).**
+  - *What changed:* `uci_socket_read_multiblock`, `uci_sockets_close_on_reset` and
+    `readmem_rejects_zero_length` were `None` on every Ultimate 3.15+ string. Upstream
+    bumped the string to `3.15a` (dddd29b2) after all three landed (#760, #802, #808;
+    each an ancestor of the public `v3.15` and `v3.15a` tags), so `from_info` now grades
+    `True` for `3.15a` and later letters and for 3.16 and up. The bare `3.15` stays
+    `None`: the release candidate that began the line (without the work) and the public
+    `v3.15` tag (with it) both report it. On that `None`, `uci_socket_read` now records
+    the answer in the client's cached grade after its first read above one block: a whole
+    reply longer than 893 bytes sets `True`, `82,PARAMETER(S) OUT OF RANGE` sets `False`
+    (new `Ultimate64Client.record_capability()`, restricted to those three names). A fork
+    that bumps its string to `3.15a` without the work would be graded wrongly; use
+    `overrides=`.
+  - *Who is affected:* `uci_socket_read(max_len=894)` is no longer refused on a `3.15a`
+    device (it was refused on every 3.15 grade); on the bare `3.15` it is still refused
+    until a read above 893 has returned whole. A wrong `True` would let a read of 894
+    reach a build without #802, where the 896-byte reply buffer fills exactly, is never
+    reported drained, and the routine spins until the timeout reset (source-read only, `network_target.cc` and `command_protocol.vhd`; never measured, and what the device does after that reset is unmeasured). Code that expected
+    `None` from these fields on a `3.15a` device now sees `True`.
 
 - **`extract_reu_contents` raises `REUExtractUnstableError` on a staging window that changes during the extract (hardware).**
   - *What changed:* on a transport that does not halt the CPU on access

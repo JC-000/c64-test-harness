@@ -630,6 +630,13 @@ def _wire_hex16(value: int) -> str:
     return "%04X" % value
 
 
+_RECORDABLE_CAPABILITIES = (
+    "uci_socket_read_multiblock",
+    "uci_sockets_close_on_reset",
+    "readmem_rejects_zero_length",
+)
+
+
 class Ultimate64Client:
     """HTTP REST client for Ultimate 64, Ultimate II+ and C64 Ultimate devices.
 
@@ -2701,7 +2708,8 @@ class Ultimate64Client:
 
         A conclusive answer is stored in the cached grade
         (``readmem_rejects_zero_length``), replacing the ``None`` that the
-        version string leaves on the Ultimate 3.15 line.  A transport
+        version string leaves on the bare ``3.15`` (from ``3.15a`` it is
+        already ``True``, and this overwrites it with what the device said).  A transport
         failure propagates; it says nothing about the firmware.
 
         When the client's grade is unknown (``firmware_version`` is
@@ -2726,12 +2734,36 @@ class Ultimate64Client:
             else:
                 result = None
         if result is not None:
-            current = self.cached_capabilities
-            if current is not None and current.firmware_version is not None:
-                self._capabilities = replace(
-                    current, readmem_rejects_zero_length=result
-                )
+            self.record_capability("readmem_rejects_zero_length", result)
         return result
+
+    def record_capability(self, name: str, value: bool) -> bool:
+        """Store a behaviourally observed capability in the cached grade.
+
+        Returns whether it was stored.  Nothing is stored (and ``False``
+        returned) when no grade exists or the grade is unknown
+        (``firmware_version`` ``None``: a later re-probe rebuilds the grade
+        and would drop it).  The grade is read just before the store, so a
+        re-probe that landed meanwhile is not overwritten with a snapshot.
+        A non-bool value raises ``TypeError``.  Only the within-3.15 fields (``uci_socket_read_multiblock``,
+        ``uci_sockets_close_on_reset``, ``readmem_rejects_zero_length``) may
+        be recorded; any other name raises ``ValueError``.
+        """
+        if name not in _RECORDABLE_CAPABILITIES:
+            raise ValueError(
+                f"cannot record capability {name!r}; "
+                f"recordable: {list(_RECORDABLE_CAPABILITIES)}"
+            )
+        if type(value) is not bool:
+            raise TypeError(
+                f"capability {name!r} must be recorded as True or False, "
+                f"got {value!r}"
+            )
+        current = self.cached_capabilities
+        if current is None or current.firmware_version is None:
+            return False
+        self._capabilities = replace(current, **{name: value})
+        return True
 
     #: Override for the raw-byte threshold above which :meth:`write_mem`
     #: switches from the ``PUT ?data=<hex>`` form to the ``POST`` form.

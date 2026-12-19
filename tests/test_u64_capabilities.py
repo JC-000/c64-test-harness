@@ -686,3 +686,37 @@ def test_cbm_constants_are_mutually_consistent():
         def pad(t):
             return tuple(t) + (0,) * (3 - len(t))
         assert pad(fixed) > pad(last), (fixed, last)
+
+
+# ------------------------------------------ the 3.15a boundary (#644)
+# Upstream bumped the string to "3.15a" (dddd29b2) after #760, #802 and #808,
+# all of which are ancestors of the v3.15 and v3.15a tags; the bare "3.15"
+# is reported by the release candidate (without them) and by v3.15 (with).
+@pytest.mark.parametrize("raw", ["3.15a", "V3.15a", "3.15b", "3.16", "4.0"])
+@pytest.mark.parametrize("attr", [
+    "uci_socket_read_multiblock",
+    "uci_sockets_close_on_reset",
+    "readmem_rejects_zero_length",
+])
+def test_the_string_from_3_15a_on_carries_the_post_rc_work(raw, attr):
+    caps = DeviceCapabilities.from_info({"firmware_version": raw})
+    assert getattr(caps, attr) is True
+
+
+@pytest.mark.parametrize("raw", ["3.14", "3.14e", "3.14d", "1.1.0"])
+@pytest.mark.parametrize("attr", [
+    "uci_socket_read_multiblock",
+    "uci_sockets_close_on_reset",
+    "readmem_rejects_zero_length",
+])
+def test_a_letter_below_3_15_never_grades_true(raw, attr):
+    caps = DeviceCapabilities.from_info({"firmware_version": raw})
+    assert getattr(caps, attr) is False
+
+
+def test_an_override_still_beats_the_3_15a_boundary():
+    caps = DeviceCapabilities.from_info(
+        {"firmware_version": "3.15a"},
+        overrides={"uci_socket_read_multiblock": False},
+    )
+    assert caps.uci_socket_read_multiblock is False
