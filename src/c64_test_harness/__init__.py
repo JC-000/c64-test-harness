@@ -504,9 +504,13 @@ from .uci_network import (
     disable_uci,
 )
 from .uci_reu_file import (
+    REU_EXTRACT_DIR,
     REU_IMAGE_PATH_MAX,
+    REUFileUnavailableError,
     Ultimate64ReuFileError,
+    extract_reu_via_file,
     reu_backup_path,
+    reu_file_timeout,
     reu_load_from_file,
     reu_save_to_file,
 )
@@ -1030,9 +1034,13 @@ __all__ = [
     "build_reu_save",
     "uci_reu_load",
     "uci_reu_save",
+    "REU_EXTRACT_DIR",
     "REU_IMAGE_PATH_MAX",
+    "REUFileUnavailableError",
     "Ultimate64ReuFileError",
+    "extract_reu_via_file",
     "reu_backup_path",
+    "reu_file_timeout",
     "reu_load_from_file",
     "reu_save_to_file",
     "uci_status_peek",

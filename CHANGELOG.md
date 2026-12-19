@@ -25,6 +25,42 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
+  - *What changed:* `extract_reu_contents` has new keyword-only arguments
+    `method="auto"` and `file_timeout=None`; `extract_snapshot` has
+    `reu_method="auto"`. On an `Ultimate64Transport`, `auto` has the firmware
+    save the REU to a file on the device's storage and fetches it
+    (`extract_reu_via_file`) when its prerequisites hold: `DeviceLock` held,
+    `Command Interface` already enabled, FTP File Service already enabled, a
+    writable volume, the machine at a BASIC prompt, the REU enabled at the
+    requested size with `REU Preload Offset` `0 KB`, `Cartridge Preference`
+    not `External`. Otherwise it uses the staging window as before and logs
+    at INFO which prerequisite failed. Nothing is enabled for it and every
+    config item reads the same afterwards; it creates `/<volume>/c64h-reu/`
+    and one file in it and removes both again. It does not touch
+    `$0800-$87FF` and does not park the CPU. Faster at 512 KB on both bench
+    devices (2.3-2.6 s against 4.2 s on an Ultimate 64 Elite; 4.6-6.9 s
+    against 8.0-9.1 s on C64 Ultimate hardware over WiFi). VICE and other
+    transports are unchanged.
+  - *Who is affected:* callers on Ultimate hardware that extract the REU
+    with the Command Interface enabled and FTP on. Bytes and length are the
+    same as the staging path returns. A run that expected the staging
+    window's side effects (the stash and restore of `$0800-$87FF`, the
+    `REUExtractUnstableError` check) no longer gets them on the file path.
+  - *To get the old behaviour:* `extract_reu_contents(..., method="staging")`
+    or `extract_snapshot(..., reu_method="staging")`.
+- **The REU file helpers' default `timeout` scales with the REU size (#607).**
+  `reu_save_to_file` / `reu_load_from_file` take `timeout=None` (was
+  `120.0`), meaning `reu_file_timeout(REU size)` = `max(120, 60 + 10 * MiB)`
+  seconds: unchanged up to 6 MB, 220 s at 16 MB. It bounds the firmware's
+  command only (not the FTP transfer), as before. An explicit `timeout=`
+  wins. `uci_reu_load` / `uci_reu_save` keep 120.0.
+- **`_rec_transfer` refuses a transfer that crosses a 512 KB line of the REU
+  (#607).** On both bench devices the REC does not carry into the next bank
+  there (the part past the line lands 512 KB lower); the helper used to
+  program such a range silently. It raises `ValueError` before writing. The
+  staging extract's 32 KB banks never cross a line. (A private helper, used
+  by the live tests.)
 - **The entry baseline now runs by default on the C64 Ultimate's 1.x firmware too (#533).**
   - *What changed:* `BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION["cbm"]` is
     `True`, the same as `ultimate` (owner decision 2026-12-09, so a test
@@ -575,6 +611,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `docs/development.md` § "Live test gates".
 
 ### Additions
+
+- `extract_reu_via_file`, `reu_file_timeout`, `REUFileUnavailableError`, `REU_EXTRACT_DIR` (#607).
 
 - **New `sweep_stale_vice_rc_files()` and `cleanup_vice_ports.py --sweep-rc-files` remove rc files a killed launcher left behind (#636).**
   - *What changed:* `ViceProcess` writes its ethernet rc file under the user's temp directory (on macOS `/var/folders/.../T/`), while the root bridge scripts sweep only `/tmp`, so a launcher killed before `stop()` (the watchdog does not remove the file) left it for good. The scripts are unchanged, because root must not delete by path in a user-owned directory. The new user-side function (in `backends/vice_lifecycle.py`) and the opt-in CLI flag remove leftovers: regular files named `vice_eth_*.rc`, owned by the caller, at least 60 s old, not named on any running process's command line; it refuses to run as root and deletes nothing when the process listing fails or is empty.

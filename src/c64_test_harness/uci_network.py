@@ -202,11 +202,11 @@ CTRL_CMD_SAVE_REU = 0x09
 #: none of the bytes after the command number, so three zero bytes follow it.
 _REU_FILE_PARAMS = bytes(3)
 
-#: Default seconds the REU file wrappers wait for the firmware. The command
-#: returns only when the file is written or read (up to 16 MiB to or from the
-#: device's storage). **Not measured**: a 128 KB save and a 128 KB load each
-#: finished inside 60 s on one Ultimate 64 Elite (2026-11-30, n=2), without a
-#: time per transfer; no larger size has run.
+#: Floor of the seconds the REU file wrappers wait for the firmware's command
+#: (:func:`~c64_test_harness.uci_reu_file.reu_file_timeout` scales it with the
+#: REU size; ``uci_reu_load`` / ``uci_reu_save`` called directly know no size
+#: and keep this value). Measured (issue #607): the command alone took at most
+#: 53.2 s (a 16 MB save on C64 Ultimate hardware), a 128 KB one 1.3 s.
 REU_FILE_TIMEOUT = 120.0
 
 # ---------------------------------------------------------------------------

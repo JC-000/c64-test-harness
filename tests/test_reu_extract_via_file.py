@@ -1,0 +1,425 @@
+"""``extract_reu_contents`` by the REU-as-a-file path (#607), offline.
+
+Functional: the extract runs over the firmware model of
+``test_uci_reu_file`` (the real ``Ultimate64Transport`` and client, the 6510
++ UCI model executing the uploaded routine, the model's files, config and
+REU), with the ``storage_*`` calls acting on that model. What is checked is
+what the owner decided on 2026-12-19: on an Ultimate transport the
+automatic method uses the file path when every prerequisite holds and the
+staging window otherwise (saying which prerequisite failed); an explicit
+``method="file"`` that cannot be met raises and never falls back; the
+device configuration, the files and the directories are the same after as
+before; and the default timeout scales with the REU size with a margin over
+the measured times.
+
+Also here: a REC transfer that crosses a 512 KB line is refused (measured on
+both bench devices, #607: the part past the line lands 512 KB lower).
+
+No device, no VICE.
+"""
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+import c64_test_harness.snapshot as snap
+import c64_test_harness.uci_reu_file as rfmod
+from c64_test_harness.backends.ultimate64_client import Ultimate64Error
+from c64_test_harness.transport import TimeoutError as HarnessTimeout
+from c64_test_harness.uci_reu_file import (
+    REUFileUnavailableError,
+    reu_file_timeout,
+    reu_load_from_file,
+    reu_save_to_file,
+)
+from test_uci_reu_file import (  # noqa: F401 - fixtures
+    CAT, DIR, IMAGE, SIZES, _ReuDevice, _pattern, _rig, rf,
+)
+from test_uci_control_target import held, sleeps  # noqa: F401 - fixtures
+
+WORK = "/usb1/c64h-reu"
+
+# Worst UCI command time measured per size on either bench device (seconds,
+# issue #607 comments, 2026-12-18/19: save direction, larger than load).
+WORST_UCI = {
+    128 * 1024: 1.3, 256 * 1024: 1.6, 512 * 1024: 2.4, 1 << 20: 4.2,
+    2 << 20: 7.4, 4 << 20: 14.3, 8 << 20: 32.4, 16 << 20: 53.2,
+}
+
+
+def _prompt(dev, row: int = 3) -> None:
+    """BASIC direct mode with ``READY.`` on the line above the cursor."""
+    dev.mem[0x3A] = 0xFF
+    dev.mem[0x288] = 0x04
+    dev.mem[0xD6] = row
+    dev.mem[0x400:0x400 + 1000] = bytes([0x20]) * 1000
+    ready = bytes([18, 5, 1, 4, 25, 46])
+    dev.mem[0x400 + 40 * (row - 1):0x400 + 40 * (row - 1) + 6] = ready
+
+
+class _NotAnUltimate:
+    """Anything that is not an Ultimate64Transport."""
+    halts_cpu_on_access = True
+
+
+@pytest.fixture
+def fx(rf, monkeypatch, caplog):
+    """The rig plus a volume, a mkdir/rmdir and a staging sentinel."""
+    caplog.set_level(logging.INFO)
+    state = {"volumes": ["USB1"], "mkdir_fails": False, "staging_calls": [],
+             "mkdirs": [], "rmdirs": []}
+
+    def volumes(host, **kw):
+        v = state["volumes"]
+        if isinstance(v, Exception):
+            raise v
+        return list(v)
+
+    def mkdir(host, path, *, exist_ok=True, **kw):
+        if state["mkdir_fails"]:
+            raise Ultimate64Error("MKD 553 (model)")
+        state["mkdirs"].append(path)
+        if path.casefold() in rf.model["dev"].dirs:
+            return False
+        rf.model["dev"].dirs.add(path.casefold())
+        return True
+
+    def rmdir(host, path, *, missing_ok=False, **kw):
+        state["rmdirs"].append(path)
+        dev = rf.model["dev"]
+        if any(f.startswith(path.casefold() + "/") for f in dev.files):
+            raise Ultimate64Error("RMD refused: not empty (model)")
+        dev.dirs.discard(path.casefold())
+        return True
+
+    monkeypatch.setattr(rf, "storage_writable_volumes", volumes)
+    monkeypatch.setattr(rf, "storage_mkdir", mkdir)
+    monkeypatch.setattr(rf, "storage_rmdir", rmdir)
+
+    def staging(transport, size_bytes, **kw):
+        state["staging_calls"].append((size_bytes, kw))
+        return b"STAGING"
+
+    monkeypatch.setattr(snap, "_extract_via_staging", staging)
+
+    def make(**kw):
+        dev, transport = _rig(rf, **kw)
+        dev.dirs.add("/usb1")
+        _prompt(dev)
+        state["dev"] = dev
+        return dev, transport
+
+    state["make"] = make
+    return state
+
+
+def _snapshot_of(dev):
+    return (dict(dev.config), dict(dev.files), set(dev.dirs))
+
+
+def _reasons(caplog):
+    return " ".join(r.getMessage() for r in caplog.records)
+
+
+# --------------------------------------------------------------------------- #
+# Automatic picks the file path when every prerequisite holds                 #
+# --------------------------------------------------------------------------- #
+
+def test_auto_uses_the_file_path_and_returns_the_staging_shape(sleeps, held, fx, caplog):
+    dev, transport = fx["make"]()
+    before = _snapshot_of(dev)
+    window = bytes(dev.mem[0x0800:0x8800])
+
+    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+
+    assert type(out) is bytes and out == bytes(dev.reu) and len(out) == SIZES["128 KB"]
+    assert fx["staging_calls"] == []
+    assert [c[:2] for c in dev.commands] == [bytes([0x04, 0x09])]   # one SAVE_REU
+    assert bytes(dev.mem[0x0800:0x8800]) == window        # staging window untouched
+    assert _snapshot_of(dev) == before                    # config, files, dirs
+    assert "file path" in _reasons(caplog)
+
+
+def test_the_file_path_does_not_warn_about_the_staging_window(sleeps, held, fx, monkeypatch):
+    dev, transport = fx["make"]()
+    warned = []
+    monkeypatch.setattr(snap, "_warn_if_layout_overlaps_staging_window",
+                        lambda t: warned.append(t))
+    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert warned == []
+
+
+def test_explicit_staging_never_touches_the_device(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    out = snap.extract_reu_contents(transport, SIZES["128 KB"], method="staging")
+    assert out == b"STAGING" and dev.calls == [] and dev.commands == []
+
+
+def test_a_transport_that_is_not_an_ultimate_uses_staging_unchanged(fx, caplog):
+    t = _NotAnUltimate()
+    out = snap.extract_reu_contents(t, 4096)
+    assert out == b"STAGING" and fx["staging_calls"][0][0] == 4096
+    with pytest.raises(REUFileUnavailableError) as info:
+        snap.extract_reu_contents(t, 4096, method="file")
+    assert info.value.prerequisite == "transport"
+
+
+def test_an_unknown_method_is_refused(fx):
+    with pytest.raises(ValueError, match="method"):
+        snap.extract_reu_contents(_NotAnUltimate(), 4096, method="usb")
+
+
+# --------------------------------------------------------------------------- #
+# One test per prerequisite: auto falls back and says why, explicit raises    #
+# --------------------------------------------------------------------------- #
+
+def _no_lock(fx, dev, transport, held):
+    held.release()
+
+def _ci_off(fx, dev, transport, held):
+    dev.config["Command Interface"] = "Disabled"
+
+def _reu_off(fx, dev, transport, held):
+    dev.config["RAM Expansion Unit"] = "Disabled"
+
+def _offset(fx, dev, transport, held):
+    dev.config["REU Preload Offset"] = "128 KB"
+
+def _size_differs(fx, dev, transport, held):
+    dev.config["REU Size"] = "256 KB"
+
+def _external(fx, dev, transport, held):
+    dev.config["Cartridge Preference"] = "External"
+
+def _not_at_prompt(fx, dev, transport, held):
+    dev.mem[0x3A] = 0x05            # a BASIC program is running
+
+def _no_ready(fx, dev, transport, held):
+    dev.mem[0x400:0x400 + 40] = bytes([0x20]) * 40
+    dev.mem[0x400 + 80:0x400 + 86] = bytes([1, 2, 3, 4, 5, 6])
+
+def _ftp_down(fx, dev, transport, held):
+    fx["volumes"] = Ultimate64Error("FTP connect refused (model)")
+
+def _no_volume(fx, dev, transport, held):
+    fx["volumes"] = []
+
+def _volume_too_long(fx, dev, transport, held):
+    fx["volumes"] = ["AVERYLONGVOLUMENAME"]
+
+def _workdir_is_a_file(fx, dev, transport, held):
+    dev.files[WORK] = b"x"
+
+def _mkdir_fails(fx, dev, transport, held):
+    fx["mkdir_fails"] = True
+
+def _target_exists(fx, dev, transport, held):
+    rfmod._unique_name = lambda: "fixed000"
+    dev.dirs.add(WORK)
+    dev.files[WORK + "/fixed000.reu"] = b"x"
+
+def _backup_exists(fx, dev, transport, held):
+    rfmod._unique_name = lambda: "fixed000"
+    dev.dirs.add(WORK)
+    dev.files[WORK + "/fixed000.bu"] = b"x"
+
+
+PREREQ = [
+    (_no_lock, "lock"), (_ci_off, "command-interface"), (_reu_off, "reu-enabled"),
+    (_offset, "reu-offset"), (_size_differs, "reu-size"),
+    (_external, "cartridge-preference"), (_not_at_prompt, "basic-prompt"),
+    (_no_ready, "basic-prompt"), (_ftp_down, "ftp"), (_no_volume, "volume"),
+    (_volume_too_long, "volume"), (_workdir_is_a_file, "volume"),
+    (_mkdir_fails, "volume"), (_target_exists, "file-name"),
+    (_backup_exists, "file-name"),
+]
+IDS = [f.__name__.lstrip("_") for f, _ in PREREQ]
+
+
+@pytest.fixture(autouse=True)
+def _restore_unique_name():
+    saved = rfmod._unique_name
+    yield
+    rfmod._unique_name = saved
+
+
+@pytest.mark.parametrize("breaker,slug", PREREQ, ids=IDS)
+def test_auto_falls_back_to_staging_naming_the_prerequisite(
+        sleeps, held, fx, caplog, breaker, slug):
+    dev, transport = fx["make"]()
+    breaker(fx, dev, transport, held)
+    before = _snapshot_of(dev)
+    puts, commands = len(dev.config_puts), len(dev.commands)
+
+    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+
+    assert out == b"STAGING" and len(fx["staging_calls"]) == 1
+    assert len(dev.config_puts) == puts and len(dev.commands) == commands
+    assert _snapshot_of(dev) == before                    # nothing written
+    assert slug in _reasons(caplog) and "staging" in _reasons(caplog)
+
+
+@pytest.mark.parametrize("breaker,slug", PREREQ, ids=IDS)
+def test_explicit_file_raises_instead_of_falling_back(
+        sleeps, held, fx, breaker, slug):
+    dev, transport = fx["make"]()
+    breaker(fx, dev, transport, held)
+    before = _snapshot_of(dev)
+    with pytest.raises(REUFileUnavailableError) as info:
+        snap.extract_reu_contents(transport, SIZES["128 KB"], method="file")
+    assert info.value.prerequisite == slug
+    assert fx["staging_calls"] == [] and dev.commands == []
+    assert dev.config_puts == [] and _snapshot_of(dev) == before
+
+
+# --------------------------------------------------------------------------- #
+# Cleanup and restore                                                         #
+# --------------------------------------------------------------------------- #
+
+def test_a_workdir_that_was_there_is_kept_and_its_other_files_untouched(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.dirs.add(WORK)
+    dev.files[WORK + "/other.dat"] = b"mine"
+    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert WORK in dev.dirs and dev.files == {WORK + "/other.dat": b"mine"}
+    assert fx["rmdirs"] == []
+
+
+def test_a_workdir_this_call_made_is_removed_again(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert fx["mkdirs"] == ["/USB1/c64h-reu"] and fx["rmdirs"] == ["/USB1/c64h-reu"]
+    assert WORK not in dev.dirs
+
+
+def test_a_failing_save_leaves_no_file_no_directory_and_the_config_as_found(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.save_limit = 1000                                  # a write that stops short
+    before = _snapshot_of(dev)
+    with pytest.raises(Exception, match="1000"):
+        snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert _snapshot_of(dev) == before
+    assert fx["staging_calls"] == []                       # no silent fallback after the command
+
+
+def test_a_timeout_leaves_the_file_for_the_firmware_and_the_config_restored(
+        sleeps, held, fx, monkeypatch):
+    dev, transport = fx["make"]()
+
+    def hang(*a, **kw):
+        raise HarnessTimeout("no answer")
+
+    monkeypatch.setattr(rfmod, "uci_reu_save", hang)
+    entry = dict(dev.config)
+    with pytest.raises(HarnessTimeout):
+        snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert dev.config == entry
+    assert WORK in dev.dirs and fx["rmdirs"] == []
+
+
+def test_each_call_uses_its_own_file_name(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert len(set(dev.image_at_command)) == 2
+    assert all(p.startswith(WORK.replace("usb1", "USB1") + "/") and len(p) <= 31
+               for p in dev.image_at_command)
+
+
+# --------------------------------------------------------------------------- #
+# Timeouts                                                                    #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("size,worst", sorted(WORST_UCI.items()))
+def test_the_default_timeout_is_at_least_twice_the_worst_measured_command(size, worst):
+    assert reu_file_timeout(size) >= 2 * worst
+
+
+def test_the_default_timeout_keeps_small_sizes_and_grows_with_large_ones():
+    assert reu_file_timeout(128 * 1024) == 120.0
+    assert reu_file_timeout(1 << 20) == 120.0
+    assert reu_file_timeout(16 << 20) > reu_file_timeout(8 << 20) > 120.0
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_the_helpers_default_to_the_scaled_timeout_and_an_explicit_one_wins(
+        sleeps, held, rf, monkeypatch):
+    seen = []
+
+    def spy(transport, *, timeout, turbo_safe=False):
+        seen.append(timeout)
+        raise _Stop
+
+    monkeypatch.setattr(rf, "uci_reu_save", spy)
+    dev, transport = _rig(rf)
+    dev.config["REU Size"] = "16 MB"          # the size alone decides the default
+    for kw in ({}, {"timeout": 33.0}):
+        with pytest.raises(_Stop):
+            reu_save_to_file(transport, DIR + "/a.reu", **kw)
+    assert seen == [reu_file_timeout(16 << 20), 33.0] and seen[0] > 200
+
+
+def test_the_load_helper_scales_its_default_the_same_way(sleeps, held, rf, monkeypatch):
+    seen = []
+
+    def spy(transport, *, timeout, turbo_safe=False):
+        seen.append(timeout)
+        raise _Stop
+
+    monkeypatch.setattr(rf, "uci_reu_load", spy)
+    dev, transport = _rig(rf)
+    dev.config["REU Size"] = "16 MB"
+    with pytest.raises(_Stop):
+        reu_load_from_file(transport, DIR + "/a.reu", _pattern(1000))
+    assert seen == [reu_file_timeout(16 << 20)]
+
+
+# --------------------------------------------------------------------------- #
+# Capture and the REC line                                                    #
+# --------------------------------------------------------------------------- #
+
+def test_extract_snapshot_passes_the_method_through(monkeypatch):
+    seen = {}
+
+    class T:
+        def read_memory(self, a, n):
+            return bytes(n)
+
+    monkeypatch.setattr(snap, "extract_reu_contents",
+                        lambda t, n, **kw: seen.update(kw) or b"x" * n)
+    snap.extract_snapshot(T(), include_reu=True, reu_size_bytes=16, reu_method="file")
+    assert seen["method"] == "file"
+
+
+class _Rec:
+    def __init__(self):
+        self.writes = []
+
+    def write_memory(self, addr, data, override=None):
+        self.writes.append((addr, bytes(data)))
+
+
+@pytest.mark.parametrize("offset,length", [
+    (0x7FF00, 0x200), (0x80000 - 1, 2), (0xFFF00, 0x200), (0x70000, 0x20000),
+])
+def test_a_rec_transfer_across_a_512kb_line_is_refused(offset, length):
+    t = _Rec()
+    with pytest.raises(ValueError, match="512 KB"):
+        snap._rec_transfer(t, reu_offset=offset, length=length,
+                           command=snap._REC_CMD_REU_TO_C64)
+    assert t.writes == []
+
+
+@pytest.mark.parametrize("offset,length", [
+    (0x7FE00, 0x200), (0x80000, 0x8000), (0, 0x8000), (0x78000, 0x8000),
+])
+def test_a_rec_transfer_that_stays_inside_a_512kb_block_is_programmed(offset, length):
+    t = _Rec()
+    snap._rec_transfer(t, reu_offset=offset, length=length,
+                       command=snap._REC_CMD_REU_TO_C64)
+    assert len(t.writes) == 2

@@ -173,6 +173,16 @@ EXCLUDED: dict[str, str] = {
         "is how it reselects the cartridge) -- and it is also the VICE "
         "start path (test_run_prg_via_sys_vice_live.py)"
     ),
+    "extract_reu_contents": (
+        "its default method (#607) saves the REU through the firmware's "
+        "REU-as-a-file path on an Ultimate transport, which writes `REU "
+        "Preload Image` and puts the entry value back before returning (every "
+        "other item is read-only to it), and it is also the VICE staging "
+        "extract (test_resume_after_monitor_vice_live.py), which has no config. "
+        "A live module that reaches it on an Ultimate transport must be gated "
+        "or pass method='staging'; reu_save_to_file / reu_load_from_file stay "
+        "in the vocabulary and gate their callers directly"
+    ),
 }
 
 #: Names the vocabulary must contain, or the derivation stopped working.
