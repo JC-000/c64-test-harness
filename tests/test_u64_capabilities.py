@@ -441,7 +441,7 @@ def test_the_generation_docstring_says_which_unknown_is_transient():
 # #248 — a CBM firmware update must not be silently graded leak-prone forever #
 # --------------------------------------------------------------------------- #
 #
-# ``_CBM_WRITEMEM_FIXED_FROM`` is ``None`` until someone establishes which
+# ``_CBM_WRITEMEM_FIXED_FROM`` was ``None`` until #622 established which
 # ``u64ii`` 1.x release carries GideonZ/1541ultimate#686.  Staying on the
 # 128 threshold is safe, so the grade itself must stay ``False``; what must
 # not happen is that a C64U reporting a *newer* release than the last one
@@ -542,11 +542,15 @@ def test_setting_the_cbm_constant_actually_grades_post_safe(
         assert caps.runner_wedge_possible is False, (fixed_from, raw)
         assert caps.write_mem_query_threshold == 48, (fixed_from, raw)
     for raw in ("1.1.0", "1.1.9", "1.1"):
-        caps = DeviceCapabilities.from_info({"firmware_version": raw})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", caps_mod.CbmFixConstantStaleWarning)
+            caps = DeviceCapabilities.from_info({"firmware_version": raw})
         assert caps.writemem_post_safe is False, (fixed_from, raw)
         assert caps.write_mem_query_threshold == 128, (fixed_from, raw)
-    # once the constant is set there is nothing stale to report
-    assert _stale_records(caplog) == []
+    # Nothing is stale for a release at or above the constant; only 1.1.9,
+    # which lies between the last known-unfixed release and it, is noticed.
+    notices = [r.getMessage() for r in _stale_records(caplog)]
+    assert len(notices) == 1 and "firmware 1.1.9 " in notices[0], notices
 
 
 # ---------------------------------------------- #248 review round 1 (PR #290)

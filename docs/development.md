@@ -797,13 +797,16 @@ project's local brief.
 ### `/Temp` hygiene on leak-prone firmware
 
 Every review also enforces the `/Temp` hygiene contract. Firmware that
-predates GideonZ/1541ultimate#686 (C64 Ultimate 1.1.0; Ultimate-line
+predates GideonZ/1541ultimate#686 (C64 Ultimate 1.1.0 and anything below 1.2.1; Ultimate-line
 firmware below 3.15) never collects the managed `/Temp` attachments left by body-carrying REST calls. The
 attachments fill `/Temp`, and a full `/Temp` crashes the device firmware,
 taking REST and the UCI bridge down together; only a physical power-cycle
-at the device recovers it. The harness also grades every later C64 Ultimate
-1.x release leak-prone until `_CBM_WRITEMEM_FIXED_FROM` is set (#622); that
-is a statement about the harness's grade, not about those releases. No count of uploads before that crash is
+at the device recovers it. The harness grades the C64 Ultimate
+official 1.2.1 and later post-safe (`_CBM_WRITEMEM_FIXED_FROM`, #622; one
+behavioural run, see `docs/u64_recovery.md`), so a diff on a post-safe grade
+still gets the question where its hygiene comes from: the firmware's cap of
+10 managed files holds only while `Temp Auto Cleanup` is on and never covers
+a file written to `/Temp` by path. No count of uploads before that crash is
 known, and none is kept (#256), so the harness sweeps before every upload to a
 leak-prone device and refuses the upload if that sweep fails (#511). So a change that adds, moves, or widens such a call
 must show where its hygiene comes from and must not be reachable in an
@@ -813,22 +816,18 @@ unless their brief says so; live checks run under the `DeviceLock`, by
 whoever holds it.
 
 The contract is in force for a device until
-`DeviceCapabilities.writemem_post_safe` reports `True` for it. **It does not lapse on its own.** That
-needs `_CBM_WRITEMEM_FIXED_FROM` (in
-`src/c64_test_harness/backends/u64_capabilities.py`) set to the first
-fixed C64U version: it is `None` today, and
-`DeviceCapabilities._writemem_post_safe` short-circuits on that, grading
-**every** C64U firmware as leak-prone by design. So a firmware bump alone
-changes no grade — someone must first establish which version carries
-#686 and edit that constant. What a bump does change is that it is no
-longer silent: a C64U reporting firmware newer than
-`_CBM_LAST_KNOWN_UNFIXED` (1.1.0) while the constant is still `None`
+`DeviceCapabilities.writemem_post_safe` reports `True` for it. **It does not lapse on its own.**
+For the C64 Ultimate that needs a version at or above
+`_CBM_WRITEMEM_FIXED_FROM` (in
+`src/c64_test_harness/backends/u64_capabilities.py`), which is `(1, 2, 1)`
+since #622: a firmware bump to 1.2.1 or later regrades the device, and
+anything below it stays leak-prone. A release above `_CBM_LAST_KNOWN_UNFIXED`
+(1.1.0) and below the constant was never measured, so it stays leak-prone and
 emits a `CbmFixConstantStaleWarning` (shown in pytest's warnings summary
 even on a green run; exported from the package root so suites can
 escalate it with `-W error::c64_test_harness.CbmFixConstantStaleWarning`)
-and a WARNING log line, once per version per process. The grade stays
-`False`, and the threshold stays 128, until the constant is edited.
-The warning landed in #248; establishing the first fixed release and setting the constant is #622.
+and a WARNING log line, once per version per process (landed in #248). Were the
+constant ever `None` again, every CBM release above 1.1.0 would emit it.
 The contract itself is stated in `docs/u64_recovery.md` § "Harness-side
 mitigation: FTP `/Temp` GC (issue #153)" and `docs/device_locking.md` §
 "Taking and releasing the lock both matter to `/Temp`".

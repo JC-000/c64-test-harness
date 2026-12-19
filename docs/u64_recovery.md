@@ -1,6 +1,6 @@
 # Ultimate 64 recovery primitives
 
-Ultimate firmware without the #686 Temp-folder cleanup (Ultimate-line 3.14d, C64U 1.1.0) has several distinct wedge modes, each
+Ultimate firmware without the #686 Temp-folder cleanup (Ultimate-line 3.14d, C64U 1.1.0 and below 1.2.1) has several distinct wedge modes, each
 with its own observable shape and its own recovery path. The harness
 exposes a probe primitive and a recovery primitive for each, plus a hard
 guard around `poweroff()` (which is irrecoverable over the network).
@@ -57,16 +57,26 @@ at `v3.15`), the cleaner caps the managed files under `/Temp/cache/` at
 `kManagedTempMaxFiles = 10` in total, and `gc_temp_folder` lists only `/Temp`
 itself. `u64_capabilities` encodes the same
 fact (`writemem_post_safe=True` for Ultimate-line ≥ 3.15, POST cutoff 48
-bytes). **The C64 Ultimate on 1.1.0 is not fixed** (`_CBM_WRITEMEM_FIXED_FROM`
-is `None`); everything below applies as written only on that generation,
-and on any Ultimate-line device still on 3.14.
+bytes). **The C64 Ultimate on 1.1.0 is not fixed**; the harness grades the
+official 1.2.1 and later as fixed (`_CBM_WRITEMEM_FIXED_FROM = (1, 2, 1)`, #622),
+on one behavioural run of an official 1.2.1 image loaded over JTAG (16
+uploads: 0 to 10 files under `/Temp/cache/upload`, then flat at 10, oldest
+evicted first; n=1, one route, factory-default settings) and a string check
+of the image. Anything below 1.2.1 on the C64 Ultimate line stays graded
+leak-prone, including releases nobody measured. The firmware's cleanup is a
+cap of 10 managed files, only while `Temp Auto Cleanup`
+(`User Interface Settings`) is on, and it never tracks a file written to
+`/Temp` by path; the grade reads the version, not that setting, so a unit
+with it switched off is graded post-safe and is not protected. Everything
+below applies as written to the leak-prone grades: C64 Ultimate below 1.2.1,
+and any Ultimate-line device still on 3.14.
 
 Two practical consequences on unfixed firmware:
 
 - Prefer `PUT /v1/machine:writemem?data=<hex>` over `POST` for heavy
   write loads. POST is the leaking path; PUT does not accumulate Temp
   files.
-- Once the C64U runs fixed firmware, the tier-1 mitigations and the
+- Once a C64U runs fixed firmware (1.2.1 or later), the tier-1 mitigations and the
   tier-3 `uci_wedge_probe` become diagnostic history rather than
   operating procedure. Re-validate against the new firmware before
   deleting anything — the deterministic repro in issue #112 is the

@@ -87,7 +87,7 @@ class's docstring and `REFERENCE.md`; e.g. the joystick methods of
 
 | Name | Kind | Summary |
 |---|---|---|
-| `CbmFixConstantStaleWarning` | warning | A C64U reports firmware newer than the last known-unfixed release. |
+| `CbmFixConstantStaleWarning` | warning | A C64U reports firmware above the last known-unfixed release, below the first fixed one. |
 
 ### `backends.u64_debug_capture` — UDP debug stream capture from Ultimate 64 bus trace.
 
