@@ -41,6 +41,7 @@ Response formats:
 from __future__ import annotations
 
 from ._address import refuses_bool_address_args
+from .keyboard import SHIFT_RETURN
 
 import logging
 import re
@@ -2437,6 +2438,25 @@ def _check_routine_clear_of(
             )
 
 
+def _screen_tail_note(transport: C64Transport, rows: int = 4) -> str:
+    """The last non-blank screen rows, for a timeout message ("" if unreadable).
+
+    A typed ``SYS`` that BASIC rejected (``?SYNTAX  ERROR`` after text left
+    on the cursor line, #658) looks exactly like a routine that hung; the
+    echoed line says which it was.  Read before the reset clears the screen.
+    """
+    try:
+        from .screen import ScreenGrid
+
+        lines = [ln.rstrip() for ln in ScreenGrid.from_transport(transport).text_lines()]
+    except Exception:
+        return ""
+    tail = [ln for ln in lines if ln.strip()][-rows:]
+    if not tail:
+        return ""
+    return "; screen rows at the timeout: " + " | ".join(ln.strip() for ln in tail)
+
+
 def _execute_uci_routine(
     transport: C64Transport,
     code: bytes,
@@ -2450,7 +2470,7 @@ def _execute_uci_routine(
 ) -> None:
     """Inject and execute a UCI routine on the U64.
 
-    Dispatches via ``SYS <code_addr>\\r`` injected into the keyboard
+    Dispatches via ``SHIFT+RETURN SYS<code_addr>\\r`` injected into the keyboard
     buffer ($0277, length in $00C6). BASIC's command-line processor
     reads the buffer as if the user typed the SYS command, which calls
     the routine as a subroutine via JSR; the routine writes the sentinel
@@ -2467,7 +2487,7 @@ def _execute_uci_routine(
     1. Clear sentinel and error bytes.
     2. Write CTL_ABORT (0x04) to $DF1C, sleep briefly to drain UCI state.
     3. Write the routine code to *code_addr*.
-    4. Inject ``SYS <code_addr>\\r`` at $0277, set keyboard fill count
+    4. Inject ``<SHIFT+RETURN>SYS<code_addr>\\r`` at $0277, set keyboard fill count
        at $00C6 to the command length.
     5. Poll sentinel until set or *timeout* expires.
     6. Check error flag and raise UCIError with status if set.
@@ -2551,7 +2571,11 @@ def _execute_uci_routine(
 
     # Inject "SYS <code_addr>\r" into the keyboard buffer so BASIC's
     # command-line processor JSRs our routine.
-    sys_cmd = f"SYS{code_addr}\r".encode("ascii")
+    # It starts with SHIFT+RETURN: typed keys are appended to the cursor
+    # line, and a character left there by an earlier step made BASIC read
+    # "XSYS49152" and answer ?SYNTAX ERROR without calling the routine
+    # (#658).  SHIFT+RETURN leaves that line unexecuted, and ends quote mode.
+    sys_cmd = bytes([SHIFT_RETURN]) + f"SYS{code_addr}\r".encode("ascii")
     if len(sys_cmd) > 10:
         raise ValueError(
             f"SYS command too long for keyboard buffer: "
@@ -2571,6 +2595,7 @@ def _execute_uci_routine(
         message = (
             f"UCI routine did not complete within {timeout}s "
             f"(sentinel at ${sentinel_addr:04X} never set)"
+            f"{_screen_tail_note(transport)}"
         )
         # The routine's wait fragments are unbounded busy-waits, so it may
         # still be executing at code_addr. Stop it before the caller's next

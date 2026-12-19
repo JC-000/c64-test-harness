@@ -296,6 +296,7 @@ With `recover_on_timeout=True`, step 4 timing out adds: read registers (binmon a
 ## Module: keyboard
 
 - `send_text(transport, text) -> None` -- Type text into C64 keyboard buffer (max 10 chars at a time, auto-chunks)
+- `type_command(transport, command) -> None` -- `send_text` with SHIFT+RETURN (`SHIFT_RETURN = 0x8D`) first, so the command starts on the next line: the line it leaves is not executed, and quote/insert/reverse mode is cleared (#658). It does not clear the row it lands on, so old text on that row past the command is still read. Use it to type `SYS`/`LOAD`; `command` carries its own `\r`.
 - `send_key(transport, char_or_code) -> None` -- Send single keypress: a one-char `str` (e.g., `"\r"` for RETURN) or a PETSCII `int`
 
 ---

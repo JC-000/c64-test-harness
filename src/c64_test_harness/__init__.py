@@ -13,7 +13,7 @@ except PackageNotFoundError:
 
 from .transport import C64Transport, TransportError, ConnectionError, TimeoutError
 from .screen import ScreenGrid, wait_for_text, wait_for_stable
-from .keyboard import send_text, send_key
+from .keyboard import send_text, send_key, type_command, SHIFT_RETURN
 from .memory import (
     read_bytes,
     read_bytes_chunked,
@@ -591,6 +591,8 @@ __all__ = [
     # Input
     "send_text",
     "send_key",
+    "type_command",
+    "SHIFT_RETURN",
     # Memory
     "read_bytes",
     "read_bytes_chunked",

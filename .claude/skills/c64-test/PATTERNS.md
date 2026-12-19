@@ -1547,7 +1547,7 @@ This emits a nested delay-loop fence (~52 µs at 48 MHz, ~2.5 ms at 1 MHz, 16 by
 2. **Every routine opens with an ABORT and waits for the firmware to take it.** The builders write `CMD_ABORT` (`$04` to `$DF1C`) and poll until `BIT_ABORT_PENDING` (`$04`) clears before writing the command (#476); a fixed delay lost the command bytes intermittently at 48 MHz. Hand-written routines must do the same.
 3. **Wait for the reply to be valid, not for bit 0.** After `PUSH_CMD`, poll `$DF1C` until STATE bit 5 or ERROR (`$28`) is set (#490): bit 0 clears before the firmware copies the reply, and a drain in that window stores nothing while the status still reads `00,OK`. Then read `$DF1E` / `$DF1F` consecutively with **no** control write between bytes (the read strobe advances the queue), and write `CMD_NEXT_DATA` (`$02`) **once**, after both queues are drained — a per-byte `$02` truncates the reply to one byte (#155). The builders do all of this.
 4. **`GET_IP_ADDRESS` needs an interface index byte (0x00) as parameter.** Helper does this.
-5. **Routine dispatch uses SYS + keyboard buffer.** `_execute_uci_routine` writes the routine, types `SYS <addr>`, and presses RETURN — it does NOT patch `IMAIN`. Don't assume IMAIN is touched.
+5. **Routine dispatch uses SYS + keyboard buffer.** `_execute_uci_routine` writes the routine, types SHIFT+RETURN (so a character left on the cursor line cannot turn it into `XSYS49152`, #658), then `SYS<addr>`, and presses RETURN — it does NOT patch `IMAIN`. Don't assume IMAIN is touched.
 6. **UCI builders emit `turbo_safe` delays that widen short branches.** If you copy builder output into your own routine, preserve the `JMP` trampolines over fence expansions.
 
 ### Reference

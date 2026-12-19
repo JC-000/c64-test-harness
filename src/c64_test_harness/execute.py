@@ -803,9 +803,9 @@ def _run_subroutine_u64(
     # (which lowers to inject_keys on the transport) so this works
     # regardless of whether Agent B has added a client-level send_text
     # convenience yet.
-    from .keyboard import send_text as _send_text
+    from .keyboard import type_command as _type_command
 
-    _send_text(transport, f"SYS {trampoline_addr}\r")
+    _type_command(transport, f"SYS {trampoline_addr}\r")
 
     # 3. Poll the done flag at the configured cadence.
     deadline = time.monotonic() + timeout
@@ -1301,7 +1301,7 @@ def run_prg_via_sys(
     window; a reset after this function returns leaves ``$55`` at ``$A000``
     again, so a caller that resets must rewrite that byte.
     """
-    from .keyboard import send_text
+    from .keyboard import type_command
     from .memory import wait_for_memory, write_bytes
     from .screen import _resume_quietly, wait_for_text
 
@@ -1369,7 +1369,7 @@ def run_prg_via_sys(
         transport, load_addr, prg[2:], ready_at=ready_at,
         settle_after_ready=settle_after_ready, timeout=verify_timeout,
     )
-    send_text(transport, f"SYS{sys_addr}\r")
+    type_command(transport, f"SYS{sys_addr}\r")
     # Under VICE both write_memory and inject_keys are monitor commands
     # and each halts the 6510; without a resume the typed SYS sits in the
     # keyboard buffer on a stopped machine until the caller happens to

@@ -324,9 +324,9 @@ spans, the sentinel or the error flag; on an Ultimate transport it then
 checks the `$DF1D` identifier (above). It clears the sentinel and error
 bytes, writes `CTL_ABORT` to `$DF1C` and sleeps 0.1 s to drain stale UCI
 state, writes the generated 6502 routine at `code_addr` (default `$C000`),
-then injects the string `SYS<code_addr>\r` into the keyboard buffer at
+then injects the string `<SHIFT+RETURN>SYS<code_addr>\r` (`$8D` first: typed text is appended to the cursor line, and a character left there made BASIC read `XSYS49152` and reject it, #658) into the keyboard buffer at
 `$0277` and sets the keyboard fill count at `$00C6` to the command length.
-That injection is why `code_addr` is constrained: the `SYS<addr>\r` string
+That injection is why `code_addr` is constrained: the `$8D` plus `SYS<addr>\r` string
 must fit the 10-byte KERNAL buffer, and a longer one raises `ValueError`
 before the `SYS` is typed — but after the routine has been written. BASIC's
 command-line processor reads the buffer on its next cycle as if the user
