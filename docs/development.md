@@ -466,8 +466,7 @@ per refused store:
   security-shaped change on a shared bench that silently undoes a deliberate
   service-off state.
 - **`WiFi settings`** — device-loss risk, not a connectivity inconvenience. The
-  C64 Ultimate reached the bench over WiFi until 2026-10-12 (it is wired now and
-  can go back), and its **reconnection after a power cycle is known unreliable**: the owner has seen it fail to rejoin, saved a
+  C64 Ultimate's **reconnection after a power cycle is known unreliable**: the owner has seen it fail to rejoin, saved a
   working configuration to flash deliberately, and confirmed the rejoin only by
   standing at the device (owner testimony, 2026-09-11). A reset would discard
   that configuration in RAM and re-effectuate the stack the device is reached
@@ -665,7 +664,7 @@ covered categories (`BASELINE_CATEGORIES`) are reset to the firmware's
 defaults in RAM, the same as on the Ultimate line; the network, WiFi, SID
 socket and clock stores are never touched (`BASELINE_NEVER_TOUCH`, enforced on
 every call, the default list included). Every request is bodyless, so there is
-no `/Temp` cost. It was off for the C64 Ultimate from #266 until then because
+no `/Temp` cost. The one measured run made 199 requests per acquire on official 1.2.1 (2026-12-18, #533); the duration was not measured, so a suite that acquires per test pays that on every test. It was off for the C64 Ultimate from #266 until then because
 the device reached the bench over WiFi. Measured once (2026-12-18, n=1, an
 official 1.2.1 image loaded volatile, over WiFi, the unmodified manager path
 with the switch on, [#533](https://github.com/JC-000/c64-test-harness/issues/533)):

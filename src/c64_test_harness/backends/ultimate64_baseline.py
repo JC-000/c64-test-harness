@@ -269,8 +269,8 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
         "NEVER CONFIGURE A STATIC ADDRESS: it is this code path, reached "
         "through a store that looks inert (pinned by "
         "tests/test_entry_baseline_default_on.py).  On a device reached over "
-        "WiFi, whose reconnection is known unreliable (the C64 Ultimate "
-        "until 2026-10-12, #533), that is the device-loss path -- see the "
+        "WiFi, whose reconnection is known unreliable (the C64 Ultimate), "
+        "that is the device-loss path -- see the "
         "WiFi settings entry.  "
         "TWO RETRACTED READINGS, both of which looked cited and were not: "
         "(1) 'reset_to_default flips a static-addressed device to DHCP "
@@ -308,8 +308,7 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
     ),
     "WiFi settings": (
         "DEVICE-LOSS RISK, not a connectivity inconvenience.  The C64 "
-        "Ultimate reached the bench over WiFi until 2026-10-12 (it is wired "
-        "now, and can go back to WiFi), and its reconnection after a "
+        "Ultimate's reconnection after a "
         "power cycle is KNOWN UNRELIABLE: the owner has seen it fail to "
         "rejoin the wireless network after a hard power cycle, saved a "
         "working WiFi configuration to flash deliberately, and confirmed the "
@@ -326,7 +325,7 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
         "covered set now that the entry baseline runs on the cbm generation "
         "by default (#533; measured n=1 on official 1.2.1 over WiFi: the "
         "store was byte-identical after the entry reset).  Read from the 3.15 "
-        "source; the C64U runs the 1.1.0 line, and on U64 == 2 the radio "
+        "source; on the 1.x line, and on U64 == 2, the radio "
         "on/off inside that effectuate is commented out, so what a reset "
         "does to a live C64U WiFi link is unmeasured and must stay that way"
     ),

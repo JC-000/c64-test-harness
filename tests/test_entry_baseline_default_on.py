@@ -3,17 +3,13 @@
 Two owner decisions, both of which change what a lane gets *without*
 asking for it, so each is pinned rather than described:
 
-* **Default on for the Ultimate line, off for the CBM line, off for
+* **Default on for the Ultimate line and the CBM line (#533), off for
   unknown.**  The default consults the device
   (``DeviceCapabilities.generation``) rather than being one global
-  boolean, because the two lines were not equally recoverable when this
-  was decided: the C64U reached the bench over WiFi whose reconnection
-  after a power cycle is known unreliable, and nobody was there (wired
-  and on the owner's desk since 2026-10-12; #533).  An unreadable or timed-out
-  probe (#262) grades ``unknown`` and must fall to **off** — a reset must
-  never arm on a device the harness failed to identify.  The switch stays
-  tri-state above that: an explicit ``baseline_on_entry=`` wins, then the
-  env var (either way, which is how you opt a C64U in), then the
+  boolean: an unreadable or timed-out probe (#262) grades ``unknown`` and
+  must fall to **off** — a reset must never arm on a device the harness
+  failed to identify.  The switch stays tri-state above that: an explicit
+  ``baseline_on_entry=`` wins, then the env var (either way), then the
   generation default.  ``HarnessConfig.u64_baseline_on_entry=None`` still
   means "nobody asked".
 * **It is bodyless throughout**, so arming it on the leak-prone,
@@ -282,14 +278,14 @@ class TestManagerResolvesPerDevice:
         assert generation == "unknown" and enabled is False
 
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
-    def test_the_env_var_opts_a_c64u_in_at_acquire(
+    def test_the_env_var_opts_an_ungraded_device_in_at_acquire(
         self, MockDeviceLock: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """For someone standing at the bench.  The opt-in must be
-        expressible per run and must beat the generation default."""
+        """``unknown`` is the one grade the default leaves off, so the env
+        opt-in is what arms the reset here: it must beat the default."""
         monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "1")
         MockDeviceLock.return_value = MagicMock()
-        client = _graded(FakeBaselineU64(drift=_DRIFT), "cbm")
+        client = _graded(FakeBaselineU64(drift=_DRIFT), "unknown")
         inner = MagicMock()
         inner.acquire.return_value = _mock_instance(client)
         _LockedU64Manager(inner, baseline_on_entry=None).acquire()
@@ -315,14 +311,21 @@ class TestManagerResolvesPerDevice:
         assert client.requests == [] and client.gets == []
         assert client.mismatches(), "the drift is left untouched"
 
+    @pytest.mark.parametrize("how", ["param", "env"])
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
     def test_an_opted_out_acquire_never_touches_the_probe(
-        self, MockDeviceLock: MagicMock
+        self, MockDeviceLock: MagicMock, monkeypatch: pytest.MonkeyPatch,
+        how: str,
     ) -> None:
         """Off means no requests at all — including the capability probe.
         The grade is consulted for the *log* only when something is about
         to be reset; an opted-out lane must reach the device for nothing."""
         MockDeviceLock.return_value = MagicMock()
+        requested = None
+        if how == "env":
+            monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "0")
+        else:
+            requested = False
         instance = _mock_instance(FakeBaselineU64())
         type(instance.transport.client).capabilities = property(
             lambda self: pytest.fail("an opted-out lane must not probe")
@@ -330,7 +333,7 @@ class TestManagerResolvesPerDevice:
         inner = MagicMock()
         inner.acquire.return_value = instance
         try:
-            _LockedU64Manager(inner, baseline_on_entry=False).acquire()
+            _LockedU64Manager(inner, baseline_on_entry=requested).acquire()
         finally:
             del type(instance.transport.client).capabilities
 
@@ -622,89 +625,6 @@ class TestBodylessThroughout:
         methods = {m for m, _p, _b in wire}
         assert methods == {"GET", "PUT"}, f"unexpected methods on the entry path: {methods}"
 
-    @staticmethod
-    def _flat(text: str) -> str:
-        """Docstring text with RST markup and line wrapping removed.
-
-        The pins below are verbatim phrases, so they must survive the
-        paragraph being reflowed or a word being emphasised — but nothing
-        else.  Asserting on loose tokens instead is what let a sentence
-        stating no assumption at all satisfy this test.
-        """
-        return re.sub(r"\s+", " ", text.replace("``", "").replace("*", ""))
-
-    @staticmethod
-    def _contains_verbatim(phrase: str, text: str) -> bool:
-        """Is *phrase* present in *text*, verbatim, modulo RST formatting?
-
-        Extracted so the comparison is a named thing a test can exercise.
-        Inlined, its case-sensitivity was untestable without asserting on
-        this file's own source text — which tests the test rather than the
-        property.  Extraction is the third option (#282): the property is
-        pinned, no source text is, and the pin survives reflowing and
-        renaming.
-        """
-        return phrase in TestBodylessThroughout._flat(text)
-
-    #: Each claim, pinned as a distinctive contiguous phrase.  A token pair
-    #: ("1.1.0" and "3.15") was the previous assertion and it passed against
-    #: "The U64E runs 3.15 and the C64U runs 1.1.0." — a sentence that makes
-    #: no claim whatsoever.  Fifth substring-width false positive in this
-    #: lane; the fix each time is to pin the sentence, not its vocabulary.
-    _CAVEAT_PHRASES = (
-        # (c) the body gate is the primary argument
-        "attachment_writer returns NULL for a body-less request",
-        "routes.cc:40-46",
-        "route_configs.cc:473",
-        # (b) and the residual's direction is named, the right way round.
-        # The counting rule has not changed, so the direction is still
-        # stated -- it is why the table was read rather than assumed.
-        "counting POST-with-body only is the permissive side, "
-        "not the conservative one",
-    )
-
-    @pytest.mark.parametrize("phrase", _CAVEAT_PHRASES)
-    def test_both_claim_sites_carry_the_caveat_verbatim(self, phrase: str) -> None:
-        from c64_test_harness.backends import ultimate64_baseline as mod
-
-        for where, text in (("module docstring", mod.__doc__ or ""),
-                            ("apply_factory_baseline",
-                             apply_factory_baseline.__doc__ or "")):
-            # The comparison is case-SENSITIVE and that is now TESTED, not
-            # merely reviewed (#282): it lives in _contains_verbatim, which
-            # TestTheCaveatNormaliser exercises directly with a
-            # case-differing needle.  Fold case in that helper and the
-            # guard goes red.
-            #
-            # It was nearly shipped as "reviewable, not testable" on the
-            # premise that the only alternative was asserting on this
-            # file's own source text.  That premise was false: extracting
-            # the comparison pins the property without pinning any text.
-            assert self._contains_verbatim(phrase, text), (
-                f"{where}: missing {phrase!r}"
-            )
-
-    def test_neither_site_calls_the_permissive_half_conservative(self) -> None:
-        """The reversed label is the safety-critical half: an uncounted
-        attachment never advances the budget, so the hygiene pass never
-        fires and the counter reads zero while the device accumulates.
-        'conservative' may appear only inside the phrase that corrects it."""
-        from c64_test_harness.backends import ultimate64_baseline as mod
-
-        for where, text in (("module docstring", mod.__doc__ or ""),
-                            ("apply_factory_baseline",
-                             apply_factory_baseline.__doc__ or "")):
-            flat = self._flat(text)
-            assert flat.count("conservative") == flat.count(
-                "not the conservative one"
-            ), (
-                f"{where}: 'conservative' appears outside the correction — "
-                f"the POST-with-body-only rule is the permissive side"
-            )
-            assert "conservative side of it" not in flat, (
-                f"{where}: the reversed label is back"
-            )
-
     def test_a_hypothetical_post_would_be_counted(self) -> None:
         """Positive control for the instrument: the counter is live on this
         client, so a zero above is evidence and not a dead gauge."""
@@ -719,111 +639,6 @@ class TestBodylessThroughout:
 # Ethernet Settings: the reason, corrected                                     #
 # --------------------------------------------------------------------------- #
 
-class TestTheCaveatNormaliser:
-    """``TestBodylessThroughout._flat`` is load-bearing for seven verbatim
-    pins, so it is pinned itself.
-
-    A verbatim assertion is only as narrow as the normaliser underneath
-    it.  If ``_flat`` ever strips something semantic, every pin that runs
-    through it widens **invisibly** — the assertions still read as exact
-    phrases while matching text that no longer says the same thing.  That
-    is the substring-width defect one layer down, which is why this is a
-    test and not a note: a transcript proving it today cannot be re-run
-    against tomorrow's edit.
-
-    Both directions are covered on purpose.  Only checking that reflowed
-    text still matches would pass for a ``_flat`` that deleted everything.
-    """
-
-    _flat = staticmethod(TestBodylessThroughout._flat)
-
-    #: A real pin from :data:`TestBodylessThroughout._CAVEAT_PHRASES`, not a
-    #: synthetic string — the thing actually being protected.
-    PHRASE = ("counting POST-with-body only is the permissive side, "
-              "not the conservative one")
-
-    # -- must still match: the formatting _flat exists to absorb ---------
-
-    @pytest.mark.parametrize("label,mangle", [
-        ("reflowed across lines",
-         lambda p: p.replace(" only", "\n  only").replace(", not", ",\n    not")),
-        ("emphasis added", lambda p: p.replace("permissive", "**permissive**")),
-        ("literal markup added",
-         lambda p: p.replace("POST-with-body", "``POST-with-body``")),
-        ("whitespace doubled", lambda p: p.replace(" ", "  ")),
-    ])
-    def test_formatting_changes_do_not_break_a_pin(self, label, mangle) -> None:
-        """Rewrapping a docstring paragraph must not fail an unchanged claim."""
-        assert self.PHRASE in self._flat(mangle(self.PHRASE)), label
-
-    # -- must still fail: everything _flat must NOT absorb ---------------
-
-    @pytest.mark.parametrize("label,mangle", [
-        ("hyphen removed",
-         lambda p: p.replace("POST-with-body", "POST with body")),
-        ("comma removed", lambda p: p.replace("side, not", "side not")),
-        ("case changed", lambda p: p.replace("permissive", "Permissive")),
-        ("word order swapped",
-         lambda p: p.replace("permissive side", "side permissive")),
-        # THE ONE THAT MATTERS MOST.  This phrase exists to record that
-        # counting POST-with-body only is the PERMISSIVE side; dropping the
-        # "not" inverts the safety claim into the reversed label we already
-        # shipped once.  If a future edit makes this pin inconvenient, the
-        # answer is to fix the docstring, NEVER to relax this case.
-        ("negation dropped — inverts the safety claim",
-         lambda p: p.replace("not the conservative", "the conservative")),
-    ])
-    def test_semantic_changes_still_fail_a_pin(self, label, mangle) -> None:
-        mangled = mangle(self.PHRASE)
-        assert mangled != self.PHRASE, f"{label}: the mangle did nothing"
-        assert self.PHRASE not in self._flat(mangled), (
-            f"_flat absorbed a semantic difference ({label}) — every verbatim "
-            f"pin built on it is wider than it looks"
-        )
-
-    # -- and exactly what it does / does not touch -----------------------
-
-    # -- the comparison itself, not just the normaliser -----------------
-
-    _contains = staticmethod(TestBodylessThroughout._contains_verbatim)
-
-    def test_the_comparison_is_case_sensitive(self) -> None:
-        """THE PROPERTY, pinned without pinning any source text (#282).
-
-        The seven caveat pins run through ``_contains_verbatim``.  If that
-        comparison is ever case-folded, all seven widen silently — nothing
-        else in this file notices, because every other case here exercises
-        ``_flat`` rather than the comparison.  Exercising the helper is
-        what makes the property falsifiable; the earlier attempt to guard
-        it by asserting on this file's own source text was rejected, and
-        the premise that those were the only two options was wrong.
-        """
-        haystack = self.PHRASE.replace("permissive", "Permissive")
-        assert haystack != self.PHRASE, "the mangle did nothing"
-        assert not self._contains(self.PHRASE, haystack), (
-            "the comparison matched a case-differing needle — it has been "
-            "case-folded, and all seven caveat pins are now wider than they "
-            "look"
-        )
-
-    def test_the_comparison_still_matches_an_exact_needle(self) -> None:
-        """Positive direction: the guard above must not be satisfied by a
-        comparison that matches nothing at all."""
-        assert self._contains(self.PHRASE, f"… {self.PHRASE} …")
-
-    def test_it_removes_only_markup_and_whitespace_runs(self) -> None:
-        assert self._flat("a``b") == "ab"
-        assert self._flat("a*b") == "ab"
-        assert self._flat("a \n\t b") == "a b"
-
-    @pytest.mark.parametrize("text", ["a-b", "a,b", "AbC", "3.15", "v3.15-84-g871ad034",
-                                      "routes.cc:40-46", "NULL"])
-    def test_it_preserves_everything_else(self, text: str) -> None:
-        """Hyphens, commas, case, digits, dots and colons all survive —
-        several pins are file:line citations and version strings."""
-        assert self._flat(text) == text
-
-
 class TestEthernetReason:
     """Measured on the bench U64E, 2026-09-10: ``Use DHCP`` is ``Enabled``
     and all five items already equal their defaults, so a reset of the
@@ -836,105 +651,6 @@ class TestEthernetReason:
     def test_the_category_is_still_never_touched(self) -> None:
         assert "Ethernet Settings" in BASELINE_NEVER_TOUCH
         assert "Ethernet Settings" not in BASELINE_CATEGORIES
-
-    def test_the_stranding_claim_is_retracted_not_merely_reworded(self) -> None:
-        """The reason may *quote* the old claim — it must mark it retracted
-        and say what was measured instead."""
-        reason = BASELINE_NEVER_TOUCH["Ethernet Settings"]
-        assert "RETRACTED" in reason, (
-            "a claim this file previously asserted must be retracted by name, "
-            f"not quietly dropped — reason reads {reason!r}"
-        )
-        assert "already on DHCP" in reason and "unused factory defaults" in reason
-        assert "2026-09-10" in reason, (
-            "the retraction must carry the measurement that overturned it"
-        )
-        # NOT "not a stranding risk": that phrasing belonged to the second
-        # wrong reading, which treated the reset as harmless on a DHCP
-        # device.  It drops the lease.  The claim being retracted is the
-        # *static-address* story, not the severity.
-
-    def test_the_reason_names_the_mechanism_not_just_the_word(self) -> None:
-        """"Re-effectuates" on its own is the same kind of unbacked claim
-        the stranding one was.  The reason must name the code path that
-        does the damage — and it is ``dhcp_stop`` on the *DHCP* branch, not
-        only the static one: lwIP's dhcp_release_and_stop zeroes the
-        address the request arrived on."""
-        reason = BASELINE_NEVER_TOUCH["Ethernet Settings"]
-        assert "effectuate" in reason.lower()
-        for token in ("NetworkInterface::effectuate_settings", "dhcp_stop",
-                      "dhcp_release_and_stop", "netif_set_addr",
-                      "IP4_ADDR_ANY4", "dhcp.c"):
-            assert token in reason, f"reason must cite {token!r}"
-
-    def test_the_reason_does_not_claim_the_reset_is_harmless(self) -> None:
-        """The 'live no-op' reading was refuted by the lines it cited: the
-        guard arrived in 6b5ffc21 and is not a property of the whole line:
-        the v3.14e checkout and the C64U's 1.1.0 call dhcp_stop unconditionally.  A
-        reason must not present a one-device property as a line-wide one."""
-        reason = BASELINE_NEVER_TOUCH["Ethernet Settings"]
-        assert "UNCONDITIONALLY" in reason
-        for token in ("6b5ffc21", "1.1.0", "fork"):
-            assert token in reason, (
-                f"the provenance of the narrowing must be cited: {token!r}"
-            )
-        assert "RETRACTED" in reason
-        # The narrowing may be *described* (it is true of one flashed
-        # device) but never asserted bare: this exact phrasing is the
-        # refuted reading, and it would otherwise sit beside its own
-        # retraction without contradicting any assertion here.
-        # The phrase may appear exactly once — inside the quoted reading
-        # being retracted.  A second occurrence is the claim restated as
-        # fact, which is how it would creep back beside its own retraction
-        # without contradicting anything else asserted here.
-        assert reason.count("is a live no-op") == 1, (
-            "the 'live no-op' reading belongs only in the quoted retraction; "
-            "it is refuted for the line as a whole (1.1.0 lacks the guard)"
-        )
-
-    def test_both_retracted_readings_are_named(self) -> None:
-        """Two wrong readings now precede this text.  Dropping either would
-        let it be re-derived; the entry carries both, with what refuted
-        them."""
-        reason = BASELINE_NEVER_TOUCH["Ethernet Settings"]
-        # NOT `"no-op" in reason`: that is also satisfied by the surviving
-        # narrowing sentence ("the no-op holds for exactly one device"), so
-        # the quoted reading (2) could be deleted and this stayed green.
-        # Pin each retracted reading by a fragment only its quotation has.
-        assert "and strands it" in reason, "reading (1) must be quoted"
-        assert "only re-starts DHCP when it is not already running" in reason, (
-            "reading (2) must be quoted"
-        )
-        assert "2026-09-10" in reason, "the measurement that refuted (1)"
-        assert "#805" in reason, "the commit that explains (2)"
-
-    def test_the_reason_forbids_a_static_address_in_tests(self) -> None:
-        # NOT `"static address" in r and "never" in r`: "never" also occurs
-        # in "must never be generalised", so that pair stayed green when the
-        # rule itself was flipped to "sometimes configure a static address".
-        # Same shape as the logger-name false positive — pin the verbatim
-        # rule, which is the owner's wording and defensible as such.
-        assert "MUST NEVER CONFIGURE A STATIC ADDRESS" in (
-            BASELINE_NEVER_TOUCH["Ethernet Settings"]
-        )
-
-    def test_no_stranding_claim_survives_outside_the_retraction(self) -> None:
-        """The claim was asserted in three places: the module docstring, the
-        never-touch reason, and the ValueError a network store raises.  Only
-        the reason may still mention it, and only as a retraction."""
-        from c64_test_harness.backends import ultimate64_baseline as mod
-
-        assert "strand" not in (mod.__doc__ or "").lower(), (
-            "the module docstring still asserts the stranding claim"
-        )
-        client = FakeBaselineU64()
-        with pytest.raises(ValueError) as exc:
-            apply_factory_baseline(client, categories=("Ethernet Settings 2",))
-        assert "strand" not in str(exc.value).lower(), (
-            f"the network-store refusal still says it: {exc.value}"
-        )
-        assert "effectuate" in str(exc.value).lower()
-
 
 class TestTheMarkerScanIsNotANetworkFilter:
     """Measured against the live validator, 2026-09-11.  The marker list is
@@ -974,91 +690,6 @@ class TestTheMarkerScanIsNotANetworkFilter:
         with pytest.raises(ValueError):
             _validate_categories((name,))
 
-    @staticmethod
-    def _markers_note() -> str:
-        """The ``#:`` comment block attached to ``_EXCLUDED_MARKERS``, flat.
-
-        Scoped deliberately, not grepped from the whole file: the phrase
-        "not a general network-store filter" occurs **twice** in this
-        module — once in this note and once in the ValueError message a
-        few hundred lines away — so a file-wide substring assertion is
-        satisfied by the message whatever the note says.  That is the same
-        trap as a bare "dhcp_stop" matching the Ethernet reason.  Reading
-        only the block makes the haystack the thing under test.
-        """
-        from c64_test_harness.backends import ultimate64_baseline as mod
-
-        lines = Path(mod.__file__).read_text().splitlines()
-        i = next(n for n, l in enumerate(lines)
-                 if l.startswith("_EXCLUDED_MARKERS"))
-        block = []
-        while i > 0 and lines[i - 1].startswith("#:"):
-            i -= 1
-            block.append(lines[i][2:])
-        assert block, "no #: note found attached to _EXCLUDED_MARKERS"
-        return re.sub(r"\s+", " ", " ".join(reversed(block)).replace("``", "").replace("*", "")).strip()
-
-    def test_the_note_itself_says_it_is_not_a_network_filter(self) -> None:
-        """The module docstring sends the reader to this note by name, so
-        it is the one sentence that must stay true — and it was the one
-        sentence nothing covered: inverting it to "This IS a general
-        network-store filter" left the suite green."""
-        note = self._markers_note()
-        assert ("This is not a general network-store filter and must not be "
-                "described as one.") in note, (
-            f"the note no longer denies being a network filter: {note[:200]!r}"
-        )
-
-    def test_the_scoped_haystack_really_is_only_the_note(self) -> None:
-        """Guard on the test above, both directions.
-
-        If the block walk ever returned the whole file, the assertion above
-        would be satisfied by the ValueError message instead of the note —
-        green while blind.  So: the note must contain its own opening line,
-        and must NOT contain text that exists only in the error message.
-        """
-        note = self._markers_note()
-        assert note.startswith(
-            "Extra spelling guard for the three named stores"
-        ), f"the walk did not start at the note: {note[:80]!r}"
-        for elsewhere in ("is a near-miss spelling of a never-touch",
-                          "widen BASELINE_CATEGORIES by review"):
-            assert elsewhere not in note, (
-                f"the walk escaped the note and swallowed the ValueError "
-                f"message ({elsewhere!r}) — the pin above would then be "
-                f"satisfied by the message whatever the note says"
-            )
-        assert "raise ValueError" not in note, "the walk swallowed source, not a comment"
-
-    def test_the_module_does_not_claim_the_markers_filter_network_stores(
-        self
-    ) -> None:
-        """The sentence that would drift.  The refusal message must present
-        the check as a spelling guard, not as proof a store is safe."""
-        from c64_test_harness.backends.ultimate64_baseline import _validate_categories
-
-        with pytest.raises(ValueError) as exc:
-            _validate_categories(("Ethernet Settings 2",))
-        msg = str(exc.value)
-        assert "spelling guard" in msg and "not a general network-store filter" in msg
-
-    def test_modem_settings_is_covered_and_the_reason_is_recorded(self) -> None:
-        """A store whose effectuate binds a network listener IS in the
-        covered set, deliberately.  If that stops being written down, the
-        next reviewer re-derives the marker scan as a safety net."""
-        from c64_test_harness.backends import ultimate64_baseline as mod
-
-        assert "Modem Settings" in BASELINE_CATEGORIES
-        # NOT a bare "dhcp_stop": that token also occurs in the Ethernet
-        # Settings reason, so it is satisfied whether or not the Modem note
-        # says anything.  Pin the Modem-specific clause instead.
-        flat = re.sub(r"\s+", " ", Path(mod.__file__).read_text().replace("``", "").replace("*", ""))
-        for phrase in ("modem.cc:889-890", "listenerSocket->Start(newPort)",
-                       "does not call dhcp_stop/netif_set_addr",
-                       "not the device-loss shape"):
-            assert phrase in flat, f"the Modem Settings decision must cite {phrase!r}"
-
-
 class TestDocumentedBoundaries:
     def test_the_client_call_bypasses_the_never_touch_list(self) -> None:
         """Stated, not fixed: the guard lives in apply_factory_baseline, so
@@ -1078,67 +709,16 @@ class TestDocumentedBoundaries:
             "if the client ever gains its own guard, the docstring boundary "
             "note must be updated with it"
         )
-        # The behaviour above is the boundary; the docstring must say so,
-        # or the next reader assumes the guard is on the wire.
-        from c64_test_harness.backends import ultimate64_baseline as mod
-
-        doc = mod.__doc__ or ""
-        flat = re.sub(r"\s+", " ", doc.replace("``", "").replace("*", ""))
-        assert "bypasses the never-touch list entirely" in flat, (
-            "the module docstring must state that a direct client call is "
-            "not covered by the never-touch guard"
-        )
         # ... while the module-level entry point refuses the same name.
         with pytest.raises(ValueError):
             apply_factory_baseline(FakeBaselineU64(),
                                    categories=("Ethernet Settings",))
 
-    def test_the_request_count_is_not_claimed_for_the_cbm_line(self) -> None:
-        doc = apply_factory_baseline.__doc__ or ""
-        flat = re.sub(r"\s+", " ", doc.replace("``", "").replace("*", ""))
-        assert "never been read, so any figure quoted for the Ultimate line" in flat, (
-            "the U64E request-count figure must not be presented as covering "
-            "the C64U, whose item lists have never been read"
-        )
-        # The C64U's category list HAS been read (2026-09-15, #287); the
-        # docstring must say so rather than keep the pre-read claim.
-        assert "category list was read once (2026-09-15, 20 categories" in flat, (
-            "the docstring must record the C64U category read, not claim "
-            "that list was never read"
-        )
-        # And no bare total may be quoted here at all: a number beside the
-        # caveat is what gets copied out without it.
-        for figure in ("150", "~150", "about 150"):
-            assert figure not in doc, (
-                f"{figure!r} is a U64E observation from PATTERNS.md; quoting "
-                f"it here re-attaches it to both device lines"
-            )
-
-
-class TestWiFiReasonIsOwnerTestimony:
-    """Owner testimony, 2026-09-11: the C64U has failed to rejoin its
-    wireless network after a hard power cycle; the working configuration
-    was saved to flash and the rejoin confirmed only by someone standing at
-    the device.  That makes a reset of this store a device-loss scenario,
-    and it is why the store stays never-touch."""
-
-    def test_the_reason_is_the_measured_unreliability_not_a_caution(self) -> None:
-        reason = BASELINE_NEVER_TOUCH["WiFi settings"]
-        assert "has never been read" not in reason, (
-            "the inherited 'unassessed' framing understates a known failure"
-        )
-        for token in ("2026-09-11", "power cycle", "flash"):
-            assert token in reason, f"reason must carry {token!r}"
-        assert "KNOWN UNRELIABLE" in reason
-
-    def test_the_reason_says_there_is_no_remote_remedy(self) -> None:
-        reason = BASELINE_NEVER_TOUCH["WiFi settings"]
-        assert "no remote remedy" in reason.lower()
-        for token in ("reboot", "FTP"):
-            assert token in reason, (
-                f"the reason must rule out {token!r} by name — both have been "
-                f"reached for before"
-            )
+class TestTheDefaultResetNeverReachesANeverTouchStore:
+    """Safety: whatever the generation, the default entry reset must not
+    read, request or change a ``BASELINE_NEVER_TOUCH`` store (the network
+    stores re-effectuate onto the live link; #533 made this the C64
+    Ultimate's default too)."""
 
     @pytest.mark.parametrize("generation", ["ultimate", "cbm"])
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")

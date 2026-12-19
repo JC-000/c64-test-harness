@@ -218,8 +218,8 @@ class UnifiedManager:
             # anyway would make the advice in the message below unusable.
             if requested is None:
                 logger.warning(
-                    "U64 entry baseline defaults on for the 'ultimate' "
-                    "generation, but DeviceLock could not be imported on this "
+                    "U64 entry baseline defaults on for the 'ultimate' and "
+                    "'cbm' generations, but DeviceLock could not be imported on this "
                     "host and the entry reset never runs outside the lock — "
                     "continuing WITHOUT it, so this lane inherits whatever "
                     "config the previous one left. Set %s=1 to make this a "

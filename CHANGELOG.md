@@ -41,7 +41,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *Who is affected:* anyone running tests against a C64 Ultimate (1.x
     firmware) through the manager: config items a previous run left off
     default (ROM file names, volumes, drive and UI settings, ...) are put
-    back to the firmware's defaults before the test starts.
+    back to the firmware's defaults before the test starts. Cost: the one
+    measured run (official 1.2.1, 2026-12-18, #533) made 199 bodyless
+    requests per acquire; the duration was not measured, and a suite that
+    acquires per test pays it on every test.
   - *What to do:* nothing, if tests expect factory defaults. To keep the
     device's current state, set `U64_BASELINE_ON_ENTRY=0` (or
     `baseline_on_entry=False`, or `[u64] baseline_on_entry = false`).
