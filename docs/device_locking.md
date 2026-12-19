@@ -575,7 +575,8 @@ functions (`tape_*`, #584), and `uci_control_command` (#594). Each asks
 `lock_shell_refusal(host)` (`backends/ultimate64_temp_gc.py`), which is
 `None` only when `lock_shell_holds(host)` is true. They ask before every
 FTP session and every telnet session, so a shell that drops the lock
-mid-run stops its child at the next one. A claim that does not hold, or a
+mid-run stops its child at the next one (a child that joined the shell's
+hold with `allow_nested` is asked the same way, below). A claim that does not hold, or a
 shell bound to another device, is refused as an unlocked process is:
 `Ultimate64StorageError`, `RemoteMenuLockError` or `UCILockError`, before any
 connection.
@@ -606,14 +607,88 @@ also has no `bound_device_id` (#592): the scripts compute the same answer
 from `normalize_device_host` (`scripts/_u64_host.py`), never an
 ImportError.
 
-**The `/Temp` hygiene does not accept a lock shell.** Its ledger, its
-handover sweep and its release drains belong to the process that holds the
-flock, so `Ultimate64Client` and `liveness_probe` still gate on
-`lock_held_for` alone. On a leak-prone device a lock shell's child is
-refused every attachment-creating request (`Ultimate64TempHygieneError`),
-exactly as an unlocked process is. `flash_firmware`,
-`save_config_item_to_flash`, `save_time_zone_to_flash` and
-`enable_ftp_service` also still need the lock held by this process.
+**`DeviceLock(allow_nested=True)` joins a verified lock shell (#661).** A
+live module run as a child of a lock shell used to queue behind its own
+parent until the timeout, in the module-scoped live fixtures, in
+`tests/conftest.py`'s per-test guard and in `create_manager`, because
+`allow_nested` joined only a hold of the same process. Now an `acquire` with
+`allow_nested=True` that finds no in-process hold asks `lock_shell_holds`
+(the claim is verified, never trusted: the lockfile's live holder, after
+alias folding, is the PID in `C64U_LOCK_PID`, and that PID is an ancestor of
+this process) and, if it verifies, joins. Any other outcome (variable unset,
+another device, a dead pid, a holder that is not that pid, an ancestor that
+is not the holder, a `lock_dir` other than the default, any error) changes
+nothing: the acquire queues exactly as before, and when `C64U_LOCK_PID` is
+set the refusal is logged at WARNING once per process and device, naming why.
+Without `allow_nested` nothing changes.
+
+What a joined child may and may not do:
+
+- **Joiners take turns.** Joining processes take an exclusive flock on
+  `<lockfile>.join` (the shell never does), with the acquire's timeout and
+  progress lines, taken at the first join in a process and dropped at its
+  last joined release. So `scripts/run_u64_parallel_locked.py` or xdist
+  inside a lock shell runs its children one at a time, as the per-test guard
+  does without a shell. **A wait for the turn that runs out does not queue
+  behind the shell.** The wait is bounded by the acquire's timeout, once:
+  when it runs out, the claim is verified again. If it still verifies (a
+  sibling has the turn and the shell is still holding), `acquire` returns
+  `False` (`acquire_or_raise` raises its timeout error) after one WARNING
+  saying a sibling holds the turn; the flock queue could not succeed while
+  the shell holds, and waiting there would last as long as the shell run
+  (#661 again, for siblings). If the claim no longer verifies, the acquire
+  queues as for any caller without a shell, with a fresh timeout, so a
+  caller whose claim stopped verifying during the turn wait can wait up to
+  twice its budget in total. Each first join advances the acquire epoch: for the
+  `/Temp` hygiene it is a handover, so the ledger sweeps before its next
+  attachment, exactly as between consecutive real holders; no other joiner
+  has an upload in flight while it does.
+- **Every lock question is re-verified.** A join is not a flock this process
+  owns and is not kept in the in-process registry as one:
+  `held_by_this_process`, `held_by_this_process_in_any_dir` (so
+  `lock_held_for`, and with it the storage, Remote Menu, tape and UCI gates
+  and the leak-prone `/Temp` refusal) answer a joined hold with a fresh
+  `lock_shell_holds`. A shell that has released, died, or lost the lock to
+  another process stops its child at the next question, as the #582
+  paragraph above says. An operation already in flight is not interrupted.
+  A real flock hold in the same process wins over a join.
+- **Flash and persistence gates refuse a join.** `flash_firmware` (and its
+  re-check during the flash), `save_config_item_to_flash` and
+  `save_time_zone_to_flash` need a flock this process took
+  (`owned_by_this_process_in_any_dir`, `lock_owned_for`) and say so. All the
+  other gates (`storage_*`, Remote Menu, `read_wifi_ident`, tape,
+  `uci_control_command`, the `/Temp` hygiene, the client's identity check and
+  `enable_ftp_service`) accept a freshly verified join: the FTP enable is a
+  RAM-only config write that the joined process's own `/Temp` handover sweep
+  makes anyway.
+- **Hygiene.** The shell's own release runs in another process and cannot
+  see this process's ledger, so the last joined release in the process runs
+  this process's release drain (the registered release callbacks), while the
+  shell's flock is still held and only if the claim still verifies; if the
+  shell has gone the drain is skipped with a WARNING (it would run
+  unlocked). A child that crashes leaves its uploads for the next process
+  that sweeps.
+- **One joined process at a time, and no nesting across processes.** A
+  process tree under a lock shell gets one joined process at a time. A joined
+  process must not spawn another process that takes the lock while it still
+  holds its join: the grandchild would queue for the turn behind its own
+  parent. It fails after one timeout with the WARNING above, not with a hang.
+  A joined process is not a lock shell for its children. Finish the join
+  (release the lock) before starting a child that needs it, or run the
+  children as siblings of the joined process.
+- **Joining happens at acquire time.** If the shell goes away mid-run, the
+  next lock question fails; nothing already running is stopped.
+
+**Outside a `DeviceLock` join, the `/Temp` hygiene does not accept a lock
+shell.** Its ledger, its handover sweep and its release drains belong to
+the process that holds the flock or has joined it as above, so
+`Ultimate64Client` and `liveness_probe` still gate on `lock_held_for`
+alone. On a leak-prone device a lock shell's child that did not join (a
+plain `DeviceLock` or no lock at all) is refused every attachment-creating
+request (`Ultimate64TempHygieneError`), exactly as an unlocked process is.
+`flash_firmware`,
+`save_config_item_to_flash` and `save_time_zone_to_flash` need a lock this
+process took itself; a lock shell's hold does not count, joined or not.
 
 `scripts/volatile_load.py`'s session takes the lock in this process (or leaves it to a verified lock
 shell), so the storage helpers, the Remote Menu driver and the bench scripts called in its

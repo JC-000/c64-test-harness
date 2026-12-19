@@ -438,7 +438,7 @@ def test_a_lock_shell_claim_that_does_not_hold_is_refused_before_anything(env, m
     """Not the holder, not an ancestor: refused at the lock step, before /v1/info, the upload and the menu."""
     ev = env[0]
     forge(monkeypatch, "u64e", kw)
-    with pytest.raises(jl.JtagLoadError, match="does not hold the DeviceLock|not an ancestor") as e:
+    with pytest.raises(jl.JtagLoadError, match="does not hold the DeviceLock|not an ancestor|could not be read") as e:
         run(env, [info("a1b2c3d45")], client_factory=no_client)
     assert e.value.stage == "lock" and ev == []
 

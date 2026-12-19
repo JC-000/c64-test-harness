@@ -5,7 +5,9 @@ Each test file runs in its own ``python -m pytest`` child.  **This script takes
 no DeviceLock itself** (#323).  What serialises the device is
 ``tests/conftest.py``'s autouse ``device_lock_guard``, which every child applies
 to each ``*_live.py`` test: tests from different files interleave on the device,
-no two tests hold it at once, and other lanes queue on the same lock.
+no two tests hold it at once, and other lanes queue on the same lock. Run inside
+a lock shell, the guards join the shell's hold one process at a time
+(``<lockfile>.join``), so the same holds: one child's test at a time.
 
 Be clear about what the pool does *not* serialise.  A file does not have the
 device to itself for its whole run, so device state one test leaves behind can
@@ -41,7 +43,8 @@ the run, and a client collected before then would never drain.  See
 
 It used to take ``DeviceLock(host)`` in the pool worker before launching
 pytest.  The child's guard then queued on the flock its own parent held --
-``allow_nested`` joins holds within one process only -- and, with the parent
+``allow_nested`` then joined only holds of the same process (since #661 it also
+joins a verified lock shell's hold, one joining process at a time) -- and, with the parent
 alive and heartbeating, kept extending its wait until the 90 s timeout killed
 it.  ``tests/test_parallel_runner_lock_shape.py`` reproduces that offline.
 

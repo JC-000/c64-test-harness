@@ -2007,8 +2007,10 @@ def enable_ftp_service(client: Ultimate64Client) -> bool:
     its own:
 
     * **The caller must hold the device's** ``DeviceLock`` (any lock dir,
-      the check the hygiene pass uses). Refused with :class:`Ultimate64Error`
-      before any request otherwise.
+      the check the hygiene pass uses; a fresh-verified join of a lock shell's
+      hold counts, #661: the write is RAM-only and the joined process's own
+      ``/Temp`` handover sweep makes the same one). Refused with
+      :class:`Ultimate64Error` before any request otherwise.
     * **Idempotent:** reads the item first and writes nothing when it is
       already enabled (returns ``False``).
     * **Verified:** the write is ``set_config_item(..., verify=True)``, so a
@@ -2032,8 +2034,9 @@ def enable_ftp_service(client: Ultimate64Client) -> bool:
         raise Ultimate64Error(
             f"refusing to enable {_FTP_SERVICE_CATEGORY} > {_FTP_SERVICE_ITEM} "
             f"on {client.host}: this process does not hold the device's "
-            "DeviceLock. Take it first, e.g. DeviceLock(host).acquire_or_raise("
-            "timeout=...), or run inside create_manager(backend='u64')."
+            "DeviceLock, and no lock shell holds it for this process (checked "
+            "just now). Take the lock first, e.g. DeviceLock(host)."
+            "acquire_or_raise(timeout=...)."
         )
     current = client.get_config_value(_FTP_SERVICE_CATEGORY, _FTP_SERVICE_ITEM)
     if str(current).strip().casefold() == _FTP_SERVICE_ENABLED.casefold():

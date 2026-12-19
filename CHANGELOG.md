@@ -25,6 +25,40 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`DeviceLock(allow_nested=True)` joins a verified lock shell's hold instead of queueing behind it (#661).**
+  - *What changed:* an `acquire` with `allow_nested=True` that finds no hold in
+    this process checks `lock_shell_holds` (the lockfile's live holder, after
+    alias folding, is `C64U_LOCK_PID`, and that PID is an ancestor of this
+    process; default lock directory only) and, when the claim verifies, joins
+    that hold. Before, a live module run as a child of a lock shell waited
+    behind its own parent until the timeout. A claim that does not verify
+    queues as before and logs a WARNING once per process and device.
+    Joining processes take turns on `<lockfile>.join` (one at a time, with the
+    acquire's timeout; a wait that runs out while the shell still holds
+    returns `False` after one WARNING and never queues behind the shell), and
+    each first join advances the acquire epoch, so the
+    `/Temp` ledger treats it as a handover. A joined hold owns no flock and
+    never touches the shell's lockfile; the last joined release runs this
+    process's `/Temp` drain while the shell still holds the lock.
+  - *What a joined child may and may not do:* every lock question it asks
+    (`DeviceLock.held_by_this_process`, `held_by_this_process_in_any_dir`, so
+    the storage, Remote Menu, tape and UCI gates and the leak-prone refusal) is
+    answered by a fresh verification of the shell's claim, so a shell that
+    released or died stops its child at the next question (an operation in
+    flight is not interrupted). `flash_firmware`, `save_config_item_to_flash`
+    and `save_time_zone_to_flash` refuse a joined hold and need a flock this
+    process took (new `owned_by_this_process_in_any_dir`, `lock_owned_for`);
+    `enable_ftp_service` (a RAM-only write) accepts a freshly verified join.
+    A process tree under a lock shell gets one joined process at a time: a
+    joined process must not spawn another process that takes the lock while it
+    still holds its join (the grandchild fails after one timeout with the same
+    WARNING). When the process table cannot be read (`ps` fails) the refusal
+    says so instead of "not an ancestor"; behaviour stays fail-closed.
+  - *Who is affected:* callers that pass `allow_nested=True` (the live
+    fixtures, `tests/conftest.py`'s guard, `create_manager`, `hold_device_lock`)
+    when the environment names a lock shell; nobody else. A plain
+    `DeviceLock` is unchanged.
+
 - **Harness-typed starts into BASIC begin with SHIFT+RETURN (#658).**
   - *What changed:* `_execute_uci_routine` (every UCI routine), `run_prg_via_sys`,
     the `run_subroutine` trampoline start on an Ultimate, the typed `RUN`/`SYS` of the `Ultimate64Client.run_prg` 404 fallback (`send_text(clean_line=True)`) and the typed `LOAD` of

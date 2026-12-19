@@ -617,7 +617,8 @@ class VolatileSession:
     those results, when they ran. ``restore_error``: why the restore failed. ``restore_skipped``: why none was
     started (an interrupt). ``lock_in_process``: False when a verified lock shell holds the DeviceLock. The storage
     helpers, the Remote Menu driver and the bench scripts accept that hold (#582); Ultimate64Client's /Temp hygiene on
-    a leak-prone device, flash_firmware and save_config_item_to_flash still need the lock held by this process."""
+    a leak-prone device needs a lock this process holds or has joined (DeviceLock(allow_nested=True) in a process under
+    the shell, #661), and flash_firmware and save_config_item_to_flash need a flock this process took itself; while ``lock_in_process`` is False this session took no flock itself, so those two stay refused."""
 
     def __init__(self, host: str, options: dict):
         self.host, self._options = host, options
