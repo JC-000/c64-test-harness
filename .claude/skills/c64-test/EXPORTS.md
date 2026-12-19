@@ -592,7 +592,7 @@ class's docstring and `REFERENCE.md`; e.g. the joystick methods of
 
 | Name | Kind | Summary |
 |---|---|---|
-| `HARNESS_SCRATCH` | constant | tuple of 26 |
+| `HARNESS_SCRATCH` | constant | tuple of 27 |
 | `MemoryPolicy` | class | Allow-list / deny-list policy enforced at the transport boundary. |
 | `MemoryPolicyError` | exception | A host→C64 write was blocked by the active memory policy. |
 | `MemoryRegion` | class | Half-open `[start, end)` address range with a human-readable note. |
