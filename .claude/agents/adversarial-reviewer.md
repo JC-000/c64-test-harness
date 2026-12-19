@@ -15,9 +15,10 @@ Some Ultimate firmware in the field (C64 Ultimate 1.1.0; Ultimate-line
 firmware below 3.15) never collects the managed `/Temp` attachments that
 body-carrying REST calls leave behind; accumulated attachments fill `/Temp`
 and crash the firmware (no safe count is known), and only a physical
-power-cycle at the device recovers it. The harness also grades every later
-C64 Ultimate 1.x release leak-prone until `_CBM_WRITEMEM_FIXED_FROM` is set
-(#622); that is a statement about the grade, not about those releases. The
+power-cycle at the device recovers it. The harness grades every C64 Ultimate
+release below 1.2.1 leak-prone and 1.2.1 and later post-safe
+(`_CBM_WRITEMEM_FIXED_FROM`, #622); that is a statement about the grade, not
+about those releases. The
 contract is in
 `docs/u64_recovery.md` § "Harness-side mitigation: FTP `/Temp` GC
 (issue #153)" and `docs/device_locking.md` § "Taking and releasing the lock

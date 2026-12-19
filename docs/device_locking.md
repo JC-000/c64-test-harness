@@ -455,7 +455,7 @@ lock (in any lock directory) gets no sweep and no FTP-enable, and its
 attachment-creating requests to a leak-prone device are refused. Only lock
 holders are in the queue (#513 review). The sweep waits for the first upload,
 not for `acquire()`, because at acquire time there is often no client and
-so no grade to decide with. A post-safe device (the U64E) therefore sees
+so no grade to decide with. A post-safe device (the U64E, a C64 Ultimate ≥ 1.2.1) therefore sees
 no new traffic at all. Every locked path takes the flock through
 `DeviceLock._try_acquire_once`: the manager, the conftest guard,
 `hold_device_lock` and a bare `DeviceLock`. That is why the epoch lives
