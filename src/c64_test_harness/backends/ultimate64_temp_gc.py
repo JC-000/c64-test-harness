@@ -51,8 +51,8 @@ ancestor of the ``v3.15`` tag, so every Ultimate-line 3.15 build has it;
 on such firmware this module finds nothing to delete: it lists ``/Temp``
 only, and #686 uploads go under ``/Temp/cache/<kind>/`` (a 2026-09-02 reading
 of 0 managed files after 15 ``run_prg`` uploads is not evidence, because how
-it was taken is not recorded). It still matters on the C64 Ultimate, whose
-1.1.0 firmware predates the fix; ``u64_capabilities.writemem_post_safe``
+it was taken is not recorded). It still matters on a C64 Ultimate below 1.2.1 (1.1.0
+predates the fix; later releases are graded leak-prone until 1.2.1); ``u64_capabilities.writemem_post_safe``
 is the per-device switch.
 
 This module only reports that FTP may need enabling; it writes no config.

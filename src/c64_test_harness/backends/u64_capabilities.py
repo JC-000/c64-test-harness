@@ -72,23 +72,36 @@ THRESHOLD_POST_RISKY = 128
 #: is conservative for the opposite reason: there, nothing is known at all.
 _ULTIMATE_WRITEMEM_FIXED_FROM = (3, 15)
 
-#: The CBM line has no release carrying that fix yet: tag ``1.1.0`` is not a
-#: descendant of the merge, and no later CBM build has been verified. Set this
-#: to the first fixed version when one ships — either ``(1, 2)`` or
-#: ``(1, 2, 0)`` works; the comparison pads both sides.
+#: First C64 Ultimate (CBM-line) release graded as carrying that fix: the
+#: official ``1.2.1`` (#622). The comparison pads both sides, so ``(1, 2, 1)``
+#: and ``(1, 2)``-style spellings order correctly.
 #:
-#: **Nothing changes on its own while this is ``None``** (#248). The C64U
-#: firmware is the ``u64ii`` build of the same 1541ultimate tree, so a later
-#: release will carry #686 — but it still grades ``writemem_post_safe=False``
-#: here, keeping the device on the 128 threshold and its ``/Temp`` hygiene
-#: armed after the reason for it stopped being true. Staying on
-#: 128 is safe, so the grade does not guess; instead a CBM device reporting a
-#: version above :data:`_CBM_LAST_KNOWN_UNFIXED` while this is still ``None``
-#: emits :class:`CbmFixConstantStaleWarning` (a log line alone is invisible in
-#: a green pytest run) and logs a WARNING, both naming this constant. When you
-#: see it, establish whether that release descends from the #686 merge and
-#: edit this line.
-_CBM_WRITEMEM_FIXED_FROM: tuple[int, ...] | None = None
+#: **What the evidence covers, and no more.** One behavioural run (2026-12-18,
+#: n=1, route ``POST /v1/machine:writemem``, factory-default settings) on an
+#: official 1.2.1 image loaded volatile over JTAG: 16 uploads left 0..10 files
+#: under ``/Temp/cache/upload`` and then stayed at 10, oldest evicted first;
+#: plus a string check that the #686 code is in the 1.2.1 image. The
+#: firmware's cleanup is a cap of 10 managed files in total, only while
+#: ``User Interface Settings`` -> ``Temp Auto Cleanup`` is on (it was, by
+#: default), and it never tracks a file written to ``/Temp`` by path. A unit
+#: whose owner turned that setting off is graded post-safe by version and is
+#: not protected; the grade does not read the setting (open gap, #674). Other
+#: body-carrying routes, an open file and a flashed (not JTAG-loaded) 1.2.1
+#: were not measured.
+#:
+#: **Releases between** :data:`_CBM_LAST_KNOWN_UNFIXED` **and this constant**
+#: (1.1.1, 1.2.0, ...) are unmeasured: they stay graded leak-prone (threshold
+#: 128, hygiene armed) and emit :class:`CbmFixConstantStaleWarning` once per
+#: version. A later 1.x release is assumed to keep the fix; a 2.x release
+#: grades ``unknown`` (leak-prone), because only major 1 maps to the CBM line.
+#: Generation comes from the version's major number alone, never from the
+#: ``product`` string. The version parser ignores any suffix on both lines,
+#: so a ``1.2.1-rc1`` or ``1.2.1beta`` string grades as 1.2.1; that is a
+#: deliberate choice, and no such pre-release build has been seen or
+#: measured. Should this constant
+#: ever be ``None`` again, no CBM release can grade as fixed, and every
+#: version above :data:`_CBM_LAST_KNOWN_UNFIXED` emits the notice.
+_CBM_WRITEMEM_FIXED_FROM: tuple[int, ...] | None = (1, 2, 1)
 
 #: The newest CBM release known to lack #686 (tag ``1.1.0``). Anything newer
 #: is *unverified*, not known-leaky — which is what the #248 notice reports.
@@ -109,11 +122,11 @@ def _dotted(version: tuple[int, ...]) -> str:
 
 
 class CbmFixConstantStaleWarning(UserWarning):
-    """A C64U reports firmware newer than the last known-unfixed release.
+    """A C64U reports firmware above the last known-unfixed release, below the first fixed one.
 
-    ``_CBM_WRITEMEM_FIXED_FROM`` is still ``None``, so the device is graded
-    leak-prone (lacking GideonZ/1541ultimate#686) without anyone having
-    checked (#248).
+    ``_CBM_WRITEMEM_FIXED_FROM`` is unset or above that release, so the device
+    is graded leak-prone (lacking GideonZ/1541ultimate#686) without anyone
+    having checked (#248, #622).
 
     A dedicated category so a suite can escalate or silence exactly this:
     ``-W error::c64_test_harness.CbmFixConstantStaleWarning``.
@@ -145,17 +158,22 @@ def _stacklevel_outside_package() -> int:
 
 
 def _notice_cbm_constant_stale(version: tuple[int, ...]) -> None:
-    """Warn and log, once per version per process, that a newer CBM release
-    is graded unfixed only because :data:`_CBM_WRITEMEM_FIXED_FROM` was never
-    set (#248)."""
+    """Warn and log, once per version per process, that a CBM release newer
+    than the last known-unfixed one is graded unfixed without evidence either
+    way: :data:`_CBM_WRITEMEM_FIXED_FROM` is unset, or lies above it (#248)."""
     if version in _CBM_STALE_NOTICE_ISSUED:
         return
     _CBM_STALE_NOTICE_ISSUED.add(version)
+    fixed = _CBM_WRITEMEM_FIXED_FROM
+    fixed_text = (
+        "still None" if fixed is None
+        else f"{_dotted(fixed)}, above this release"
+    )
     message = (
         f"C64U firmware {_dotted(version)} is newer than "
         f"{_dotted(_CBM_LAST_KNOWN_UNFIXED)}, the last CBM release known to lack "
         "the /Temp fix (GideonZ/1541ultimate#686), but _CBM_WRITEMEM_FIXED_FROM "
-        "in backends/u64_capabilities.py is still None, so it is graded "
+        f"in backends/u64_capabilities.py is {fixed_text}, so it is graded "
         f"writemem_post_safe=False (threshold {THRESHOLD_POST_RISKY}) without "
         f"anyone having checked. Establish whether {_dotted(version)} carries "
         "#686 and set that constant (#248); until then the device keeps being "
@@ -354,9 +372,12 @@ class DeviceCapabilities:
         if (
             generation == "cbm"
             and version is not None
-            and _CBM_WRITEMEM_FIXED_FROM is None
             and caps.writemem_post_safe is False
             and _padded(version) > _padded(_CBM_LAST_KNOWN_UNFIXED)
+            and (
+                _CBM_WRITEMEM_FIXED_FROM is None
+                or _padded(version) < _padded(_CBM_WRITEMEM_FIXED_FROM)
+            )
         ):
             _notice_cbm_constant_stale(version)
         return caps

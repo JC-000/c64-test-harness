@@ -53,6 +53,27 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     before, none after; the network, WiFi, SID socket and clock stores
     byte-identical. Not measured: the flipped default itself on a device, a
     wired link, official 1.1.0.
+- **C64 Ultimate firmware 1.2.1 and later grades `writemem_post_safe=True` (#622).**
+  - *What changed:* `_CBM_WRITEMEM_FIXED_FROM` is `(1, 2, 1)` instead of `None`.
+    On a C64 Ultimate reporting 1.2.1 or later, `DeviceCapabilities` now
+    grades `writemem_post_safe=True`, so `write_mem_query_threshold` is 48
+    (single POST for larger writes, no chunking in `write_memory`), `/Temp`
+    hygiene is not armed, and an unlocked client's attachment-creating
+    requests are no longer refused. Below 1.2.1, including 1.1.0 and any
+    unmeasured release between, nothing changes. `CbmFixConstantStaleWarning`
+    now fires for a release above 1.1.0 and below 1.2.1 (it fired for every
+    release above 1.1.0 while the constant was `None`).
+  - *Evidence and limits:* one run (n=1, `POST machine:writemem`, factory
+    defaults) on an official 1.2.1 image loaded volatile over JTAG, plus a
+    string check of the image. The firmware's cleanup is a cap of 10 managed
+    files and only while `Temp Auto Cleanup` is on; the grade reads the
+    version, not that setting, and files written to `/Temp` by path are never
+    covered. Other routes and a flashed unit were not measured.
+  - *Who is affected / what to do:* suites on a C64 Ultimate at 1.2.1+ lose the
+    harness's `/Temp` sweeps and gain the 48-byte POST path. There is no
+    supported way yet to force the harness hygiene on a post-safe grade;
+    that, and reading `Temp Auto Cleanup`, is tracked in #674.
+
 - **`DeviceLock(allow_nested=True)` joins a verified lock shell's hold instead of queueing behind it (#661).**
   - *What changed:* an `acquire` with `allow_nested=True` that finds no hold in
     this process checks `lock_shell_holds` (the lockfile's live holder, after

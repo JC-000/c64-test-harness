@@ -688,10 +688,11 @@ class Ultimate64Client:
             ``None`` (the default), it is derived from :attr:`capabilities`:
 
             * firmware **without** the Temp-folder GC fix (upstream #686) —
-              every 3.14/3.13 build, and the whole 1.x CBM line — → **128**,
+              every 3.14/3.13 build, and the CBM line below 1.2.1 — → **128**,
               which pushes the 48..127 band that wedges the runner off the
               POST path and onto the reliable PUT-with-hex path;
-            * firmware **with** it (3.15 and later) → **48**.
+            * firmware **with** it (Ultimate-line 3.15 and later, C64 Ultimate 1.2.1 and
+              later) → **48**.
 
             Passing a value explicitly pins it and skips the probe entirely,
             so construction issues no HTTP traffic. If the probe fails, the
@@ -1212,8 +1213,8 @@ class Ultimate64Client:
            device, falsy forces it off;
         3. otherwise the device's firmware:
            :attr:`~c64_test_harness.backends.u64_capabilities.DeviceCapabilities.runner_wedge_possible`
-           ``False`` (the upstream collector is present — U64E 3.15 and
-           later) disarms; ``True`` or ``None`` (absent, or the version
+           ``False`` (the upstream collector is present — Ultimate-line 3.15 and
+           later, C64 Ultimate 1.2.1 and later) disarms; ``True`` or ``None`` (absent, or the version
            string cannot settle it) arms, because unknown firmware
            resolves conservatively.
 
