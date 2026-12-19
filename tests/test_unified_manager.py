@@ -195,7 +195,7 @@ class TestU64Backend:
         mgr = UnifiedManager(backend="u64", u64_hosts="10.0.0.1")
         # baseline_on_entry=None: with neither switch set, the #227 entry
         # reset is left undecided here and resolved per device at acquire
-        # (#266 — on for the U64E, off for the C64U, off for unknown).
+        # (#266, #533 — on for both lines, off for unknown).
         mock_build.assert_called_once_with(
             "10.0.0.1", None, lock_timeout=None, baseline_on_entry=None,
         )

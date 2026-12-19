@@ -162,7 +162,7 @@ class UnifiedManager:
         wins, else ``U64_BASELINE_ON_ENTRY``); with **neither** set the
         answer comes from the device's generation at acquire time —
         :data:`~c64_test_harness.backends.ultimate64_baseline.BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION`,
-        on for ``"ultimate"``, off for ``"cbm"`` and off for ``"unknown"``
+        on for ``"ultimate"`` and ``"cbm"`` (#533) and off for ``"unknown"``
         (#266).  ``None`` is therefore carried through undecided rather
         than collapsed to a bool here, and ``False`` is the opt-out for a
         series that needs the previous lane's state preserved; off means no
@@ -218,8 +218,8 @@ class UnifiedManager:
             # anyway would make the advice in the message below unusable.
             if requested is None:
                 logger.warning(
-                    "U64 entry baseline defaults on for the 'ultimate' "
-                    "generation, but DeviceLock could not be imported on this "
+                    "U64 entry baseline defaults on for the 'ultimate' and "
+                    "'cbm' generations, but DeviceLock could not be imported on this "
                     "host and the entry reset never runs outside the lock — "
                     "continuing WITHOUT it, so this lane inherits whatever "
                     "config the previous one left. Set %s=1 to make this a "
@@ -512,18 +512,6 @@ class _LockedU64Manager:
             # Consulted here, after the decision, so a device that will not
             # grade is still opted in (it just logs "not consulted").
             generation = self._generation_of(instance)
-        if enabled and generation == "cbm":
-            logger.warning(
-                "U64 %s is a C64 Ultimate (generation=cbm) and the entry "
-                "baseline was armed explicitly (%s) — it does NOT default on "
-                "for this generation. That default was set while the device was "
-                "reached over WiFi, whose reconnection after a power cycle is "
-                "known unreliable, with nobody at the bench; whether it should "
-                "change is #533. If a reset takes the link down, only a "
-                "power-cycle at the bench recovers it. Proceeding. Set %s=0 "
-                "to opt out.",
-                device_host, why, BASELINE_ON_ENTRY_ENV,
-            )
         if enabled:
             # Inside the lock, before the transport is handed out: the
             # previous lane's leftovers are cleared here, and a reset
@@ -644,8 +632,8 @@ def create_manager(
         ``baseline_on_entry`` (U64 reset-on-entry to factory default,
         issue #227; ``None`` reads ``U64_BASELINE_ON_ENTRY`` and, with
         neither switch set, defers to the device's generation — on for
-        Ultimate-line (3.x) firmware, off for the C64 Ultimate's 1.x firmware,
-        off for unknown, #266.  Pass ``True``, or set
-        ``U64_BASELINE_ON_ENTRY=1``, to opt a 1.x unit in).
+        Ultimate-line (3.x) firmware and for the C64 Ultimate's 1.x firmware
+        (#533), off for unknown, #266.  Pass ``False``, or set
+        ``U64_BASELINE_ON_ENTRY=0``, to opt out).
     """
     return UnifiedManager(backend=backend, lock_timeout=lock_timeout, **kwargs)

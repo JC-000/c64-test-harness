@@ -25,6 +25,34 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **The entry baseline now runs by default on the C64 Ultimate's 1.x firmware too (#533).**
+  - *What changed:* `BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION["cbm"]` is
+    `True`, the same as `ultimate` (owner decision 2026-12-09, so a test
+    does not start from a different state depending on which device it
+    locked). With neither switch set, `create_manager(backend="u64")` on a
+    device graded `cbm` now resets the covered categories
+    (`BASELINE_CATEGORIES`) to the firmware's defaults in RAM at lock
+    acquire, then asserts `current == default`. `unknown` stays off. The
+    manager no longer logs the WARNING it gave when the reset was armed
+    explicitly on a `cbm` device; it follows the `ultimate` path, with the
+    INFO line naming the generation and what decided it. The network, WiFi,
+    SID socket and clock stores are never touched (`BASELINE_NEVER_TOUCH`),
+    and every request is bodyless (no `/Temp` cost).
+  - *Who is affected:* anyone running tests against a C64 Ultimate (1.x
+    firmware) through the manager: config items a previous run left off
+    default (ROM file names, volumes, drive and UI settings, ...) are put
+    back to the firmware's defaults before the test starts. Cost: the one
+    measured run (official 1.2.1, 2026-12-18, #533) made 199 bodyless
+    requests per acquire; the duration was not measured, and a suite that
+    acquires per test pays it on every test.
+  - *What to do:* nothing, if tests expect factory defaults. To keep the
+    device's current state, set `U64_BASELINE_ON_ENTRY=0` (or
+    `baseline_on_entry=False`, or `[u64] baseline_on_entry = false`).
+  - *Evidence:* one run on official 1.2.1 (n=1, over WiFi, the unmodified
+    manager path with `U64_BASELINE_ON_ENTRY=1`): 12 items off default
+    before, none after; the network, WiFi, SID socket and clock stores
+    byte-identical. Not measured: the flipped default itself on a device, a
+    wired link, official 1.1.0.
 - **C64 Ultimate firmware 1.2.1 and later grades `writemem_post_safe=True` (#622).**
   - *What changed:* `_CBM_WRITEMEM_FIXED_FROM` is `(1, 2, 1)` instead of `None`.
     On a C64 Ultimate reporting 1.2.1 or later, `DeviceCapabilities` now

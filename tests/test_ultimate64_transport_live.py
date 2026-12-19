@@ -14,8 +14,8 @@ request the module-scoped ``speed_baseline`` fixture.
 **Known state on entry, not on exit (#276).** ``speed_baseline``
 reconciles the device when it starts, through the merged entry-baseline
 mechanism: ``resolve_baseline_on_entry`` for the device's generation, then
-``apply_factory_baseline`` -- on by default for the Ultimate line (U64E),
-off for the C64 Ultimate and for a device that cannot be identified.  This
+``apply_factory_baseline`` -- on by default for the Ultimate line and the
+C64 Ultimate (#533), off for a device that cannot be identified.  This
 module is stricter than the manager in one respect: it **never** resets a
 device that is not graded ``ultimate``, not even when
 ``U64_BASELINE_ON_ENTRY=1`` asks, because ``apply_factory_baseline`` has no
@@ -26,8 +26,10 @@ alone left ``CPU Speed`` behind); that restore and the
 ``DeviceLock`` release are attempted on every path a live process survives
 -- an exception at the ``yield``, a raising ``close()``, a raising
 constructor -- and a restore that fails is raised, not swallowed.  Neither
-runs on SIGKILL: on the U64E the next run's entry reset clears what a killed
-run left; **on a C64 Ultimate nothing does**, so after an abnormal exit
+runs on SIGKILL: a lane through the manager has its next entry reset clear
+what a killed run left (both lines default on, #533), but **this fixture
+refuses to reset a device not graded** ``ultimate`` (the difference from the
+manager is tracked in #675), so after an abnormal exit on such a device
 read ``U64 Specific Settings`` / ``Turbo Control`` and ``CPU Speed`` with
 ``get_config_item`` (``current`` against ``default``; bodyless GETs) before
 trusting a timing measurement.  Pinned offline by
@@ -136,12 +138,13 @@ def _reconcile_on_entry(client):
     """Entry-time reconciliation through the merged mechanism (#276, #285).
 
     ``resolve_baseline_on_entry`` decides exactly as the manager's acquire
-    does -- the generation default (on for ``ultimate`` only), overridden
-    by ``U64_BASELINE_ON_ENTRY`` -- and ``apply_factory_baseline`` performs
-    it.  One refusal the manager does not make: a device not graded
-    ``ultimate`` is never reset here, even when the override asks, because
-    ``apply_factory_baseline`` itself has no generation gate and the C64
-    Ultimate must never be reset at entry by an unattended run.
+    does -- the generation default (on for ``ultimate`` and ``cbm``),
+    overridden by ``U64_BASELINE_ON_ENTRY`` -- and ``apply_factory_baseline``
+    performs it.  One refusal the manager does not make: a device not graded
+    ``ultimate`` is never reset here, even when the default or the override
+    asks, because ``apply_factory_baseline`` itself has no generation gate and
+    this fixture keeps its original ``ultimate``-only reset; whether it
+    should follow the manager is #675.
     """
     try:
         generation = client.capabilities.generation

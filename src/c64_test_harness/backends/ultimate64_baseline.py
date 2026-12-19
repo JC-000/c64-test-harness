@@ -53,9 +53,9 @@ The contract, as decided by the owner in #227:
   store's ``effectuate()`` (~100 ms per category); items the C64 only
   picks up at its own reset (cartridge ``.crt``, kernal, REU enable) take
   effect at the next ``reset()``, which a run does anyway.
-* **Default on for the Ultimate line, off for the CBM line, off for
-  unknown** (#266; it was globally opt-in before, "until the C64U is
-  measured").  Two things settled it and they point opposite ways.  The
+* **Default on for the Ultimate line and the CBM line, off for
+  unknown** (#266, #533; it was globally opt-in before, then off for the
+  CBM line until it was measured).  The
   ``/Temp`` question is answered, and **the argument is the body gate, not
   the route table**: every request this module makes carries **no body at
   all**, and ``attachment_writer`` returns ``NULL`` for a body-less request
@@ -84,18 +84,22 @@ The contract, as decided by the owner in #227:
   attachment; that accumulated attachments crash the firmware is stated in
   ``docs/u64_recovery.md`` § "When power-cycle is the only option", not
   something this citation shows.
-  But ``/Temp`` was not the
-  only hazard on that device -- when this was decided it reached the
-  bench over WiFi whose reconnection after a power cycle is known
-  unreliable, with nobody present (wired and on the owner's desk since
-  2026-10-12; #533 holds the decision) -- so the default consults
+  The default was off for the C64 Ultimate from #266 until #533 because
+  that device reached the bench over WiFi, whose reconnection after a power
+  cycle is known unreliable, and no never-touch store protected it; it was
+  measured 2026-12-18 on an official 1.2.1 image (n=1, the unmodified manager
+  path with the switch on, over WiFi: the network, WiFi, SID socket and
+  clock stores were byte-identical after, #533) and the owner set both
+  lines to the same default (2026-12-09), so a test does not have to
+  assume a different starting state depending on which device it locked.
+  The default consults
   :data:`BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION` rather than being one
   global boolean.  An ``unknown`` generation (an unreadable or timed-out
   probe, #262) resolves **off**: a reset must never arm on a device the
   harness failed to identify.  Above that the switch is tri-state and
   device-independent (:func:`resolve_baseline_on_entry`): an explicit
   ``baseline_on_entry=`` wins, then ``U64_BASELINE_ON_ENTRY`` either way
-  -- which is how a C64U is opted in, for someone at the bench -- then the
+  -- which is how a lane opts out, or opts an ``unknown`` grade in -- then the
   generation default.  ``HarnessConfig.u64_baseline_on_entry = None`` still
   means "nobody asked".  Opting out means no requests at all, and the
   resolved value is logged at INFO on every acquire with the device, the
@@ -160,22 +164,24 @@ __all__ = [
 BASELINE_ON_ENTRY_ENV = U64_BASELINE_ON_ENTRY_ENV
 
 #: What a lane gets when **neither** switch is set, **per device
-#: generation** (``DeviceCapabilities.generation``).  Deliberately not a
-#: single global boolean: the two lines are not equally recoverable.
+#: generation** (``DeviceCapabilities.generation``).  Not a single global
+#: boolean, because ``unknown`` must stay off.
 #:
 #: * ``"ultimate"`` (the U64E, 3.x) -- **on**.  The entry reset is bodyless
 #:   throughout (category GET, bodyless ``reset_to_default`` PUT, item
 #:   GETs), so it costs no ``/Temp`` attachment, and the device is on
 #:   wired ethernet.
-#: * ``"cbm"`` (the C64 Ultimate, 1.x) -- **off**.  Not because of
-#:   ``/Temp`` (free there too: every PUT route in the 1.1.0 route
-#:   table binds NULL -- #436, above), but because that device reached the
-#:   bench **over WiFi** when this was decided, and its reconnection after a
-#:   power cycle is known to be unreliable; nothing on the never-touch list
-#:   protects a store that a future edit adds to the covered set by
-#:   mistake, and there is no remote remedy if it does not come back.  The
-#:   device is wired and on the owner's desk since 2026-10-12; whether this
-#:   should change is #533.  Opt in explicitly when someone is at the bench.
+#: * ``"cbm"`` (the C64 Ultimate, 1.x) -- **on** since #533, the same as
+#:   the Ultimate line, so a test does not start from a different state
+#:   depending on which device it locked.  The reset is bodyless here too
+#:   (every PUT route in the 1.1.0 route table binds NULL -- #436, above).
+#:   It was off from #266 until #533 because the device reached the bench
+#:   over WiFi whose reconnection after a power cycle is known unreliable;
+#:   the stores that link depends on are in :data:`BASELINE_NEVER_TOUCH`,
+#:   which :func:`apply_factory_baseline` enforces on every call (the
+#:   default categories included), and an official 1.2.1 unit left them
+#:   byte-identical through the manager path (#533, n=1, over WiFi).
+#:   ``U64_BASELINE_ON_ENTRY=0`` is the opt-out.
 #: * ``"unknown"`` -- **off**.  An unreadable or timed-out probe (#262)
 #:   must never arm a reset on a device the harness failed to identify;
 #:   the C64U is exactly the device a slow probe mis-grades.
@@ -183,7 +189,7 @@ BASELINE_ON_ENTRY_ENV = U64_BASELINE_ON_ENTRY_ENV
 #: Anything not listed resolves off (:func:`baseline_default_for_generation`).
 BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION: dict[str, bool] = {
     "ultimate": True,
-    "cbm": False,
+    "cbm": True,
     "unknown": False,
 }
 
@@ -205,8 +211,8 @@ BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION: dict[str, bool] = {
 #: (``u64_config.cc:1164-1199``); ``Keyboard Lighting``'s rewrites the
 #: keyboard LED registers (``software/u64/bling_board.cc:757-787``).
 #: Neither has a network, power-rail, detection or persistent-chip
-#: write-back path.  The C64U entry reset stays off by default, so they are
-#: reset only on a run that opts in with ``U64_BASELINE_ON_ENTRY=1``.
+#: write-back path.  The entry reset now runs on the C64U by default (#533),
+#: so they are reset unless ``U64_BASELINE_ON_ENTRY=0`` opts out.
 #:
 #: Per-store item counts, per recorded device and with their basis, are in
 #: :data:`BASELINE_RECORDED_CATEGORY_SETS`.
@@ -263,8 +269,8 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
         "NEVER CONFIGURE A STATIC ADDRESS: it is this code path, reached "
         "through a store that looks inert (pinned by "
         "tests/test_entry_baseline_default_on.py).  On a device reached over "
-        "WiFi, whose reconnection is known unreliable (the C64 Ultimate "
-        "until 2026-10-12, #533), that is the device-loss path -- see the "
+        "WiFi, whose reconnection is known unreliable (the C64 Ultimate), "
+        "that is the device-loss path -- see the "
         "WiFi settings entry.  "
         "TWO RETRACTED READINGS, both of which looked cited and were not: "
         "(1) 'reset_to_default flips a static-addressed device to DHCP "
@@ -302,8 +308,7 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
     ),
     "WiFi settings": (
         "DEVICE-LOSS RISK, not a connectivity inconvenience.  The C64 "
-        "Ultimate reached the bench over WiFi until 2026-10-12 (it is wired "
-        "now, and can go back to WiFi), and its reconnection after a "
+        "Ultimate's reconnection after a "
         "power cycle is KNOWN UNRELIABLE: the owner has seen it fail to "
         "rejoin the wireless network after a hard power cycle, saved a "
         "working WiFi configuration to flash deliberately, and confirmed the "
@@ -316,10 +321,12 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
         "the store carries the same Use DHCP / 192.168.2.64 addressing block, "
         "wifi_config[] :34-58).  If it does not come back there is no remote "
         "remedy AT ALL -- not reboot(), not FTP, not any REST route -- only "
-        "someone at the device.  This is also why the entry baseline "
-        "defaults OFF for the cbm generation "
-        "(BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION).  Read from the 3.15 "
-        "source; the C64U runs the 1.1.0 line, and on U64 == 2 the radio "
+        "someone at the device.  This is why the store stays out of the "
+        "covered set now that the entry baseline runs on the cbm generation "
+        "by default (#533; measured n=1 on official 1.2.1 over WiFi: the "
+        "store was byte-identical after the entry reset).  Read from the 3.15 "
+        "source, and for the 1.x line from network_esp32.cc, where on "
+        "U64 == 2 the radio "
         "on/off inside that effectuate is commented out, so what a reset "
         "does to a live C64U WiFi link is unmeasured and must stay that way"
     ),
@@ -817,7 +824,7 @@ def resolve_baseline_on_entry(
     enabled = baseline_default_for_generation(generation)
     return enabled, (
         f"default for generation {generation!r}"
-        + ("" if enabled else " (only the 'ultimate' line defaults on)")
+        + ("" if enabled else " (only the 'ultimate' and 'cbm' lines default on)")
     )
 
 
