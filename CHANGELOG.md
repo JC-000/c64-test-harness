@@ -38,15 +38,33 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     at INFO which prerequisite failed. Nothing is enabled for it and every
     config item reads the same afterwards; it creates `/<volume>/c64h-reu/`
     and one file in it and removes both again. It does not touch
-    `$0800-$87FF` and does not park the CPU. Faster at 512 KB on both bench
-    devices (2.3-2.6 s against 4.2 s on an Ultimate 64 Elite; 4.6-6.9 s
-    against 8.0-9.1 s on C64 Ultimate hardware over WiFi). VICE and other
-    transports are unchanged.
+    `$0800-$87FF` and does not park the CPU. Measured as
+    `extract_reu_contents(method="file")` against `method="staging"` on the
+    same REU content, n=3 per cell, bytes equal in every run (3.15a
+    development builds based on upstream master; C64 Ultimate hardware on its
+    wired link): at 512 KB the file path took 2.5-3.5 s against 4.2 s on an
+    Ultimate 64 Elite and 4.0-4.2 s against 4.4 s on C64 Ultimate hardware;
+    **at 128 KB it is slower**, 1.7-2.1 s against 1.2 s (Elite) and 2.1-2.5 s
+    against 1.25 s (C64 Ultimate). A 16 MB file extract took 42.8 s (Elite)
+    and 84.2 s (C64 Ultimate), n=1 each, staging not measured at 16 MB. VICE
+    and other transports are unchanged.
   - *Who is affected:* callers on Ultimate hardware that extract the REU
-    with the Command Interface enabled and FTP on. Bytes and length are the
-    same as the staging path returns. A run that expected the staging
-    window's side effects (the stash and restore of `$0800-$87FF`, the
-    `REUExtractUnstableError` check) no longer gets them on the file path.
+    with the Command Interface already enabled and FTP on. `auto` never
+    enables the Command Interface: a device acquired through a manager with
+    the entry baseline on has it Disabled, and there `auto` stages until the
+    caller enables it. Bytes and length are the same as the staging path
+    returns. **What the file path does to the C64 that staging did not:** it
+    overwrites `$C000-$C3FF` (the UCI routine's scratch) and does not restore
+    it, writes the keyboard buffer (`$0277`, `$C6`) and the UCI registers, and
+    types a `SYS` line, so the screen and cursor change. A test that asserts
+    the screen or `$C000-$C3FF` after a default extract or snapshot sees that.
+    **What it no longer does:** the stash and restore of `$0800-$87FF`, the
+    parking of the CPU, the `REUExtractUnstableError` check. It falls back to
+    staging when the transport's `MemoryPolicy` would refuse the routine's
+    writes, or the machine looks paused, has its IRQ masked, or is running a
+    BASIC program on a line of 256 or more. **If the machine is not at a
+    prompt and those checks miss it, the call waits for its timeout (120 s or
+    more) and then resets the 6510, which ends whatever was running.**
   - *To get the old behaviour:* `extract_reu_contents(..., method="staging")`
     or `extract_snapshot(..., reu_method="staging")`.
 - **The REU file helpers' default `timeout` scales with the REU size (#607).**
