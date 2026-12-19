@@ -200,7 +200,7 @@ GideonZ/1541ultimate upstream master `9709c50b2`
 `software/components/config.cc:862-874`, `software/components/pattern.cc:276`)
 and tested against a model of that reading (`tests/test_uci_reu_file.py`).
 
-**Run on one device:** an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
+**Run on:** an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
 of the live module `tests/test_uci_reu_file_live.py` (`UCI_REU_FILE_LIVE=1`),
 3 passed and none skipped each time, about 15 s for the whole module. On that
 device and build, with a 128 KB REU:

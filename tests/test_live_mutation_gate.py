@@ -179,7 +179,12 @@ EXCLUDED: dict[str, str] = {
         "Preload Image` and puts the entry value back before returning (every "
         "other item is read-only to it), and it is also the VICE staging "
         "extract (test_resume_after_monitor_vice_live.py), which has no config. "
-        "A live module that reaches it on an Ultimate transport must be gated "
+        "Excluded because no live module has an ungated Ultimate caller today "
+        "(test_uci_reu_file_live.py is gated at module level; "
+        "test_socketdma_live.py::test_reuwrite_byte_fidelity is gated per test "
+        "and passes method='staging'). The rule for a future caller: a live "
+        "module that calls the extract, or a snapshot capture that includes "
+        "the REU, on an Ultimate transport must be `U64_ALLOW_MUTATE`-gated "
         "or pass method='staging'; reu_save_to_file / reu_load_from_file stay "
         "in the vocabulary and gate their callers directly"
     ),

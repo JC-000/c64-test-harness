@@ -99,6 +99,8 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
+import warnings
 
 from .backends.ultimate64 import Ultimate64Transport
 from .backends.ultimate64_client import Ultimate64Error
@@ -119,10 +121,14 @@ from .backends.ultimate64_storage import (
     storage_writable_volumes,
 )
 from .backends.ultimate64_temp_gc import DEFAULT_FTP_PORT
+from .memory_policy import MemoryPolicyError
 from .transport import C64Transport
-from .transport import TimeoutError as _HarnessTimeout
 from .uci_network import (
     REU_FILE_TIMEOUT,
+    _CODE_ADDR,
+    _ERROR_ADDR,
+    _SENTINEL_ADDR,
+    build_reu_save,
     UCILockError,
     UCIError,
     UCIReuReply,
@@ -172,7 +178,8 @@ class REUFileUnavailableError(Ultimate64ReuFileError):
 
     :ivar prerequisite: a short name: ``"transport"``, ``"lock"``,
         ``"command-interface"``, ``"reu-enabled"``, ``"reu-offset"``,
-        ``"reu-size"``, ``"cartridge-preference"``, ``"basic-prompt"``,
+        ``"reu-size"``, ``"reu-image"``, ``"cartridge-preference"``,
+        ``"memory-policy"``, ``"machine-running"``, ``"basic-prompt"``,
         ``"ftp"``, ``"volume"`` or ``"file-name"``.
     """
 
@@ -199,7 +206,9 @@ def reu_file_timeout(size_bytes: int) -> float:
 
     **Data** (issue #607, seconds for the command alone, worst repetition
     over both bench devices, a 3.15a development build based on upstream
-    master on an Ultimate 64 Elite and on C64 Ultimate hardware over WiFi): a
+    master: an Ultimate 64 Elite, n=3 per size, 2026-12-18, and C64
+    Ultimate hardware over WiFi, n=2 per size, 2026-12-19; n is the number
+    of repetitions the worst is taken over): a
     save is the slower direction and takes 1.3 (128 KB), 1.6, 2.4, 4.2 (1 MB),
     7.4, 14.3, 32.4 (8 MB), 53.2 (16 MB, the C64 Ultimate; the Elite's worst
     was 48.6); a load takes at most 19.4 (16 MB). The formula is 4.1x the
@@ -366,9 +375,10 @@ def reu_save_to_file(
     firmware's command; the default is :func:`reu_file_timeout` of the REU
     size (it does not cover the FTP fetch, see there).
 
-    See the module docstring for what is refused and why. After a
-    ``TimeoutError`` the firmware may still be writing the file (a save is
-    never cut short): it is neither fetched nor deleted.
+    See the module docstring for what is refused and why. When the command
+    was started and did not answer (a ``TimeoutError``, an interrupt, a REST
+    error while polling) the firmware may still be writing the file (a save
+    is never cut short): it is neither fetched nor deleted.
 
     :raises ValueError: *path* is not usable; nothing was sent.
     :raises UCILockError: no ``DeviceLock``, or not an Ultimate transport.
@@ -380,6 +390,25 @@ def reu_save_to_file(
     :raises FileNotFoundError: the directory does not exist.
     :raises UCIReuError: the firmware reported a failure.
     """
+    return _save_to_file(transport, path, timeout=timeout, turbo_safe=turbo_safe,
+                         keep_file=keep_file, progress=None)
+
+
+class _SaveProgress:
+    """What :func:`_save_to_file` tells its caller about the command, so the
+    caller can tell "the firmware is done" from "it may still be writing".
+
+    :ivar started: the routine was about to be (or had been) typed in.
+    :ivar answered: it returned: with a reply, or with a failure the routine
+        itself reported (a :class:`UCIError`: the error flag was read after
+        the routine ran, or the command was refused before it ran).
+    """
+
+    started = False
+    answered = False
+
+
+def _save_to_file(transport, path, *, timeout, turbo_safe, keep_file, progress):
     op = f"reu_save_to_file({path!r})"
     client, size, prior = _preflight(transport, op, path)
     if timeout is None:
@@ -395,9 +424,21 @@ def reu_save_to_file(
                 f"{op}: {taken} already exists on {host}. A save deletes {backup} "
                 f"and renames an existing {path} to it, so neither may be there; "
                 "nothing was written")
-    reply = _run_with_image(
-        client, path, prior, lambda: uci_reu_save(transport, timeout=timeout,
-                                                  turbo_safe=turbo_safe))
+
+    def command() -> UCIReuReply:
+        if progress is not None:
+            progress.started = True
+        try:
+            reply = uci_reu_save(transport, timeout=timeout, turbo_safe=turbo_safe)
+        except UCIError:
+            if progress is not None:
+                progress.answered = True
+            raise
+        if progress is not None:
+            progress.answered = True
+        return reply
+
+    reply = _run_with_image(client, path, prior, command)
     if reply.transferred != size:
         raise Ultimate64ReuFileError(
             f"{op}: the firmware reports {reply.transferred} bytes saved, the REU is "
@@ -514,6 +555,63 @@ def _unavailable(prerequisite: str, detail: str) -> REUFileUnavailableError:
     return REUFileUnavailableError(prerequisite, detail)
 
 
+_ZP_BASIC_LINE_HI = 0x3A      # high byte of the BASIC line being run; $FF in direct mode
+_ZP_JIFFY = 0xA0              # 3-byte jiffy clock, advanced by the KERNAL IRQ
+_JIFFY_GAP = 0.1              # seconds between the two jiffy reads (6 ticks)
+
+
+def _liveness_problem(transport: C64Transport) -> str | None:
+    """Why the machine does not look like it is running at a BASIC prompt,
+    or ``None``. Two reads of the jiffy clock (``$A0-$A2``) a tenth of a
+    second apart, and one of ``$3A``.
+
+    * The jiffy clock does not advance on a machine the caller paused (memory
+      reads still work while it is paused, so the screen alone cannot tell),
+      or whose program has the IRQ masked. Either would let the typed ``SYS``
+      sit unread until the command times out and the machine is reset.
+    * ``$3A`` (``CURLIN`` high byte) is ``$FF`` in direct mode and ``$00``
+      after a reset; a BASIC program that is running at a line of 256 or
+      more has a value between ``$01`` and ``$FA`` there.
+
+    **What this cannot detect:** a BASIC program on a line below 256, a
+    machine-code program that keeps the KERNAL IRQ running and does not read
+    the keyboard, and a program that is waiting at ``READY.`` for a key
+    (the typed ``SYS`` is then read by that program). For those the typed
+    line never runs the routine, and the wait ends in the reset.
+    """
+    first = bytes(transport.read_memory(_ZP_JIFFY, 3))
+    line_hi = transport.read_memory(_ZP_BASIC_LINE_HI, 1)[0]
+    time.sleep(_JIFFY_GAP)
+    second = bytes(transport.read_memory(_ZP_JIFFY, 3))
+    if first == second:
+        return ("the jiffy clock ($A0-$A2) did not advance in "
+                f"{_JIFFY_GAP} s: the machine is paused or its IRQ is masked")
+    if 1 <= line_hi <= 0xFA:
+        return (f"BASIC is running a program (line number high byte ${line_hi:02X} "
+                "at $3A, not direct mode)")
+    return None
+
+
+def _policy_problem(transport: C64Transport) -> str | None:
+    """Why the transport's :class:`MemoryPolicy` would refuse a write the
+    UCI routine makes, or ``None``. Asked of the policy's own
+    ``check_write`` (no override; an ``unknown_policy`` of ``warn`` is
+    silenced here because the real write will say it)."""
+    policy = getattr(transport, "memory_policy", None)
+    if policy is None:
+        return None
+    spans = [(_CODE_ADDR, len(build_reu_save())), (_SENTINEL_ADDR, 1),
+             (_ERROR_ADDR, 1), (0xDF1C, 1), (0x0277, 10), (0x00C6, 1)]
+    for addr, length in spans:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                policy.check_write(addr, length)
+        except MemoryPolicyError as exc:
+            return f"the memory policy refuses the routine's write at ${addr:04X}: {exc}"
+    return None
+
+
 def _basic_prompt_problem(transport: C64Transport) -> str | None:
     """Why the machine does not look like it sits at a BASIC prompt, or
     ``None`` if it does.
@@ -524,10 +622,11 @@ def _basic_prompt_problem(transport: C64Transport) -> str | None:
     best-effort look, **not proof**: the nearest non-blank screen line above
     the cursor must start with ``READY.``. A program that is running with
     ``READY.`` still above its cursor passes (BASIC's direct-mode flag,
-    ``$3A``, is not usable: it reads ``$00`` after a reset until a first
-    direct command, measured on an Ultimate 64 Elite). It costs three small
-    memory reads, each of which stops the 6510 for a moment (#573: not
-    during IEC I/O).
+    ``$3A``, is not usable alone: it reads ``$00`` after a reset until a
+    first direct command, measured on an Ultimate 64 Elite;
+    :func:`_liveness_problem` uses it only for the running-program values).
+    It costs three small memory reads, each of which stops the 6510 for a
+    moment (#573: not during IEC I/O).
     """
     page = transport.read_memory(_SCREEN_PAGE, 1)[0]
     row = transport.read_memory(_ZP_CURSOR_ROW, 1)[0]
@@ -583,11 +682,17 @@ def _check_extract(transport: C64Transport, size_bytes: int) -> _FilePlan:
                            f"{items.get(_ITEM_REU_SIZE)!r} ({size} bytes); a file always holds "
                            f"the whole REU and {size_bytes} bytes were asked for")
     if not isinstance(items.get(REU_IMAGE_ITEM), str):
-        raise _unavailable("reu-size", f"{REU_IMAGE_ITEM!r} reads {items.get(REU_IMAGE_ITEM)!r}; "
+        raise _unavailable("reu-image", f"{REU_IMAGE_ITEM!r} reads {items.get(REU_IMAGE_ITEM)!r}; "
                            "it could not be put back")
     if items.get(_ITEM_CARTRIDGE_PREFERENCE) == "External":
         raise _unavailable("cartridge-preference", "'Cartridge Preference' is External, which "
                            "takes the Command Interface off the bus (#359)")
+    problem = _policy_problem(transport)
+    if problem is not None:
+        raise _unavailable("memory-policy", problem)
+    problem = _liveness_problem(transport)
+    if problem is not None:
+        raise _unavailable("machine-running", problem)
     problem = _basic_prompt_problem(transport)
     if problem is not None:
         raise _unavailable("basic-prompt", problem)
@@ -609,6 +714,18 @@ def _best_effort(what: str, call) -> None:
         _log.warning("extract_reu_via_file: %s failed: %r", what, exc)
 
 
+def _cleanup_after_save(host, op, workdir, path, stem, created) -> None:
+    """Delete the work file and, if this call made it, the directory. Only
+    for a save that is finished: it returned, or the firmware answered."""
+    def drop_file():
+        if _kinds_on_device(host, op, workdir, [f"{stem}.reu"])[0] == "file":
+            storage_delete_file(host, path)
+    _best_effort(f"deleting {path}", drop_file)
+    if created:
+        _best_effort(f"removing {workdir}",
+                     lambda: storage_rmdir(host, workdir, missing_ok=True))
+
+
 def extract_reu_via_file(
     transport: C64Transport,
     size_bytes: int,
@@ -618,32 +735,59 @@ def extract_reu_via_file(
     """Read the whole REU by having the firmware save it to a file (#607).
 
     The fast path of ``extract_reu_contents`` on Ultimate hardware: it does
-    not use the ``$0800-$87FF`` staging window and does not need the 6510
-    parked, because the firmware writes the file itself. What it does use
-    on the C64 side is the UCI routine's own scratch (``$C000-$C3FF``, the
-    keyboard buffer at ``$0277`` and its count at ``$C6``; all in
-    ``HARNESS_SCRATCH``) and a typed ``SYS``, so the machine must sit at a
-    BASIC prompt. A program that is running is not stopped or preserved by
-    this path; use the staging extract for that case.
+    not use the ``$0800-$87FF`` staging window (nothing there is stashed,
+    restored or parked) and does not need the 6510 parked, because the
+    firmware writes the file itself.
+
+    **What it does to the C64 that the staging path did not:** the UCI
+    routine is uploaded to ``$C000`` and its scratch ``$C000-$C3FF`` is
+    overwritten and **not restored**; the keyboard buffer (``$0277``, count
+    at ``$C6``) and the UCI registers (``$DF1C``) are written; and a ``SYS``
+    line is typed, so it appears on the screen and the cursor moves. All of
+    that is ``HARNESS_SCRATCH``. A program that is running is not stopped or
+    preserved: use ``method="staging"`` for that case.
+
+    **If the machine is not at a prompt** (the checks below are best
+    effort), the typed ``SYS`` never runs, the call waits for its timeout
+    (120 s or more) and the machine is then reset with
+    ``reset(scope="cpu")``: whatever was running is gone.
 
     Every prerequisite is checked before anything is written (raising
     :class:`REUFileUnavailableError` with ``.prerequisite``): an
     ``Ultimate64Transport``; the ``DeviceLock``; ``Command Interface``
-    enabled (not enabled here); the REU enabled, ``REU Preload Offset`` at
+    enabled (never enabled here: a device acquired through a manager with the
+    entry baseline on has it Disabled, and stays on the staging path until
+    the caller enables it); the REU enabled, ``REU Preload Offset`` at
     ``0 KB`` and ``REU Size`` equal to *size_bytes*; ``Cartridge Preference``
-    not ``External``; a BASIC prompt (:func:`_basic_prompt_problem`, best
-    effort: ``READY.`` above the cursor on the screen); FTP File Service answering (not enabled here); a writable
-    volume other than ``/Temp`` and ``/Flash``. The work directory
-    ``/<volume>/`` :data:`REU_EXTRACT_DIR` is created if missing and removed
-    again only if this call created it and it is empty; the file name is
-    unique per call and must not exist, nor its ``.bu`` name. A failure of
-    the directory's creation is reported as ``"volume"``.
+    not ``External``; the transport's ``MemoryPolicy`` accepting the
+    routine's writes (``"memory-policy"``, asked of the policy's own
+    ``check_write``); the machine running (``"machine-running"``: the jiffy
+    clock advances over 0.1 s, which a paused machine or one with its IRQ
+    masked fails, and ``$3A`` does not show a BASIC program on a line of 256
+    or more); a BASIC prompt (:func:`_basic_prompt_problem`, best effort:
+    ``READY.`` above the cursor on the screen). **These cannot detect** a
+    BASIC program on a line below 256, a machine-code program that keeps
+    the KERNAL IRQ going, or a program waiting for a key with ``READY.``
+    above the cursor; each ends in the timeout and reset above. The checks
+    are memory reads, which stop the 6510 for a moment (#573: not during IEC
+    I/O); they never resume a paused machine (#189). Then FTP File Service
+    answering (not enabled here) and a writable volume other than ``/Temp``
+    and ``/Flash``. The work directory ``/<volume>/`` :data:`REU_EXTRACT_DIR`
+    is created if missing and removed again only if this call created it and
+    it is empty; the file name is unique per call and must not exist, nor its
+    ``.bu`` name. A failure of the directory's creation is reported as
+    ``"volume"``.
 
     The configuration is as it was afterwards (the helper puts ``REU Preload
-    Image`` back; nothing else is written). The file is deleted on every
-    path except a ``TimeoutError``, where the firmware may still be writing:
-    then it and the directory stay, as with :func:`reu_save_to_file`.
-    *timeout* is as there (default :func:`reu_file_timeout`).
+    Image`` back, also on an interrupt; nothing else is written). **The file
+    and directory are removed only once the save is finished**: it returned,
+    or the firmware answered with a failure (a :class:`UCIError`), or it was
+    never started. When it was started and did not answer (a
+    ``TimeoutError``, ``KeyboardInterrupt``, a REST or transport error while
+    polling) the firmware may still be writing, so the file and the
+    directory stay, the path is logged at WARNING and noted on the
+    exception: the same contract as :func:`reu_load_from_file`. *timeout* is
+    as for :func:`reu_save_to_file` (default :func:`reu_file_timeout`).
 
     :returns: ``bytes`` of length *size_bytes*, as the staging extract does.
     """
@@ -683,22 +827,21 @@ def extract_reu_via_file(
             except Exception as exc:  # noqa: BLE001 - not writable: nothing was made
                 last = _unavailable("volume", f"{volume}: could not create {workdir} ({exc!r})")
                 continue
-        left = False
+        progress = _SaveProgress()
         try:
-            return reu_save_to_file(transport, path, timeout=timeout)
-        except _HarnessTimeout:
-            left = True
-            _log.warning("extract_reu_via_file: no answer in time; %s and %s were left on %s "
-                         "because the firmware may still be writing", path, workdir, host)
+            data = _save_to_file(transport, path, timeout=timeout, turbo_safe=False,
+                                 keep_file=False, progress=progress)
+        except BaseException as exc:
+            if progress.started and not progress.answered:
+                # Timeout, interrupt, REST/transport error: the firmware may
+                # still be writing, so the file and directory stay.
+                _note(exc, f"extract_reu_via_file: {path} and {workdir} were left on "
+                           f"{host}: the save was started and did not answer, so the "
+                           "firmware may still be writing")
+                raise
+            _cleanup_after_save(host, op, workdir, path, stem, created)
             raise
-        finally:
-            if not left:
-                def drop_file():
-                    if _kinds_on_device(host, op, workdir, [f"{stem}.reu"])[0] == "file":
-                        storage_delete_file(host, path)
-                _best_effort(f"deleting {path}", drop_file)
-                if created:
-                    _best_effort(f"removing {workdir}",
-                                 lambda: storage_rmdir(host, workdir, missing_ok=True))
+        _cleanup_after_save(host, op, workdir, path, stem, created)
+        return data
     assert last is not None
     raise last

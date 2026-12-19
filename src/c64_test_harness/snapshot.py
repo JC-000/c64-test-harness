@@ -706,11 +706,17 @@ def extract_reu_contents(
     (``.prerequisite``) when one does not hold. ``"staging"`` always uses the
     staging window, which is the way to get the pre-0.16 behaviour. Any
     other transport (VICE, fakes) has no file path and always stages. The
-    file path needs a BASIC prompt, the Command Interface enabled, FTP File
-    Service enabled and a writable volume, writes no staging window and
-    parks no CPU, and leaves the device configuration, files and
-    directories as found; it was faster than staging at 512 KB on both
-    bench devices (docs/snapshot_interop.md). *file_timeout* bounds the
+    file path needs a BASIC prompt on a running machine, the Command
+    Interface already enabled (``auto`` never enables it, so a device
+    acquired with the entry baseline on stages until the caller does), FTP
+    File Service enabled, a writable volume and a ``MemoryPolicy`` that
+    accepts the routine's writes; it leaves the device configuration, files
+    and directories as found, and does not use the staging window or park
+    the CPU. **It does overwrite ``$C000-$C3FF`` (not restored), use the
+    keyboard buffer and type a ``SYS`` line on the screen. If the machine
+    is not at a prompt and the checks miss it, the call times out and the
+    6510 is reset.** Timings and the checks' limits: docs/snapshot_interop.md.
+    *file_timeout* bounds the
     firmware's command on that path (default scaled with the size). The rest
     of this docstring describes the staging window. *settle*, *pause* and
     *check_stable* only apply there.
@@ -1071,12 +1077,21 @@ def _rec_transfer(
     The command byte is written last — with bit 4 set (FF00 decode
     disabled) the transfer executes immediately on the command write.
 
-    :raises ValueError: the range crosses a 512 KB line of the REU (the REC
-        does not carry into the next bank there; the part past the line
-        lands 512 KB lower, measured on both bench devices, #607). Split the
-        transfer at the line. Refused before anything is written.
+    :raises ValueError: *length* is not 1..65536 (the length registers hold
+        a 16-bit count and the REC reads 0 as 65536, so 0 would program a
+        64 KB transfer and 65537 or more would be cut to its low 16 bits);
+        or the range crosses a 512 KB line of the REU (the REC does not
+        carry into the next bank there; the part past the line lands 512 KB
+        lower, measured on both bench devices, #607; VICE 3.10 ``reu.c``,
+        source read in review, increments only the low 19 bits of the REU
+        address and latches the upper bank bits, so the guard applies on
+        VICE too). Split the transfer at the line. Refused before anything
+        is written.
     """
-    if length > 0 and reu_offset // _REC_LINE != (reu_offset + length - 1) // _REC_LINE:
+    if not 1 <= length <= 0x10000:
+        raise ValueError(
+            f"REC transfer length must be 1..65536, got {length}")
+    if reu_offset // _REC_LINE != (reu_offset + length - 1) // _REC_LINE:
         raise ValueError(
             f"REC transfer of {length} bytes at REU offset {reu_offset:#x} crosses a "
             "512 KB line; the REC does not carry into the next bank there (the part "

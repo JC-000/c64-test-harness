@@ -20,13 +20,16 @@ No device, no VICE.
 from __future__ import annotations
 
 import logging
+import warnings
 
 import pytest
 
 import c64_test_harness.snapshot as snap
 import c64_test_harness.uci_reu_file as rfmod
 from c64_test_harness.backends.ultimate64_client import Ultimate64Error
+from c64_test_harness.memory_policy import MemoryPolicy, MemoryRegion, UnknownPolicy
 from c64_test_harness.transport import TimeoutError as HarnessTimeout
+from c64_test_harness.uci_network import UCIReuError
 from c64_test_harness.uci_reu_file import (
     REUFileUnavailableError,
     reu_file_timeout,
@@ -58,6 +61,22 @@ def _prompt(dev, row: int = 3) -> None:
     dev.mem[0x400 + 40 * (row - 1):0x400 + 40 * (row - 1) + 6] = ready
 
 
+def _with_jiffy(dev):
+    """Make the model's jiffy clock ($A0-$A2) advance on every read of it
+    while ``dev.ticking`` is true, as the KERNAL IRQ does on a running machine."""
+    cls = type(dev)
+
+    class Ticking(cls):
+        def __call__(self, method, path, **kw):
+            if (path == "/v1/machine:readmem" and kw.get("query")
+                    and int(kw["query"]["address"], 16) == 0xA0 and self.ticking):
+                self.mem[0xA2] = (self.mem[0xA2] + 6) & 0xFF
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = Ticking
+    dev.ticking = True
+
+
 class _NotAnUltimate:
     """Anything that is not an Ultimate64Transport."""
     halts_cpu_on_access = True
@@ -68,7 +87,7 @@ def fx(rf, monkeypatch, caplog):
     """The rig plus a volume, a mkdir/rmdir and a staging sentinel."""
     caplog.set_level(logging.INFO)
     state = {"volumes": ["USB1"], "mkdir_fails": False, "staging_calls": [],
-             "mkdirs": [], "rmdirs": []}
+             "mkdirs": [], "rmdirs": [], "mkdir_fail_paths": set()}
 
     def volumes(host, **kw):
         v = state["volumes"]
@@ -77,7 +96,7 @@ def fx(rf, monkeypatch, caplog):
         return list(v)
 
     def mkdir(host, path, *, exist_ok=True, **kw):
-        if state["mkdir_fails"]:
+        if state["mkdir_fails"] or path in state["mkdir_fail_paths"]:
             raise Ultimate64Error("MKD 553 (model)")
         state["mkdirs"].append(path)
         if path.casefold() in rf.model["dev"].dirs:
@@ -106,6 +125,7 @@ def fx(rf, monkeypatch, caplog):
     def make(**kw):
         dev, transport = _rig(rf, **kw)
         dev.dirs.add("/usb1")
+        _with_jiffy(dev)
         _prompt(dev)
         state["dev"] = dev
         return dev, transport
@@ -199,6 +219,30 @@ def _no_ready(fx, dev, transport, held):
     dev.mem[0x400:0x400 + 40] = bytes([0x20]) * 40
     dev.mem[0x400 + 80:0x400 + 86] = bytes([1, 2, 3, 4, 5, 6])
 
+def _blank_screen(fx, dev, transport, held):
+    dev.mem[0x400:0x400 + 1000] = bytes([0x20]) * 1000     # cleared screen, cursor on row 3
+
+def _page_at_the_top(fx, dev, transport, held):
+    dev.mem[0x288] = 0xFF           # a 1000-byte screen read from $FF00 would cross $FFFF
+
+def _image_not_a_string(fx, dev, transport, held):
+    dev.config[IMAGE] = None
+
+def _policy_reserves_scratch(fx, dev, transport, held):
+    transport.memory_policy = MemoryPolicy().with_reserved(MemoryRegion.parse("$C000-$C3FF"))
+
+def _policy_reserves_keyboard_buffer(fx, dev, transport, held):
+    transport.memory_policy = MemoryPolicy().with_reserved(MemoryRegion.parse("$0277-$0280"))
+
+def _policy_denies_unknown(fx, dev, transport, held):
+    transport.memory_policy = MemoryPolicy(unknown=UnknownPolicy.DENY)
+
+def _paused(fx, dev, transport, held):
+    dev.ticking = False             # the jiffy clock does not move: paused, or IRQs masked
+
+def _program_running(fx, dev, transport, held):
+    dev.mem[0x3A] = 0x0A            # BASIC is running a line of 2560 or more
+
 def _ftp_down(fx, dev, transport, held):
     fx["volumes"] = Ultimate64Error("FTP connect refused (model)")
 
@@ -229,7 +273,13 @@ PREREQ = [
     (_no_lock, "lock"), (_ci_off, "command-interface"), (_reu_off, "reu-enabled"),
     (_offset, "reu-offset"), (_size_differs, "reu-size"),
     (_external, "cartridge-preference"), (_not_at_prompt, "basic-prompt"),
-    (_no_ready, "basic-prompt"), (_ftp_down, "ftp"), (_no_volume, "volume"),
+    (_no_ready, "basic-prompt"), (_blank_screen, "basic-prompt"),
+    (_page_at_the_top, "basic-prompt"), (_image_not_a_string, "reu-image"),
+    (_policy_reserves_scratch, "memory-policy"),
+    (_policy_reserves_keyboard_buffer, "memory-policy"),
+    (_policy_denies_unknown, "memory-policy"),
+    (_paused, "machine-running"), (_program_running, "machine-running"),
+    (_ftp_down, "ftp"), (_no_volume, "volume"),
     (_volume_too_long, "volume"), (_workdir_is_a_file, "volume"),
     (_mkdir_fails, "volume"), (_target_exists, "file-name"),
     (_backup_exists, "file-name"),
@@ -304,19 +354,63 @@ def test_a_failing_save_leaves_no_file_no_directory_and_the_config_as_found(
     assert fx["staging_calls"] == []                       # no silent fallback after the command
 
 
-def test_a_timeout_leaves_the_file_for_the_firmware_and_the_config_restored(
-        sleeps, held, fx, monkeypatch):
+def _starts_a_save_then(fx, rf, monkeypatch, exc):
+    """A uci_reu_save that has the firmware create the target file (the save
+    is under way) and then fails with *exc*."""
     dev, transport = fx["make"]()
 
-    def hang(*a, **kw):
-        raise HarnessTimeout("no answer")
+    def save(t, *, timeout, turbo_safe=False):
+        dev.files[dev.config[IMAGE].casefold()] = b"partial"
+        raise exc
 
-    monkeypatch.setattr(rfmod, "uci_reu_save", hang)
+    monkeypatch.setattr(rf, "uci_reu_save", save)
+    return dev, transport
+
+
+NO_ANSWER = [
+    pytest.param(lambda: HarnessTimeout("no answer"), HarnessTimeout, id="timeout"),
+    pytest.param(lambda: KeyboardInterrupt(), KeyboardInterrupt, id="interrupt"),
+    pytest.param(lambda: SystemExit(2), SystemExit, id="system-exit"),
+    pytest.param(lambda: Ultimate64Error("REST 500 (model)"), Ultimate64Error,
+                 id="rest-error"),
+]
+
+
+@pytest.mark.parametrize("make_exc,kind", NO_ANSWER)
+def test_a_save_that_did_not_answer_leaves_file_and_directory_and_restores_the_config(
+        sleeps, held, fx, rf, monkeypatch, caplog, make_exc, kind):
+    dev, transport = _starts_a_save_then(fx, rf, monkeypatch, make_exc())
     entry = dict(dev.config)
-    with pytest.raises(HarnessTimeout):
+    with pytest.raises(kind) as info:
         snap.extract_reu_contents(transport, SIZES["128 KB"])
-    assert dev.config == entry
+    left = [p for p in dev.files]
+    assert len(left) == 1 and left[0].startswith(WORK + "/")      # the firmware's file
     assert WORK in dev.dirs and fx["rmdirs"] == []
+    assert dev.config == entry                                    # config put back
+    assert left[0].split("/")[-1].removesuffix(".reu") in _reasons(caplog)  # path told
+    if hasattr(info.value, "__notes__"):
+        assert any("left on" in n for n in info.value.__notes__)
+
+
+def test_a_failure_the_firmware_reported_is_a_finished_save_and_is_cleaned_up(
+        sleeps, held, fx, rf, monkeypatch):
+    dev, transport = _starts_a_save_then(
+        fx, rf, monkeypatch,
+        UCIReuError(0x09, "85,REU FILE CANNOT BE OPENED", 85, -1, ""))
+    entry = dict(dev.config)
+    with pytest.raises(UCIReuError):
+        snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert dev.files == {} and WORK not in dev.dirs and dev.config == entry
+
+
+def test_an_interrupt_before_the_command_started_leaves_nothing(
+        sleeps, held, fx, monkeypatch):
+    dev, transport = fx["make"]()
+    entry = dict(dev.config)
+    dev.fail_put_number = 1                 # the config PUT that points at the file
+    with pytest.raises(Ultimate64Error):
+        snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert dev.commands == [] and WORK not in dev.dirs and dev.config == entry
 
 
 def test_each_call_uses_its_own_file_name(sleeps, held, fx):
@@ -405,7 +499,7 @@ class _Rec:
 
 
 @pytest.mark.parametrize("offset,length", [
-    (0x7FF00, 0x200), (0x80000 - 1, 2), (0xFFF00, 0x200), (0x70000, 0x20000),
+    (0x7FF00, 0x200), (0x80000 - 1, 2), (0xFFF00, 0x200), (0x7C000, 0x10000),
 ])
 def test_a_rec_transfer_across_a_512kb_line_is_refused(offset, length):
     t = _Rec()
@@ -423,3 +517,89 @@ def test_a_rec_transfer_that_stays_inside_a_512kb_block_is_programmed(offset, le
     snap._rec_transfer(t, reu_offset=offset, length=length,
                        command=snap._REC_CMD_REU_TO_C64)
     assert len(t.writes) == 2
+
+
+# --------------------------------------------------------------------------- #
+# Survivors of the first review                                               #
+# --------------------------------------------------------------------------- #
+
+def test_extract_reu_contents_forwards_file_timeout_to_the_command(
+        sleeps, held, fx, rf, monkeypatch):
+    seen = []
+
+    def spy(transport, *, timeout, turbo_safe=False):
+        seen.append(timeout)
+        raise _Stop
+
+    monkeypatch.setattr(rf, "uci_reu_save", spy)
+    dev, transport = fx["make"]()
+    with pytest.raises(_Stop):
+        snap.extract_reu_contents(transport, SIZES["128 KB"], file_timeout=77.0)
+    assert seen == [77.0]
+
+
+def test_a_volume_that_cannot_make_the_directory_is_skipped_for_the_next(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.dirs.add("/bad")
+    fx["volumes"] = ["BAD", "USB1"]
+    fx["mkdir_fail_paths"].add("/BAD/c64h-reu")
+    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert out == bytes(dev.reu) and fx["staging_calls"] == []
+    assert dev.image_at_command[0].startswith("/USB1/")
+    assert "/bad/c64h-reu" not in dev.dirs
+
+
+def test_the_checks_leave_a_paused_machine_paused_and_say_so(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.ticking = False
+    before = len(dev.calls)
+    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert out == b"STAGING"
+    new = [c for c in dev.calls[before:]]
+    assert all(not path.startswith("/v1/machine:resume") for _, path in new)
+    assert dev.commands == []
+
+
+def test_a_warn_policy_does_not_warn_from_the_check(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    transport.memory_policy = MemoryPolicy(unknown=UnknownPolicy.WARN)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        from c64_test_harness.uci_reu_file import _policy_problem
+        assert _policy_problem(transport) is None
+    assert seen == []
+
+
+@pytest.mark.parametrize("length", [0, -1, 65537, 1 << 17])
+def test_a_rec_transfer_length_outside_1_to_65536_is_refused(length):
+    t = _Rec()
+    with pytest.raises(ValueError, match="65536"):
+        snap._rec_transfer(t, reu_offset=0x78000, length=length,
+                           command=snap._REC_CMD_REU_TO_C64)
+    assert t.writes == []
+
+
+def test_a_rec_transfer_writes_the_same_bytes_for_a_legal_length():
+    t = _Rec()
+    snap._rec_transfer(t, reu_offset=0x12345, length=0x8000,
+                       command=snap._REC_CMD_REU_TO_C64)
+    (a1, regs), (a2, cmd) = t.writes
+    assert regs == bytes([0x00, 0x08, 0x45, 0x23, 0x01, 0x00, 0x80, 0x00, 0x00])
+    assert cmd == bytes([snap._REC_CMD_REU_TO_C64])
+
+
+def test_the_longest_rec_transfer_is_programmed_as_a_zero_length_register():
+    t = _Rec()
+    snap._rec_transfer(t, reu_offset=0, length=65536, command=snap._REC_CMD_REU_TO_C64)
+    assert t.writes[0][1][5:7] == b"\x00\x00"
+
+
+@pytest.mark.parametrize("line_hi", [0x00, 0xFF], ids=["after-reset", "direct-mode"])
+def test_the_basic_line_flag_of_an_idle_prompt_does_not_stop_the_file_path(
+        sleeps, held, fx, line_hi):
+    dev, transport = fx["make"]()
+    dev.mem[0x3A] = line_hi
+    out = snap.extract_reu_contents(transport, SIZES["128 KB"])
+    assert out == bytes(dev.reu) and fx["staging_calls"] == []

@@ -91,6 +91,7 @@ import uuid
 
 import pytest
 
+import c64_test_harness
 from c64_test_harness import create_manager
 from c64_test_harness.backends.ultimate64_helpers import CAT_CART, set_reu
 from c64_test_harness.backends.ultimate64_storage import (
@@ -333,13 +334,24 @@ def test_reu_disabled_is_status_84_and_the_target_answers_afterwards(rig):
     assert uci_control_command(transport, CTRL_CMD_IDENTIFY).ok
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _record_head():
+    """Which harness this run imported and from which commit (it goes in the log)."""
+    import subprocess
+    head = subprocess.run(
+        ["git", "-C", os.path.dirname(c64_test_harness.__file__), "rev-parse", "HEAD"],
+        capture_output=True, text=True).stdout.strip()
+    print(f"\nHARNESS HEAD {head or 'unknown'} FILE {c64_test_harness.__file__}")
+
+
 @pytest.mark.parametrize("size_label,size_bytes",
                          [("128 KB", 128 * 1024), ("512 KB", 512 * 1024)])
 def test_extract_by_file_equals_extract_by_staging_and_auto_picks_the_file(
         rig, caplog, size_label, size_bytes):
     """Both methods on the same REU content give the same bytes; ``auto`` ran
     the file path; the C64 and Cartridge config, the work volume's top-level
-    listing and the memory the staging window uses are as found afterwards."""
+    listing are as found afterwards, and the file path left ``$0800-$87FF``
+    (the staging window) as it was."""
     transport, client, _files = rig
     volume = storage_writable_volumes(_HOST)[0]
     set_reu(client, True, size=size_label)
@@ -356,9 +368,12 @@ def test_extract_by_file_equals_extract_by_staging_and_auto_picks_the_file(
         staged = extract_reu_contents(transport, size_bytes, method="staging")
         caplog.clear()
         caplog.set_level(logging.INFO)
+        window_before = bytes(transport.read_memory(_REU_STAGING_BASE, 0x8000))
         started = time.monotonic()
         auto = extract_reu_contents(transport, size_bytes)
         took = time.monotonic() - started
+        assert bytes(transport.read_memory(_REU_STAGING_BASE, 0x8000)) == window_before, (
+            "the file path changed $0800-$87FF")
 
         assert any("file path used" in r.getMessage() for r in caplog.records), (
             [r.getMessage() for r in caplog.records])
