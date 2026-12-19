@@ -426,6 +426,11 @@ def test_run_subroutine_u64_installs_trampoline_and_polls():
 
     # Trigger keys were injected (PETSCII for "SYS 864" + return).
     assert target.inject_keys_calls, "no SYS keystrokes injected"
+    # ... starting with SHIFT+RETURN, so text left on the cursor line is not
+    # merged into the SYS (#658); the rest is "SYS 864\r".
+    flat = [k for batch in target.inject_keys_calls for k in batch]
+    assert flat[0] == 0x8D
+    assert bytes(flat[1:]).upper() == b"SYS 864\r"
 
     # Done flag at $03F1 was polled at least until 0x02 appeared.
     done_polls = [c for c in target.read_memory_calls if c == (0x03F1, 1)]

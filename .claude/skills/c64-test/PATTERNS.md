@@ -1309,6 +1309,9 @@ ST=$40, and a repeated LOAD of the same file leaves the earlier copy's tail in
 RAM. Only the end pointer `$AE/$AF` (`check.end_pointer`, `check.short`) tells
 them apart, and only for this LOAD if you cleared it first: a LOAD that was
 never run (a dropped key, `?SYNTAX ERROR`) leaves the earlier LOAD's pointer.
+`$AE/$AF` is registered harness scratch (`HARNESS_SCRATCH`): that matters for a
+`MemoryArbiter` with an explicit zero-page `window=` (the default starts at
+`$0200`) and for the `MemoryPolicy.from_prg` overlap warning.
 Printing has no such check; compare the printer's output file.
 
 ### Tape on an Ultimate: capture, playback, stimulus (#584)
@@ -1519,7 +1522,7 @@ uci_socket_write(transport, sock, b"GET / HTTP/1.0\r\n\r\n")
 data = uci_socket_read(transport, sock, max_len=893)   # above 253 drains every Data More block (#420)
 # Up to 1472 (NET_MAX_SOCKET_READ) needs firmware carrying upstream #802: above 893
 # raises ValueError before any write on a grade that rules it out or is missing
-# (the C64U on 1.1.0, an unprobed client), and 894 exactly on any 3.15 grade (#479).
+# (the C64U on 1.1.0, an unprobed client), and 894 exactly on a bare "3.15" grade until a read above 893 has come back whole (#479, #644; a "3.15a" string grades True).
 uci_socket_close(transport, sock)
 ```
 
@@ -1544,7 +1547,7 @@ This emits a nested delay-loop fence (~52 µs at 48 MHz, ~2.5 ms at 1 MHz, 16 by
 2. **Every routine opens with an ABORT and waits for the firmware to take it.** The builders write `CMD_ABORT` (`$04` to `$DF1C`) and poll until `BIT_ABORT_PENDING` (`$04`) clears before writing the command (#476); a fixed delay lost the command bytes intermittently at 48 MHz. Hand-written routines must do the same.
 3. **Wait for the reply to be valid, not for bit 0.** After `PUSH_CMD`, poll `$DF1C` until STATE bit 5 or ERROR (`$28`) is set (#490): bit 0 clears before the firmware copies the reply, and a drain in that window stores nothing while the status still reads `00,OK`. Then read `$DF1E` / `$DF1F` consecutively with **no** control write between bytes (the read strobe advances the queue), and write `CMD_NEXT_DATA` (`$02`) **once**, after both queues are drained — a per-byte `$02` truncates the reply to one byte (#155). The builders do all of this.
 4. **`GET_IP_ADDRESS` needs an interface index byte (0x00) as parameter.** Helper does this.
-5. **Routine dispatch uses SYS + keyboard buffer.** `_execute_uci_routine` writes the routine, types `SYS <addr>`, and presses RETURN — it does NOT patch `IMAIN`. Don't assume IMAIN is touched.
+5. **Routine dispatch uses SYS + keyboard buffer.** `_execute_uci_routine` writes the routine, types SHIFT+RETURN (so a character left on the cursor line cannot turn it into `XSYS49152`, #658), then `SYS<addr>`, and presses RETURN — it does NOT patch `IMAIN`. Don't assume IMAIN is touched.
 6. **UCI builders emit `turbo_safe` delays that widen short branches.** If you copy builder output into your own routine, preserve the `JMP` trampolines over fence expansions.
 
 ### Reference

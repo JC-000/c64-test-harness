@@ -286,6 +286,15 @@ HARNESS_SCRATCH: tuple[ScratchRegion, ...] = (
         configurable="restore-time only; carries override=",
     ),
     ScratchRegion(
+        0x00AE, 0x00B0,
+        owner="backends.ultimate64_tape.tape_load_and_verify",
+        purpose="KERNAL EAL — end-of-load pointer zeroed from the host "
+                "before the typed LOAD; the KERNAL then writes the load's "
+                "end address there and PrgFile.verify_load reads it. Not "
+                "written back, so not transient",
+        configurable="KERNAL-mandated",
+    ),
+    ScratchRegion(
         0x00C6, 0x00C7,
         owner="uci_network._execute_uci_routine, "
               "backends.ultimate64.Ultimate64Transport.inject_keys, "

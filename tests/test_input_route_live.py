@@ -127,7 +127,11 @@ from c64_test_harness.backends.ultimate64_input import (
 )
 from c64_test_harness.memory import write_bytes
 from c64_test_harness.screen import wait_for_text
-from live_fixture_teardown import raise_teardown_failures, teardown_then_release
+from live_fixture_teardown import (
+    attempt_steps,
+    raise_teardown_failures,
+    teardown_then_release,
+)
 
 _LIVE = os.environ.get("INPUT_ROUTE_LIVE")
 _HOST = os.environ.get("U64_HOST")
@@ -420,13 +424,20 @@ def test_tapped_keys_are_typed_at_the_basic_prompt(menu_closed: Ultimate64Client
     ), "BASIC did not come up after the reset"
     time.sleep(_BASIC_SETTLE_SECONDS)
     _require_menu_closed(released)
-    released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
-    time.sleep(_TYPING_SECONDS)
-    grid = wait_for_text(
-        transport, _TYPED_WORD, timeout=10.0, poll_interval=1.0, verbose=False
-    )
-    assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
-    assert released.get_input_state()["keyboard"]["inputs"] == []
+    try:
+        released.send_input_events([keyboard_event([key], "tap") for key in _TYPED_WORD])
+        time.sleep(_TYPING_SECONDS)
+        grid = wait_for_text(
+            transport, _TYPED_WORD, timeout=10.0, poll_interval=1.0, verbose=False
+        )
+        assert grid is not None, f"{_TYPED_WORD!r} did not appear on the screen"
+        assert released.get_input_state()["keyboard"]["inputs"] == []
+    finally:
+        # The word has no RETURN: it stays on the cursor line, and a later
+        # typed SYS would be appended to it (#658).  A reset clears the line.
+        # A failing reset must not replace the body's own failure.
+        reset_failures = attempt_steps([("reset", released.reset)])
+    raise_teardown_failures("tapped-keys cleanup", reset_failures)
 
 
 # --------------------------------------------------------------------- mouse

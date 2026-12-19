@@ -30,8 +30,8 @@ interface remains.  It never runs the cleanup script.
 What the guard does not cover:
 
 * Both the cleanup and the teardown script run ``rm -f /tmp/vice_eth_*.rc``
-  for every owner, and on Linux that is where ``ViceProcess`` writes its rc
-  file.  Another lane that has written one but whose ``x64sc`` has not read
+  for every owner, and on a Linux box with ``TMPDIR`` unset that is where
+  ``ViceProcess`` writes its rc file.  Another lane that has written one but whose ``x64sc`` has not read
   it yet loses its ethernet configuration, and the guard cannot see that
   lane because it is not listening yet.  The teardown script otherwise
   removes the interfaces and FORWARD rules and signals no process.

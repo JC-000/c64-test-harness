@@ -418,3 +418,114 @@ class TestJoyportIoSimulation:
             mgr.acquire()
         assert MockProc.return_value.start.call_count == 1
         MockProc.return_value.stop.assert_called()
+
+
+class TestConfigForwarding:
+    """The manager hands each instance the caller's whole ``ViceConfig``
+    except what it owns (#630)."""
+
+    #: Fields the manager sets itself; everything else must arrive unchanged.
+    MANAGER_OWNED = {"port", "text_monitor_port"}
+
+    @staticmethod
+    def _non_default_config() -> ViceConfig:
+        import dataclasses
+        base = ViceConfig()
+        overrides = {}
+        for f in dataclasses.fields(ViceConfig):
+            v = getattr(base, f.name)
+            if f.name in ("port", "text_monitor_port"):
+                continue
+            if f.name == "joyport_io_simulation":
+                overrides[f.name] = (2,)
+            elif f.name == "extra_args":
+                overrides[f.name] = ["-x", "-y"]
+            elif f.name == "env":
+                overrides[f.name] = {"K": "V"}
+            elif f.name == "disk_image":
+                overrides[f.name] = object()
+            elif f.name == "ethernet_mac":
+                overrides[f.name] = b"\x02\x00\x00\x00\x00\x09"
+            elif f.name == "run_as_root":
+                overrides[f.name] = False
+            elif isinstance(v, bool):
+                overrides[f.name] = not v
+            elif isinstance(v, int):
+                overrides[f.name] = v + 7
+            elif isinstance(v, str):
+                overrides[f.name] = v + "x-" + f.name
+            elif v is None:
+                overrides[f.name] = 3 if "mode" in f.name or f.name in (
+                    "seed", "soundvolume") else "p-" + f.name
+        return dataclasses.replace(base, **overrides)
+
+    def test_every_unowned_field_arrives_unchanged(self, _mock_vice):
+        import dataclasses
+        MockProc, _ = _mock_vice
+        cfg = self._non_default_config()
+        mgr = ViceInstanceManager(
+            port_range_start=18400, port_range_end=18405, config=cfg,
+        )
+        mgr.release(mgr.acquire())
+        got = MockProc.call_args[0][0]
+        checked = []
+        for f in dataclasses.fields(ViceConfig):
+            if f.name in self.MANAGER_OWNED:
+                continue
+            assert getattr(got, f.name) == getattr(cfg, f.name), f.name
+            # a planted value equal to the default would prove nothing
+            assert getattr(cfg, f.name) != getattr(ViceConfig(), f.name), f.name
+            checked.append(f.name)
+        # the previously dropped ten are among them, with non-default values
+        for name in ("load_user_config", "soundvolume", "event_snapshot_mode",
+                     "event_snapshot_dir", "event_image_include", "seed",
+                     "sound_record_driver", "sound_record_file",
+                     "exit_screenshot", "run_as_root"):
+            assert name in checked
+            assert getattr(cfg, name) != getattr(ViceConfig(), name), name
+
+    def test_manager_owned_fields_and_extra_args_copy(self, _mock_vice):
+        MockProc, _ = _mock_vice
+        cfg = ViceConfig(port=1111, text_monitor_port=2222, extra_args=["-a"])
+        mgr = ViceInstanceManager(
+            port_range_start=18410, port_range_end=18415, config=cfg,
+        )
+        mgr.release(mgr.acquire())
+        got = MockProc.call_args[0][0]
+        assert got.port == 18410
+        assert got.text_monitor_port == 0
+        assert got.extra_args == ["-a"] and got.extra_args is not cfg.extra_args
+        assert cfg.port == 1111
+
+
+class TestHeadlessSidConfigBase:
+    """``headless_sid_config(base=)`` keeps every field of *base* except
+    the sound ones it sets."""
+
+    SOUND_OWNED = {"sound", "sounddev", "soundarg", "soundrate",
+                   "soundoutput", "soundvolume"}
+
+    def test_every_other_field_survives(self, tmp_path):
+        import dataclasses
+        from c64_test_harness.backends.vice_lifecycle import headless_sid_config
+        base = TestConfigForwarding._non_default_config()
+        got = headless_sid_config(tmp_path / "a.wav", base=base, silent=False)
+        assert got.sounddev == "wav" and got.sound is True
+        assert got.soundvolume is None
+        assert got.extra_args == base.extra_args
+        assert got.extra_args is not base.extra_args
+        for f in dataclasses.fields(ViceConfig):
+            if f.name in self.SOUND_OWNED:
+                continue
+            assert getattr(base, f.name) != getattr(ViceConfig(), f.name) or \
+                f.name in ("port", "text_monitor_port"), f.name
+            assert getattr(got, f.name) == getattr(base, f.name), f.name
+
+    def test_silent_with_recording_fields_is_refused(self, tmp_path):
+        from c64_test_harness.backends.vice_lifecycle import headless_sid_config
+        base = ViceConfig(sound_record_driver="wav", sound_record_file="r.wav")
+        with pytest.raises(ValueError, match="sound_record"):
+            headless_sid_config(tmp_path / "a.wav", base=base)
+        got = headless_sid_config(tmp_path / "a.wav", base=base, silent=False)
+        assert (got.sound_record_driver, got.sound_record_file) == ("wav", "r.wav")
+        assert headless_sid_config(tmp_path / "b.wav").soundvolume == 0
