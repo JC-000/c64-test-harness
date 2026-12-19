@@ -98,7 +98,7 @@ on-device (#686); the C64U on 1.1.0 does not. This is shared 1541ultimate firmwa
 specific to either device generation. `ultimate64_temp_gc.gc_temp_folder(host, ...)`
 deletes those files over FTP, oldest-first, keeping the youngest N
 (default 1, #511). 1541ultimate#686 applies the same oldest-first policy
-on-device on Ultimate-line ≥ 3.15 and C64 Ultimate ≥ 1.2.1 (graded), where it keeps 10. Any FTP/network failure is captured
+on-device on Ultimate-line ≥ 3.15 and C64 Ultimate ≥ 1.2.1 (measured once, 2026-12-18, one route, see #622; later 1.x releases are graded by version), where it keeps 10. Any FTP/network failure is captured
 in the returned `TempGCResult.error` rather than raised; the harness pass
 that calls it then turns a failure into a refusal of the next
 attachment-creating request (`Ultimate64TempHygieneError`, see below), which
@@ -239,7 +239,7 @@ chunks at `rest_put_chunk_size` on an Ultimate transport, on every grade
 `enable_uci` / `disable_uci` are `set_config_items` — bodyless, zero
 attachments.
 
-What still leaks on the C64U: a direct `client.write_mem` above the
+What still creates an attachment on a leak-prone grade (C64 Ultimate 1.1.0); from 1.2.1 the firmware caps those attachments at 10 while `Temp Auto Cleanup` is on: a direct `client.write_mem` above the
 threshold, `run_prg` / `load_prg` / `run_crt` / `sid_play`,
 `set_config_items_batch` (`POST /v1/configs`; `route_configs.cc:251`
 binds `&attachment_writer` at `1.1.0`), the multipart `mount_disk` /

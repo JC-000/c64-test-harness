@@ -95,9 +95,10 @@ _ULTIMATE_WRITEMEM_FIXED_FROM = (3, 15)
 #: version. A later 1.x release is assumed to keep the fix; a 2.x release
 #: grades ``unknown`` (leak-prone), because only major 1 maps to the CBM line.
 #: Generation comes from the version's major number alone, never from the
-#: ``product`` string. The version parser ignores a pre-release suffix, so
-#: ``1.2.1-rc1`` and ``1.2.1beta`` grade as 1.2.1, as ``3.15a`` does on the
-#: Ultimate line. Should this constant
+#: ``product`` string. The version parser ignores any suffix on both lines,
+#: so a ``1.2.1-rc1`` or ``1.2.1beta`` string grades as 1.2.1; that is a
+#: deliberate choice, and no such pre-release build has been seen or
+#: measured. Should this constant
 #: ever be ``None`` again, no CBM release can grade as fixed, and every
 #: version above :data:`_CBM_LAST_KNOWN_UNFIXED` emits the notice.
 _CBM_WRITEMEM_FIXED_FROM: tuple[int, ...] | None = (1, 2, 1)
