@@ -88,11 +88,11 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestGenerationGatedDefault:
     def test_the_default_is_per_generation_not_one_boolean(self) -> None:
         assert BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION == {
-            "ultimate": True, "cbm": False, "unknown": False,
+            "ultimate": True, "cbm": True, "unknown": False,
         }
 
     @pytest.mark.parametrize("generation,expected", [
-        ("ultimate", True), ("cbm", False), ("unknown", False),
+        ("ultimate", True), ("cbm", True), ("unknown", False),
     ])
     def test_each_known_generation(self, generation: str, expected: bool) -> None:
         assert baseline_default_for_generation(generation) is expected
@@ -113,18 +113,19 @@ class TestGenerationGatedDefault:
     def test_no_generation_in_hand_is_off(self) -> None:
         assert baseline_on_entry_enabled() is False
 
+    @pytest.mark.parametrize("generation", ["ultimate", "cbm"])
     @pytest.mark.parametrize("value", ["0", "false", "no", "off", ""])
-    def test_the_env_var_forces_it_off_on_the_ultimate_line(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
+    def test_the_env_var_is_the_opt_out_on_both_lines(
+        self, monkeypatch: pytest.MonkeyPatch, value: str, generation: str
     ) -> None:
         monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, value)
-        assert baseline_on_entry_enabled("ultimate") is False
+        assert baseline_on_entry_enabled(generation) is False
 
     @pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
-    def test_the_env_var_is_the_explicit_opt_in_for_the_c64u(
+    def test_the_env_var_is_the_explicit_opt_in_for_an_unknown_grade(
         self, monkeypatch: pytest.MonkeyPatch, value: str
     ) -> None:
-        """Opting a C64U in must stay possible — for someone at the bench."""
+        """``unknown`` stays off by default but can be armed deliberately."""
         monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, value)
         assert baseline_on_entry_enabled("cbm") is True
         assert baseline_on_entry_enabled("unknown") is True
@@ -198,10 +199,10 @@ class TestManagerResolvesPerDevice:
         assert Locked.call_args.kwargs["baseline_on_entry"] is False
 
     @pytest.mark.parametrize("generation,should_reset", [
-        ("ultimate", True), ("cbm", False), ("unknown", False),
+        ("ultimate", True), ("cbm", True), ("unknown", False),
     ])
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
-    def test_acquire_resets_only_on_the_ultimate_line(
+    def test_acquire_resets_on_both_known_lines_and_not_on_unknown(
         self, MockDeviceLock: MagicMock, generation: str, should_reset: bool
     ) -> None:
         MockDeviceLock.return_value = MagicMock()
@@ -212,6 +213,7 @@ class TestManagerResolvesPerDevice:
         if should_reset:
             assert client.mismatches() == {}
             assert [c for k, c in client.requests if k == "reset"]
+            assert not {c for _k, c in client.requests} & set(BASELINE_NEVER_TOUCH)
         else:
             assert client.requests == [] and client.gets == [], (
                 f"a {generation!r} device must not be reset by the default"
@@ -293,16 +295,25 @@ class TestManagerResolvesPerDevice:
         _LockedU64Manager(inner, baseline_on_entry=None).acquire()
         assert client.mismatches() == {}
 
+    @pytest.mark.parametrize("generation", ["ultimate", "cbm"])
+    @pytest.mark.parametrize("how", ["param", "env"])
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
-    def test_an_explicit_false_beats_the_ultimate_default_at_acquire(
-        self, MockDeviceLock: MagicMock
+    def test_the_opt_out_beats_the_default_at_acquire(
+        self, MockDeviceLock: MagicMock, monkeypatch: pytest.MonkeyPatch,
+        generation: str, how: str,
     ) -> None:
         MockDeviceLock.return_value = MagicMock()
-        client = _graded(FakeBaselineU64(drift=_DRIFT), "ultimate")
+        requested = None
+        if how == "env":
+            monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "0")
+        else:
+            requested = False
+        client = _graded(FakeBaselineU64(drift=_DRIFT), generation)
         inner = MagicMock()
         inner.acquire.return_value = _mock_instance(client)
-        _LockedU64Manager(inner, baseline_on_entry=False).acquire()
-        assert client.requests == []
+        _LockedU64Manager(inner, baseline_on_entry=requested).acquire()
+        assert client.requests == [] and client.gets == []
+        assert client.mismatches(), "the drift is left untouched"
 
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
     def test_an_opted_out_acquire_never_touches_the_probe(
@@ -342,7 +353,7 @@ class TestAcquireSaysWhatItDid:
     device, the generation and why — a default that varies silently by
     hardware is how "it worked on my device" happens a month later."""
 
-    @pytest.mark.parametrize("generation,ran", [("ultimate", True), ("cbm", False)])
+    @pytest.mark.parametrize("generation,ran", [("ultimate", True), ("cbm", True)])
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
     def test_the_info_line_names_device_generation_and_outcome(
         self, MockDeviceLock: MagicMock, caplog: pytest.LogCaptureFixture,
@@ -367,44 +378,15 @@ class TestAcquireSaysWhatItDid:
             "the line must say what decided it"
         )
 
-    @pytest.mark.parametrize("how", ["env", "param"])
+    @pytest.mark.parametrize("generation", ["ultimate", "cbm", "unknown"])
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
-    def test_arming_a_cbm_device_explicitly_warns_at_the_moment_of_arming(
-        self, MockDeviceLock: MagicMock, caplog: pytest.LogCaptureFixture,
-        monkeypatch: pytest.MonkeyPatch, how: str,
-    ) -> None:
-        """``U64_BASELINE_ON_ENTRY=1`` in a shell profile, later pointed at
-        the C64U, arms a reset on the one device that cannot be recovered
-        remotely — without anyone re-deciding.  The switch still decides;
-        the grade is consulted for the log so the WARNING can name the
-        device it is about."""
-        MockDeviceLock.return_value = MagicMock()
-        requested = None
-        if how == "env":
-            monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "1")
-        else:
-            requested = True
-        client = _graded(FakeBaselineU64(), "cbm")
-        inner = MagicMock()
-        inner.acquire.return_value = _mock_instance(client)
-        with caplog.at_level(logging.WARNING, logger=_MANAGER_LOGGER):
-            _LockedU64Manager(inner, baseline_on_entry=requested).acquire()
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert warnings, "arming a cbm device explicitly must warn"
-        text = "\n".join(r.getMessage() for r in warnings)
-        assert "generation=cbm" in text and HOST in text, (
-            "pin the formatted field, not the bare token"
-        )
-        assert client.mismatches() == {}, "and it must still arm"
-
-    @pytest.mark.parametrize("generation", ["ultimate", "unknown"])
-    @patch("c64_test_harness.backends.unified_manager.DeviceLock")
-    def test_arming_explicitly_elsewhere_does_not_warn(
+    def test_arming_explicitly_does_not_warn_on_any_generation(
         self, MockDeviceLock: MagicMock, caplog: pytest.LogCaptureFixture,
         generation: str,
     ) -> None:
-        """Only ``cbm`` is the device-loss case; warning everywhere would
-        train the reader to ignore it."""
+        """The C64 Ultimate used to get a WARNING when armed explicitly,
+        because its default was off (#533).  It is on now, like the
+        Ultimate line, so arming it is not news."""
         MockDeviceLock.return_value = MagicMock()
         inner = MagicMock()
         inner.acquire.return_value = _mock_instance(
@@ -412,6 +394,19 @@ class TestAcquireSaysWhatItDid:
         with caplog.at_level(logging.WARNING, logger=_MANAGER_LOGGER):
             _LockedU64Manager(inner, baseline_on_entry=True).acquire()
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    @patch("c64_test_harness.backends.unified_manager.DeviceLock")
+    def test_a_cbm_default_run_logs_the_generation_that_decided_it(
+        self, MockDeviceLock: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        MockDeviceLock.return_value = MagicMock()
+        inner = MagicMock()
+        inner.acquire.return_value = _mock_instance(
+            _graded(FakeBaselineU64(), "cbm"))
+        with caplog.at_level(logging.INFO, logger=_MANAGER_LOGGER):
+            _LockedU64Manager(inner, baseline_on_entry=None).acquire()
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert "[generation=cbm]" in caplog.text and "baseline RAN" in caplog.text
 
     @patch("c64_test_harness.backends.unified_manager.DeviceLock")
     def test_a_failed_grade_does_not_block_an_explicit_opt_in(
@@ -442,7 +437,8 @@ class TestAcquireSaysWhatItDid:
     ) -> None:
         MockDeviceLock.return_value = MagicMock()
         inner = MagicMock()
-        inner.acquire.return_value = _mock_instance(_graded(FakeBaselineU64(), "cbm"))
+        inner.acquire.return_value = _mock_instance(
+            _graded(FakeBaselineU64(), "unknown"))
         with caplog.at_level(logging.INFO, logger=_MANAGER_LOGGER):
             _LockedU64Manager(inner, baseline_on_entry=None).acquire()
         assert "inherits" in caplog.text
@@ -1124,7 +1120,7 @@ class TestWiFiReasonIsOwnerTestimony:
     wireless network after a hard power cycle; the working configuration
     was saved to flash and the rejoin confirmed only by someone standing at
     the device.  That makes a reset of this store a device-loss scenario,
-    and it is the reason the cbm generation defaults off."""
+    and it is why the store stays never-touch."""
 
     def test_the_reason_is_the_measured_unreliability_not_a_caution(self) -> None:
         reason = BASELINE_NEVER_TOUCH["WiFi settings"]
@@ -1144,13 +1140,34 @@ class TestWiFiReasonIsOwnerTestimony:
                 f"reached for before"
             )
 
-    def test_the_reason_links_the_generation_default(self) -> None:
-        """The store being never-touch and the cbm default being off are
-        the same fact; if one moves the other must be re-argued."""
-        assert "BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION" in (
-            BASELINE_NEVER_TOUCH["WiFi settings"]
-        )
-        assert BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION["cbm"] is False
+    @pytest.mark.parametrize("generation", ["ultimate", "cbm"])
+    @patch("c64_test_harness.backends.unified_manager.DeviceLock")
+    def test_the_default_entry_reset_leaves_the_network_stores_alone(
+        self, MockDeviceLock: MagicMock, generation: str
+    ) -> None:
+        """Safety (#533): with the C64 Ultimate defaulting on, an acquire on
+        either line resets the covered stores and **nothing** in
+        ``BASELINE_NEVER_TOUCH`` -- no request names one, and each reads
+        byte-identical afterwards.  Fails if a never-touch store ever
+        joins the covered set (``apply_factory_baseline`` would then
+        refuse the default list, or reset the store)."""
+        MockDeviceLock.return_value = MagicMock()
+        client = _graded(FakeBaselineU64(drift={
+            "Ethernet Settings": {"Use DHCP": "Disabled"},
+            "Network Settings": {"Ultimate DMA Service": "Disabled"},
+            "WiFi settings": {"WiFi": "Disabled"},
+            **_DRIFT,
+        }), generation)
+        kept = {c: dict(client.state[c]) for c in BASELINE_NEVER_TOUCH
+                if c in client.state}
+        assert {"Ethernet Settings", "Network Settings", "WiFi settings"} <= set(kept)
+        inner = MagicMock()
+        inner.acquire.return_value = _mock_instance(client)
+        _LockedU64Manager(inner, baseline_on_entry=None).acquire()
+        assert client.mismatches() == {}, "the covered stores were reset"
+        assert not {c for _k, c in client.requests} & set(BASELINE_NEVER_TOUCH)
+        assert not {c for c, _i in client.gets} & set(BASELINE_NEVER_TOUCH)
+        assert {c: dict(client.state[c]) for c in kept} == kept
 
 
 class TestStaticAddressIsOutOfScopeForTests:

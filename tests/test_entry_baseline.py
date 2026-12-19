@@ -1140,17 +1140,18 @@ class TestOptIn:
     def test_unset_defers_to_the_generation(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The default is per generation since the C64U's WiFi link was
-        found unreliable — see ``tests/test_entry_baseline_default_on.py``
-        for the full contract.  With no generation in hand the answer is
-        the conservative one."""
+        """The default is per generation — see
+        ``tests/test_entry_baseline_default_on.py`` for the full contract.
+        With no generation in hand the answer is the conservative one."""
         monkeypatch.delenv(BASELINE_ON_ENTRY_ENV, raising=False)
         monkeypatch.delenv("C64TEST_U64_BASELINE_ON_ENTRY", raising=False)
         assert baseline_on_entry_enabled("ultimate") is True
-        assert baseline_on_entry_enabled("cbm") is False
+        assert baseline_on_entry_enabled("cbm") is True
+        assert baseline_on_entry_enabled("unknown") is False
         assert baseline_on_entry_enabled() is False
         monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "0")
         assert baseline_on_entry_enabled("ultimate") is False
+        assert baseline_on_entry_enabled("cbm") is False
 
 
 def _instance_of_generation(generation: str) -> MagicMock:

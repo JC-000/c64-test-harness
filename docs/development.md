@@ -505,11 +505,11 @@ refusal in `_build_u64_manager`; pinned by
 `tests/test_entry_baseline_default_on.py`
 `TestDefaultDoesNotSilentlyArmWithoutTheLock`). **You do not have to ask for it.** Since #285 the manager
 resolves the reset from the device's generation at `acquire()` — on for
-Ultimate-line (3.x) firmware on any hardware, off for the C64 Ultimate's 1.x
-firmware, off for an unreadable generation — so a lane on 3.x firmware gets a
-reconciled device without passing anything, and `U64_BASELINE_ON_ENTRY` is the
-override in both directions. Opting a C64U in makes the manager log a WARNING
-naming the WiFi device-loss risk at every acquire. The gate table's entry below spells out the
+Ultimate-line (3.x) firmware on any hardware, on for the C64 Ultimate's 1.x
+firmware (since #533), off for an unreadable generation — so a lane on either
+line gets a reconciled device without passing anything, and
+`U64_BASELINE_ON_ENTRY` is the override in both directions
+(`U64_BASELINE_ON_ENTRY=0` is the opt-out). The gate table's entry below spells out the
 precedence.
 
 The worked fixture, and the rest of the contract, are in the `c64-test` skill:
@@ -651,26 +651,33 @@ generation at `acquire()`**
 [#266](https://github.com/JC-000/c64-test-harness/issues/266)). With nothing
 set, `create_manager(backend="u64")` asks the device what it is
 (`DeviceCapabilities.generation`) and the answer is
-`BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION` — on for Ultimate-line (3.x) firmware, off for the
-C64 Ultimate's 1.x firmware, off for an unreadable generation. `U64_BASELINE_ON_ENTRY=1`/`=0` (or TOML
+`BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION` — on for Ultimate-line (3.x) firmware and for
+the C64 Ultimate's 1.x firmware, off for an unreadable generation. `U64_BASELINE_ON_ENTRY=1`/`=0` (or TOML
 `[u64] baseline_on_entry`; `C64TEST_U64_BASELINE_ON_ENTRY` wins when both are
 set) overrides either way, and an explicit `baseline_on_entry=` beats both. Off
 means no requests at all, and the resolved value plus what decided it is logged
 at INFO on every acquire.
 
-**Why the C64 Ultimate is the exception, deliberately and not by oversight.**
-Not `/Temp`: every request the reset makes is bodyless, so it costs no
-attachment even there. It is the link. When this was decided the device reached the bench over WiFi
-whose reconnection after a power cycle is known unreliable, with nobody present;
-since 2026-10-12 it is wired and on the owner's desk, and whether the default
-should change is [#533](https://github.com/JC-000/c64-test-harness/issues/533). Nothing in `BASELINE_NEVER_TOUCH` protects against a future edit adding a
-network store to the covered set by mistake — see the `Ethernet Settings` and
-`WiFi settings` reasons above. `U64_BASELINE_ON_ENTRY=1` opts a C64U in for
-somebody standing at the bench (the WARNING this logs is described under
-"Live tests reconcile at entry" above). An `unknown` generation — an unreadable or timed-out capability
-probe ([#262](https://github.com/JC-000/c64-test-harness/issues/262)) — resolves
-**off**: a reset must never arm on a device the harness failed to identify, and
-the C64U is exactly the device a slow probe mis-grades.
+**What the default does on a C64 Ultimate** (changed by
+[#533](https://github.com/JC-000/c64-test-harness/issues/533), owner decision
+2026-12-09: both lines start a test from the same state). At lock acquire the
+covered categories (`BASELINE_CATEGORIES`) are reset to the firmware's
+defaults in RAM, the same as on the Ultimate line; the network, WiFi, SID
+socket and clock stores are never touched (`BASELINE_NEVER_TOUCH`, enforced on
+every call, the default list included). Every request is bodyless, so there is
+no `/Temp` cost. It was off for the C64 Ultimate from #266 until then because
+the device reached the bench over WiFi. Measured once (2026-12-18, n=1, an
+official 1.2.1 image loaded volatile, over WiFi, the unmodified manager path
+with the switch on, [#533](https://github.com/JC-000/c64-test-harness/issues/533)):
+the reset ran once, 12 items off default before and none after, and the
+network, WiFi, SID socket and clock stores were byte-identical. Not measured:
+the flipped default itself on a device, a wired link, official 1.1.0. A
+lane that needs the previous lane's state preserved sets
+`U64_BASELINE_ON_ENTRY=0`. An `unknown` generation — an unreadable or
+timed-out capability probe
+([#262](https://github.com/JC-000/c64-test-harness/issues/262)) — resolves
+**off**: a reset must never arm on a device the harness failed to identify,
+and the C64U is exactly the device a slow probe mis-grades.
 `HarnessConfig.u64_baseline_on_entry` stays `None`-by-default (tri-state,
 "nobody asked") so that wiring the config through does not turn an inherited
 default into an explicit request.

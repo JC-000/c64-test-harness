@@ -14,8 +14,8 @@ request the module-scoped ``speed_baseline`` fixture.
 **Known state on entry, not on exit (#276).** ``speed_baseline``
 reconciles the device when it starts, through the merged entry-baseline
 mechanism: ``resolve_baseline_on_entry`` for the device's generation, then
-``apply_factory_baseline`` -- on by default for the Ultimate line (U64E),
-off for the C64 Ultimate and for a device that cannot be identified.  This
+``apply_factory_baseline`` -- on by default for the Ultimate line and the
+C64 Ultimate (#533), off for a device that cannot be identified.  This
 module is stricter than the manager in one respect: it **never** resets a
 device that is not graded ``ultimate``, not even when
 ``U64_BASELINE_ON_ENTRY=1`` asks, because ``apply_factory_baseline`` has no
