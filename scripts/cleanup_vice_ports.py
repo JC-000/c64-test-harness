@@ -22,6 +22,8 @@ for rationale.
 Usage:
     python3 scripts/cleanup_vice_ports.py --range 6511:6531,6560:6580
     python3 scripts/cleanup_vice_ports.py --range 6511:6531 --dry-run
+    <venv python> scripts/cleanup_vice_ports.py --sweep-rc-files   # as yourself, not sudo;
+        # needs the harness importable, e.g. ~/.local/share/c64-test-harness/venv/bin/python
     python3 scripts/cleanup_vice_ports.py --help
 
 Exit codes:
@@ -31,6 +33,12 @@ Exit codes:
     3 -- listener(s) found in range but /proc/<pid>/comm could not be
          read for ANY of them (insufficient privileges to verify the
          process is x64sc). Re-run with sudo.
+
+Exit codes of --sweep-rc-files (it replaces the port scan):
+    0 -- done (possibly nothing to remove)
+    4 -- refused: running as root
+    5 -- could not run: the temp directory could not be opened, or the
+         harness could not be imported
 
 Running unprivileged:
     On Linux systems where x64sc has file capabilities (cap_net_admin,
@@ -463,7 +471,34 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only print errors and the final summary",
     )
+    parser.add_argument(
+        "--sweep-rc-files",
+        action="store_true",
+        help=(
+            "Instead of the port scan, remove stale vice_eth_*.rc files left "
+            "in the temp directory by a launcher that died without stop() "
+            "(#636). Run as yourself, never with sudo."
+        ),
+    )
     args = parser.parse_args(argv)
+
+    if args.sweep_rc_files:
+        try:
+            from c64_test_harness.backends.vice_lifecycle import (
+                sweep_stale_vice_rc_files,
+            )
+
+            removed = sweep_stale_vice_rc_files()
+        except PermissionError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 4
+        except (OSError, ImportError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 5
+        for path in removed:
+            print(f"removed {path}")
+        print(f"{len(removed)} stale rc file(s) removed")
+        return 0
 
     try:
         ranges = parse_ranges(args.range_spec)
