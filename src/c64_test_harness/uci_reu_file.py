@@ -499,7 +499,6 @@ REU_EXTRACT_DIR = "c64h-reu"
 
 _ITEM_CARTRIDGE_PREFERENCE = "Cartridge Preference"
 _ITEM_COMMAND_INTERFACE = "Command Interface"
-_ZP_CURLIN_HI = 0x3A          # $FF while BASIC is in direct mode
 _ZP_CURSOR_ROW = 0xD6
 _SCREEN_PAGE = 0x0288         # high byte of the screen RAM address
 _READY = bytes([18, 5, 1, 4, 25, 46])      # "READY." in screen codes
@@ -522,14 +521,14 @@ def _basic_prompt_problem(transport: C64Transport) -> str | None:
     The UCI routine is typed in as a ``SYS`` (SHIFT+RETURN first, so text on
     the cursor line does not matter), so a running program would get
     keystrokes it did not ask for and the routine would never run. This is a
-    best-effort look, **not proof**: BASIC must be in direct mode (``$3A`` =
-    ``$FF``) and the nearest non-blank screen line above the cursor must
-    start with ``READY.``. A machine-code program that left both in place
-    passes. It costs four small memory reads, each of which stops the 6510
-    for a moment (#573: not during IEC I/O).
+    best-effort look, **not proof**: the nearest non-blank screen line above
+    the cursor must start with ``READY.``. A program that is running with
+    ``READY.`` still above its cursor passes (BASIC's direct-mode flag,
+    ``$3A``, is not usable: it reads ``$00`` after a reset until a first
+    direct command, measured on an Ultimate 64 Elite). It costs three small
+    memory reads, each of which stops the 6510 for a moment (#573: not
+    during IEC I/O).
     """
-    if transport.read_memory(_ZP_CURLIN_HI, 1)[0] != 0xFF:
-        return "BASIC is not in direct mode ($3A is not $FF): a program is running"
     page = transport.read_memory(_SCREEN_PAGE, 1)[0]
     row = transport.read_memory(_ZP_CURSOR_ROW, 1)[0]
     if not 1 <= row <= 24 or not 1 <= page <= 0xFC:
@@ -633,7 +632,7 @@ def extract_reu_via_file(
     enabled (not enabled here); the REU enabled, ``REU Preload Offset`` at
     ``0 KB`` and ``REU Size`` equal to *size_bytes*; ``Cartridge Preference``
     not ``External``; a BASIC prompt (:func:`_basic_prompt_problem`, best
-    effort); FTP File Service answering (not enabled here); a writable
+    effort: ``READY.`` above the cursor on the screen); FTP File Service answering (not enabled here); a writable
     volume other than ``/Temp`` and ``/Flash``. The work directory
     ``/<volume>/`` :data:`REU_EXTRACT_DIR` is created if missing and removed
     again only if this call created it and it is empty; the file name is

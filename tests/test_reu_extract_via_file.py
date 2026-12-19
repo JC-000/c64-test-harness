@@ -50,7 +50,7 @@ WORST_UCI = {
 
 def _prompt(dev, row: int = 3) -> None:
     """BASIC direct mode with ``READY.`` on the line above the cursor."""
-    dev.mem[0x3A] = 0xFF
+    dev.mem[0x3A] = 0x00          # as after a reset: not $FF (measured)
     dev.mem[0x288] = 0x04
     dev.mem[0xD6] = row
     dev.mem[0x400:0x400 + 1000] = bytes([0x20]) * 1000
@@ -193,7 +193,7 @@ def _external(fx, dev, transport, held):
     dev.config["Cartridge Preference"] = "External"
 
 def _not_at_prompt(fx, dev, transport, held):
-    dev.mem[0x3A] = 0x05            # a BASIC program is running
+    dev.mem[0xD6] = 30              # a cursor row no screen has, with READY. still on row 2
 
 def _no_ready(fx, dev, transport, held):
     dev.mem[0x400:0x400 + 40] = bytes([0x20]) * 40
