@@ -325,7 +325,8 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
         "covered set now that the entry baseline runs on the cbm generation "
         "by default (#533; measured n=1 on official 1.2.1 over WiFi: the "
         "store was byte-identical after the entry reset).  Read from the 3.15 "
-        "source; on the 1.x line, and on U64 == 2, the radio "
+        "source, and for the 1.x line from network_esp32.cc, where on "
+        "U64 == 2 the radio "
         "on/off inside that effectuate is commented out, so what a reset "
         "does to a live C64U WiFi link is unmeasured and must stay that way"
     ),

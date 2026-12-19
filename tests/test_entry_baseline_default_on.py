@@ -30,7 +30,6 @@ from __future__ import annotations
 import ast
 import json
 import logging
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -59,7 +58,6 @@ from test_entry_baseline import (  # noqa: E402  (same-directory test helper)
     _FACTORY,
     FakeBaselineU64,
     HOST,
-    _instance_of_generation,
     _decode_category,
     _mock_instance,
 )
