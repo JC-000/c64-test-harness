@@ -8,6 +8,7 @@ concurrent emulator instances.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import socket
 import threading
@@ -198,6 +199,16 @@ class ViceInstanceManager:
             with mgr.instance() as inst:
                 transport = inst.transport
                 ...
+
+    Every ``ViceConfig`` field is forwarded to each instance unchanged
+    except ``port`` and ``text_monitor_port`` (allocated per instance).
+    That includes ``run_as_root`` (the elevation plan is made per launch)
+    and the file-valued fields ``sound_record_file``, ``soundarg``,
+    ``exit_screenshot`` and ``event_snapshot_dir``.  Those paths are NOT
+    made unique: with more than one instance, a shared path is written by
+    all of them, so a file-path field is safe only when the manager runs a
+    single instance; leave such fields unset when running instances in
+    parallel.
     """
 
     def __init__(
@@ -355,34 +366,19 @@ class ViceInstanceManager:
     ) -> ViceInstance:
         """Launch VICE on *port* and connect the binary transport."""
         text_port_lock: PortLock | None = None
-        cfg = ViceConfig(
-            executable=self._base_config.executable,
-            prg_path=self._base_config.prg_path,
+        # Derive from the caller's config so every field reaches the
+        # instance, including ones added later (#630).  The manager
+        # overrides only what it owns: the allocated ports, and a private
+        # copy of ``extra_args`` so a launch cannot mutate the caller's
+        # list.  Path-valued fields (``sound_record_file``,
+        # ``exit_screenshot``, ``event_snapshot_dir``, ``soundarg``) are
+        # forwarded as given, so with several instances a shared path is
+        # the caller's responsibility; see the class docstring.
+        cfg = dataclasses.replace(
+            self._base_config,
             port=port,
             text_monitor_port=text_monitor_port,
-            warp=self._base_config.warp,
-            ntsc=self._base_config.ntsc,
-            sound=self._base_config.sound,
-            monitor=self._base_config.monitor,
-            console=self._base_config.console,
-            minimize=self._base_config.minimize,
             extra_args=list(self._base_config.extra_args),
-            joyport_io_simulation=self._base_config.joyport_io_simulation,
-            disk_image=self._base_config.disk_image,
-            drive_unit=self._base_config.drive_unit,
-            sounddev=self._base_config.sounddev,
-            soundarg=self._base_config.soundarg,
-            soundrate=self._base_config.soundrate,
-            soundoutput=self._base_config.soundoutput,
-            limit_cycles=self._base_config.limit_cycles,
-            env=self._base_config.env,
-            ethernet=self._base_config.ethernet,
-            ethernet_executable=self._base_config.ethernet_executable,
-            ethernet_mode=self._base_config.ethernet_mode,
-            ethernet_interface=self._base_config.ethernet_interface,
-            ethernet_driver=self._base_config.ethernet_driver,
-            ethernet_base=self._base_config.ethernet_base,
-            ethernet_mac=self._base_config.ethernet_mac,
         )
         proc = ViceProcess(cfg)
 

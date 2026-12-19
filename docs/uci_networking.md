@@ -436,10 +436,14 @@ fills its 896-byte reply buffer exactly and the interface never reports it
 drained (`network_target.cc` `> CMD_MAX_REPLY_LEN-2`, `command_protocol.vhd`;
 source-read). So the helper raises `ValueError` before any write for
 `max_len` above 893 when the grade rules #802 out or is missing, and for
-`max_len` = 894 when it cannot tell, which is every 3.15 build (#802 is in the
-public v3.15 but not in the release-candidate commit that began the line,
-and both report `"3.15"`, so `uci_socket_read_multiblock` grades `None`; only an override of
-`True` allows 894). 895 and up stay allowed there: a 3.15 build without #802
+`max_len` = 894 when it cannot tell, which is a build reporting the bare `"3.15"`
+(#802 is in the public v3.15 but not in the release-candidate commit that began
+the line, and both report `"3.15"`, so `uci_socket_read_multiblock` grades `None`).
+A build reporting `"3.15a"` or later grades `True` (the string was bumped after
+#802, dddd29b2; #644) and takes 894. On a `None` grade an override of `True` allows
+894, and so does a read above 893 that came back whole (the helper records `True`
+in the client's grade, and `False` on the `82` refusal below). 895 and up stay
+allowed on `None`: a 3.15 build without #802
 refuses them with `82,PARAMETER(S) OUT OF RANGE`, and the helper returns
 `b""` with a WARNING naming that status. With
 `turbo_safe=True` the timeout grows by 6 ms per requested byte (two ~2.5 ms
@@ -448,7 +452,7 @@ fences per byte at 1 MHz). The multi-block routine is 234 bytes plain and
 attachment.
 Evidence grade: firmware source (bce4535e) and the interpreter model in
 `tests/test_uci_socket_read_multiblock.py`; the device check is
-`tests/test_u64_capabilities_live.py::TestSocketReadCeiling` (U64E only).
+`tests/test_u64_capabilities_live.py::TestSocketReadCeiling` (an Ultimate 64 Elite; since #644 its fixture enables `Command Interface` in RAM under `U64_ALLOW_MUTATE` and restores it).
 
 ## Cost on leak-prone firmware: zero attachments through the transport
 

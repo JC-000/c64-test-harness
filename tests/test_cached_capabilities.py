@@ -327,7 +327,8 @@ def test_the_in_client_scan_ignores_stores_accessors_and_prose(body):
 
 
 # ------------------------------------------------ readmem zero-length probe
-_V315 = b'{"firmware_version": "3.15a", "product": "Ultimate 64-II"}'
+# The bare "3.15" string: the one grade the version cannot settle (#644).
+_V315 = b'{"firmware_version": "3.15", "product": "Ultimate 64-II"}'
 _V110 = b'{"firmware_version": "1.1.0", "product": "C64 Ultimate"}'
 
 
@@ -445,3 +446,25 @@ def test_a_reprobe_during_the_request_is_not_overwritten():
     cached = client.cached_capabilities
     assert cached.product == "Reprobed"  # the re-probed grade survived
     assert cached.readmem_rejects_zero_length is True
+
+
+def test_record_capability_stores_and_guards():
+    client, _seen, urlopen = _probe_client((200, b""))
+    with patch("urllib.request.urlopen", urlopen):
+        client.capabilities
+    assert client.record_capability("uci_socket_read_multiblock", True) is True
+    assert client.cached_capabilities.uci_socket_read_multiblock is True
+    with pytest.raises(ValueError):
+        client.record_capability("writemem_post_safe", True)
+    for bad in (None, 1, "no"):
+        with pytest.raises(TypeError):
+            client.record_capability("uci_socket_read_multiblock", bad)
+    assert client.cached_capabilities.uci_socket_read_multiblock is True
+
+
+def test_record_capability_leaves_an_unknown_grade_alone():
+    client, _seen, urlopen = _probe_client((200, b""), info_body=None)
+    with patch("urllib.request.urlopen", urlopen):
+        client.capabilities
+    assert client.record_capability("uci_socket_read_multiblock", True) is False
+    assert client.cached_capabilities.uci_socket_read_multiblock is not True

@@ -669,7 +669,7 @@ the transport's `MemoryPolicy` has `$033C-$03FB` reserved, so a
 is sent. The previous policy comes back on exit. `tape_load_and_verify` uses
 it. It only adds a reserved region; nothing is allowed that was refused
 before, and the tape helpers never pass `override=`. If your policy refuses
-the helper's own writes (the cleared load area, `$AE/$AF`), the call stops
+the helper's own writes (the cleared load area, `$AE/$AF`, which is a `HARNESS_SCRATCH` entry), the call stops
 before `LOAD` is typed. Declare that area safe or clear it yourself.
 
 It cannot stop a write that bypasses the transport: `liveness_probe` and

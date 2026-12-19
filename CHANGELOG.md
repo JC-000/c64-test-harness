@@ -47,6 +47,50 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     output unchanged); a fake or override of it with an explicit signature must
     accept `clean_line`, which `run_prg`'s 404 fallback now passes. The package
     root also exports `type_command` and `SHIFT_RETURN`.
+
+- **`HARNESS_SCRATCH` registers `$00AE-$00AF` (#634).**
+  - *What changed:* `tape_load_and_verify` zeroes the KERNAL end pointer
+    (EAL) from the host, an address the registry omitted. It is now an
+    entry owned by `backends.ultimate64_tape.tape_load_and_verify`, non-transient
+    (the prior value is not written back and no reset follows to wipe it).
+  - *Who is affected:* `MemoryArbiter` with an explicit zero-page `window=`
+    no longer returns `$AE/$AF` (`is_free` is False there); `MemoryPolicy.from_prg`
+    now warns for a PRG whose load image covers them. The default window starts
+    at `$0200`, so default allocations are unchanged. Code that enumerates
+    `HARNESS_SCRATCH` sees one more entry.
+
+- **`headless_sid_config(base=...)` keeps every field of `base` (#630).**
+  It copied a subset and silently reset the rest (`limit_cycles`,
+  `joyport_io_simulation`, the `ethernet*` fields, `event_*`, `seed`,
+  `sound_record_*`, `exit_screenshot`, `run_as_root`). It now uses
+  `dataclasses.replace`, overriding only `sound`, `sounddev`, `soundarg`,
+  `soundrate`, `soundoutput`, `soundvolume` and a copy of `extra_args`. Callers
+  that passed a `base` carrying any of those fields now get them. A `base` with
+  `ethernet=True` now launches the cartridge in the SID run and may elevate or be
+  refused (see `run_as_root`). With `silent=True` a `base` that sets
+  `sound_record_driver` or `sound_record_file` now raises `ValueError` (the
+  recording would be silence); pass `silent=False` or drop those fields.
+- **`ViceInstanceManager` forwards every `ViceConfig` field to its instances (#630).**
+  - *What changed:* `_start_instance` rebuilt the config field by field and
+    dropped ten: `load_user_config`, `soundvolume`, `event_snapshot_mode`,
+    `event_snapshot_dir`, `event_image_include`, `seed`, `sound_record_driver`,
+    `sound_record_file`, `exit_screenshot` and `run_as_root`. It now uses
+    `dataclasses.replace` on the caller's config, overriding only `port`,
+    `text_monitor_port` and a private copy of `extra_args`, so a field added
+    later cannot be dropped.
+  - *Who is affected:* callers who set any of those ten on a config passed to
+    `ViceInstanceManager` or `UnifiedManager(vice_config=...)`: they were silently
+    ignored before and now take effect (for example
+    `headless_sid_config(silent=True)`'s `-soundvolume 0`). File-valued fields are
+    forwarded as given and are not made unique per instance, so several instances
+    sharing one path overwrite each other.
+  - *What to do:* a file-path field is safe only when the manager runs a single
+    instance; leave those fields unset when running instances in parallel.
+  - *A run that works today can change:* `run_as_root=False` with ethernet on
+    stock VICE used to launch elevated (the flag was dropped) and now raises
+    `ViceElevationRequiredError`; `run_as_root=True` without ethernet now goes
+    through `sudo -n`, or raises `ViceElevationRequiredError` before launch when
+    sudo is not authorised for that binary; `load_user_config=True` now reads the user's vicerc.
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError` on firmware whose input route has no mouse events (#605).**
   - *What changed:* a batch holding a mouse event that the device refuses with
     HTTP 400, saying the event `kind` must be one of kinds that do not include
@@ -106,10 +150,28 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     based on upstream master: HTTP 400 `Invalid length` (n=1 per device, 2026-12-14/15,
     unpaired; not repeated). An unknown grade (`firmware_version` `None`) is not
     written onto: the value is returned uncached.
-  - *Who is affected:* nobody by default; no grade changes unless the method is called.
-    `uci_socket_read_multiblock` and `uci_sockets_close_on_reset` stay `None` on every
-    Ultimate 3.15+ grade (the version string cannot tell, and their probes need the
-    Command Interface), settable by `overrides=` as before.
+  - *Who is affected:* callers of the new method only. (The version boundary added
+    for #644, below, now grades these fields from the string.)
+
+- **Three capabilities grade from the version string's letter and from behaviour (#644).**
+  - *What changed:* `uci_socket_read_multiblock`, `uci_sockets_close_on_reset` and
+    `readmem_rejects_zero_length` were `None` on every Ultimate 3.15+ string. Upstream
+    bumped the string to `3.15a` (dddd29b2) after all three landed (#760, #802, #808;
+    each an ancestor of the public `v3.15` and `v3.15a` tags), so `from_info` now grades
+    `True` for `3.15a` and later letters and for 3.16 and up. The bare `3.15` stays
+    `None`: the release candidate that began the line (without the work) and the public
+    `v3.15` tag (with it) both report it. On that `None`, `uci_socket_read` now records
+    the answer in the client's cached grade after its first read above one block: a whole
+    reply longer than 893 bytes sets `True`, `82,PARAMETER(S) OUT OF RANGE` sets `False`
+    (new `Ultimate64Client.record_capability()`, restricted to those three names). A fork
+    that bumps its string to `3.15a` without the work would be graded wrongly; use
+    `overrides=`.
+  - *Who is affected:* `uci_socket_read(max_len=894)` is no longer refused on a `3.15a`
+    device (it was refused on every 3.15 grade); on the bare `3.15` it is still refused
+    until a read above 893 has returned whole. A wrong `True` would let a read of 894
+    reach a build without #802, where the 896-byte reply buffer fills exactly, is never
+    reported drained, and the routine spins until the timeout reset (source-read only, `network_target.cc` and `command_protocol.vhd`; never measured, and what the device does after that reset is unmeasured). Code that expected
+    `None` from these fields on a `3.15a` device now sees `True`.
 
 - **`extract_reu_contents` raises `REUExtractUnstableError` on a staging window that changes during the extract (hardware).**
   - *What changed:* on a transport that does not halt the CPU on access
@@ -430,6 +492,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `docs/development.md` § "Live test gates".
 
 ### Additions
+
+- **New `sweep_stale_vice_rc_files()` and `cleanup_vice_ports.py --sweep-rc-files` remove rc files a killed launcher left behind (#636).**
+  - *What changed:* `ViceProcess` writes its ethernet rc file under the user's temp directory (on macOS `/var/folders/.../T/`), while the root bridge scripts sweep only `/tmp`, so a launcher killed before `stop()` (the watchdog does not remove the file) left it for good. The scripts are unchanged, because root must not delete by path in a user-owned directory. The new user-side function (in `backends/vice_lifecycle.py`) and the opt-in CLI flag remove leftovers: regular files named `vice_eth_*.rc`, owned by the caller, at least 60 s old, not named on any running process's command line; it refuses to run as root and deletes nothing when the process listing fails or is empty.
+  - *Who is affected:* nobody unless they call it (exit codes 4 and 5 of the flag are new); nothing runs it automatically.
 
 - `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. Not measured on C64 Ultimate hardware yet.
 - **Mouse events on the firmware input route** (issue #605,

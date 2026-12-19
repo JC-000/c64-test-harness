@@ -171,7 +171,11 @@ class PrgFile:
         reads complete. Clear it first (``transport.write_memory(0xAE,
         b"\\x00\\x00")``, a two-byte write) and a LOAD that never ran reads
         short, except for a file that ends at ``$FFFF``, whose complete
-        pointer is ``$0000``.
+        pointer is ``$0000``. ``$00AE-$00AF`` is registered in
+        ``HARNESS_SCRATCH`` (owner ``tape_load_and_verify``, which does this
+        clear itself). That matters for a :class:`~.memory_arbiter.MemoryArbiter`
+        with an explicit zero-page ``window=`` (the default window starts at
+        ``$0200``) and for the ``MemoryPolicy.from_prg`` overlap warning.
 
         This makes one read for EAL, one for ST and one per 128 bytes of
         payload (chunked above 256 bytes, :func:`~.memory.read_bytes`). Do not

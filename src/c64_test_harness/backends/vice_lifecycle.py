@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import atexit
 import logging
+import dataclasses
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -43,6 +45,87 @@ if TYPE_CHECKING:
 
 
 _log = logging.getLogger(__name__)
+
+
+def sweep_stale_vice_rc_files(
+    directory: str | os.PathLike[str] | None = None,
+    *,
+    min_age: float = 60.0,
+    process_args: str | None = None,
+) -> list[str]:
+    """Remove ``vice_eth_*.rc`` files a launcher left behind (#636).
+
+    ``ViceProcess.stop()`` deletes its own rc file; a launcher killed
+    without running ``stop()`` leaves it (the watchdog only signals x64sc).
+    This runs as the invoking user, never root, and only in *directory*
+    (default ``tempfile.gettempdir()``, where ``ViceProcess`` writes).
+    It opens the directory once and works relative to that descriptor, so a
+    swapped path component cannot redirect it.  A file is removed only if it
+    is a regular file (not a symlink) owned by the current uid, at least
+    *min_age* seconds old (covers the gap between ``mkstemp`` and the x64sc
+    exec), and not named on the command line of any running process.  If the
+    process listing fails or is empty, nothing is removed.  *process_args*
+    replaces the ``ps`` listing (tests).  Returns the removed paths.
+    """
+    import stat as _stat
+
+    if os.geteuid() == 0:
+        raise PermissionError(
+            "sweep_stale_vice_rc_files must run as the invoking user, not root"
+        )
+    if directory is not None:
+        base = os.fspath(directory)  # an explicit directory stays strict
+    else:
+        # gettempdir() may be a symlink (/tmp on macOS), which O_NOFOLLOW refuses.
+        base = os.path.realpath(tempfile.gettempdir())
+    dfd = os.open(base, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW)
+    removed: list[str] = []
+    try:
+        names = []
+        with os.scandir(dfd) as it:
+            for entry in it:
+                n = entry.name
+                if n.startswith("vice_eth_") and n.endswith(".rc"):
+                    names.append(n)
+        if not names:
+            return removed
+        if process_args is None:
+            try:
+                out = subprocess.run(
+                    ["ps", "-axww", "-o", "args="],
+                    capture_output=True, text=True, timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return removed
+            if out.returncode != 0:
+                return removed
+            process_args = out.stdout
+        if not process_args.strip():
+            return removed  # cannot see processes: fail closed
+        now = time.time()
+        for n in names:
+            path = os.path.join(base, n)
+            try:
+                st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                continue
+            if not _stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                continue
+            if now - st.st_mtime < min_age:
+                continue
+            # Match the file name as the last component of a token, so the
+            # spelling of the directory (symlink, relative, "..") is moot.
+            if re.search(rf"(?:^|[\s=/]){re.escape(n)}(?!\S)", process_args, re.M):
+                continue
+            try:
+                os.unlink(n, dir_fd=dfd)
+            except OSError:
+                continue
+            removed.append(path)
+            _log.info("removed stale VICE rc file %s", path)
+    finally:
+        os.close(dfd)
+    return removed
 
 _IS_MACOS = platform.system() == "Darwin"
 
@@ -1053,9 +1136,12 @@ def headless_sid_config(
 
     :param wav_path: Where the drained audio goes.  ``None`` allocates a
         file in the system temp directory; the caller owns it.
-    :param base: Optional config to inherit ``executable``, ``prg_path``,
-        ``port``, ``ntsc``, ``monitor``, ``console`` and ``extra_args``
-        from.
+    :param base: Optional config to start from.  Every field is kept
+        except the sound ones this function sets (``sound``, ``sounddev``,
+        ``soundarg``, ``soundrate``, ``soundoutput``, ``soundvolume``);
+        ``extra_args`` is copied.  With ``silent=True`` a base that sets
+        ``sound_record_driver`` or ``sound_record_file`` raises
+        ``ValueError`` (the recording would be silence).
     :param silent: Pass ``-soundvolume 0``.  Safe for register reads,
         and it stops warped runs screeching.  Set False when the WAV
         contents matter.
@@ -1064,30 +1150,26 @@ def headless_sid_config(
     :returns: A new :class:`ViceConfig`.
     """
     src = base or ViceConfig()
+    if silent and (
+        src.sound_record_driver is not None or src.sound_record_file is not None
+    ):
+        raise ValueError(
+            "headless_sid_config(silent=True) with a base that sets "
+            "sound_record_driver / sound_record_file would record silence "
+            "(-soundvolume 0); pass silent=False or drop the recording fields"
+        )
     if wav_path is None:
         fd, wav_path = tempfile.mkstemp(prefix="c64-sid-", suffix=".wav")
         os.close(fd)
-    return ViceConfig(
-        executable=src.executable,
-        prg_path=src.prg_path,
-        port=src.port,
-        text_monitor_port=src.text_monitor_port,
-        warp=src.warp,
-        ntsc=src.ntsc,
+    return dataclasses.replace(
+        src,
         sound=True,
-        monitor=src.monitor,
-        console=src.console,
-        minimize=src.minimize,
-        load_user_config=src.load_user_config,
         extra_args=list(src.extra_args),
-        disk_image=src.disk_image,
-        drive_unit=src.drive_unit,
         sounddev="wav",
         soundarg=str(wav_path),
         soundrate=soundrate,
         soundoutput=soundoutput,
         soundvolume=0 if silent else None,
-        env=src.env,
     )
 
 

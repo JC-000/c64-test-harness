@@ -414,6 +414,18 @@ class TestHarnessScratchOverlap:
         assert len(p.reserved_regions) == 1
         assert p.safe_regions == ()
 
+    def test_from_prg_warns_when_load_span_hits_tape_end_pointer(
+        self, tmp_path: Path
+    ) -> None:
+        # #634: $00AE-$00AF is written by tape_load_and_verify.
+        prg_path = tmp_path / "onae.prg"
+        prg_path.write_bytes(b"\xa8\x00" + b"\x00" * 0x10)  # $00A8-$00B7
+        with pytest.warns(UserWarning, match="harness scratch") as rec:
+            MemoryPolicy.from_prg(prg_path)
+        msg = str(rec[0].message)
+        assert "tape_load_and_verify" in msg
+        assert "$00AE-$00AF" in msg
+
     def test_overlaps_lists_region_pairs(self, tmp_path: Path) -> None:
         prg_path = tmp_path / "onscratch.prg"
         prg_path.write_bytes(b"\x30\x03" + b"\x00" * 0x20)

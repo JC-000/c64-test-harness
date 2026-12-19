@@ -116,7 +116,7 @@ Both platforms ship a standalone sudo cleanup script
 (`scripts/cleanup-bridge-feth-macos.sh`, `scripts/cleanup-bridge-networking.sh`)
 that calls `scripts/cleanup_vice_ports.py --range 6511:6531,6560:6580`
 for the scoped VICE-kill step, then removes interfaces and stale
-stale `/tmp/vice_eth_*.rc` files (the harness's own live under `$TMPDIR`).
+stale `/tmp/vice_eth_*.rc` files. Where the temp directory is not `/tmp` (as on macOS) the root scripts do not touch the harness's own rc files; on Linux with `TMPDIR` unset they remove `/tmp/vice_eth_*.rc` for every owner. `ViceProcess` writes them with `tempfile.mkstemp` under the user's `$TMPDIR` (a per-user `/var/folders/.../T/` on macOS), and root must not delete by path in a directory the user owns. `ViceProcess.stop()` removes its own file. A launcher killed without `stop()` leaves it (the watchdog in `backends/vice_watchdog.py` only signals x64sc and does not remove it); run `~/.local/share/c64-test-harness/venv/bin/python scripts/cleanup_vice_ports.py --sweep-rc-files` as yourself (never with sudo; it refuses root, exit 4) to remove such leftovers. The sweep, `sweep_stale_vice_rc_files` in `backends/vice_lifecycle.py`, removes only regular files owned by you that are at least 60 s old, works relative to one open directory descriptor, keeps any file a running process names on its command line, and deletes nothing if the process listing fails or is empty. The `vice_eth_` prefix is shared by anything using this harness under the same user, so the sweep removes any such file you own that is older than 60 s and not named by a running process.
 
 `scripts/cleanup_vice_ports.py` is the port-range-scoped VICE killer:
 
