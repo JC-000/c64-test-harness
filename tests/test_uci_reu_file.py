@@ -42,7 +42,7 @@ from test_ultimate64_storage import _FakeFTP, _FakeFTPServer
 CAT = "C64 and Cartridge Settings"
 IMAGE = "REU Preload Image"
 ENTRY_IMAGE = "/Usb0/preload.reu"
-SIZES = {"128 KB": 0x20000, "256 KB": 0x40000, "512 KB": 0x80000}
+SIZES = {"128 KB": 0x20000, "256 KB": 0x40000, "512 KB": 0x80000, "16 MB": 1 << 24}
 OFFSETS = {"0 KB": 0, "128 KB": 0x20000, "256 KB": 0x40000}
 DIR = "/USB1/h607"
 PATH = DIR + "/a.reu"            # 16 characters

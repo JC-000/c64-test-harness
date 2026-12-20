@@ -391,7 +391,7 @@ def test_reuwrite_byte_fidelity(client: Ultimate64Client) -> None:
                 )
             raise
 
-        readback = extract_reu_contents(transport, size, settle=0.1)
+        readback = extract_reu_contents(transport, size, settle=0.1, method="staging")
 
         assert len(readback) == size
         if readback != pattern:

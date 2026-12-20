@@ -181,6 +181,11 @@ _TEMPLATE_PATH = Path(__file__).with_name("_vsf_template.vsf")
 
 #: Staging window for REU extract: 32 KB at $0800-$87FF (see
 #: docs/snapshot_interop.md "Memory-safety contracts").
+_REU_EXTRACT_METHODS = ("auto", "file", "staging")
+#: One REC transfer must not cross a 512 KB line of the REU: measured on an
+#: Ultimate 64 Elite and on C64 Ultimate hardware (#607), the part past the
+#: line lands 512 KB lower instead of in the next bank.
+_REC_LINE = 512 * 1024
 _REU_STAGING_BASE = 0x0800
 _REU_STAGING_SIZE = 0x8000
 
@@ -541,6 +546,7 @@ def extract_snapshot(
     reu_size_bytes: int | None = None,
     reu_settle: float = 0.05,
     reu_check_stable: bool = True,
+    reu_method: str = "auto",
 ) -> Snapshot:
     """Read RAM + CPU port out of any ``C64Transport``-conforming backend.
 
@@ -565,6 +571,8 @@ def extract_snapshot(
     extract; *reu_check_stable* is forwarded as its ``check_stable`` (on
     hardware the extract raises :class:`REUExtractUnstableError` when the
     staging window changes between two reads; ``False`` accepts the risk).
+    *reu_method* is forwarded as ``method`` (``"auto"``, ``"file"`` or
+    ``"staging"``); see :func:`extract_reu_contents`.
     """
     ram = transport.read_memory(0x0000, 65536)
     if len(ram) != 65536:
@@ -577,7 +585,7 @@ def extract_snapshot(
             reu_size_bytes = _detect_reu_size(transport)
         reu_contents = extract_reu_contents(
             transport, reu_size_bytes, settle=reu_settle,
-            check_stable=reu_check_stable,
+            check_stable=reu_check_stable, method=reu_method,
         )
     # CPU port registers are at $00 (direction) and $01 (data) — already
     # included in the RAM read, but we mirror them into the dedicated
@@ -683,8 +691,40 @@ def extract_reu_contents(
     settle: float = 0.05,
     pause: bool = False,
     check_stable: bool = True,
+    method: str = "auto",
+    file_timeout: float | None = None,
 ) -> bytes:
-    """Read *size_bytes* of REU expansion memory via the staging window.
+    """Read *size_bytes* of REU expansion memory.
+
+    **Method (*method*).** ``"auto"`` (the default): on an Ultimate hardware
+    transport and a REU of at least 512 KB
+    (``uci_reu_file.REU_FILE_AUTO_MIN_BYTES``; below that ``auto`` stages
+    without reading the device, because staging was measured faster at
+    128 KB) use the file path (:func:`~c64_test_harness.uci_reu_file.extract_reu_via_file`:
+    the firmware saves the REU to a file on the device's storage and the
+    file is fetched) when its prerequisites hold, and otherwise the staging
+    window below exactly as before, logging at INFO which one ran and, on a
+    fallback, which prerequisite failed. ``"file"`` requires the file path
+    and raises :class:`~c64_test_harness.uci_reu_file.REUFileUnavailableError`
+    (``.prerequisite``) when one does not hold, at any size. ``"staging"`` always uses the
+    staging window, which is the way to get the pre-0.16 behaviour. Any
+    other transport (VICE, fakes) has no file path and always stages. The
+    file path needs a BASIC prompt on a running machine, the Command
+    Interface already enabled (``auto`` never enables it, so a device
+    acquired with the entry baseline on stages until the caller does), FTP
+    File Service enabled, a writable volume and a ``MemoryPolicy`` that
+    accepts the routine's writes; it leaves the device configuration, files
+    and directories as found, and does not use the staging window or park
+    the CPU. **It does overwrite ``$C000-$C3FF`` (not restored), use the
+    keyboard buffer and type a ``SYS`` line on the screen. If the machine
+    is not at a prompt and the checks miss it, the call times out and the
+    6510 is reset.** Timings and the checks' limits: docs/snapshot_interop.md.
+    *file_timeout* bounds the
+    firmware's command on that path (default scaled with the size). The rest
+    of this docstring describes the staging window. *settle*, *pause* and
+    *check_stable* only apply there.
+
+    **Staging window.**
 
     Neither U64 generation exposes a REST endpoint for REU readback (the
     upstream request, GideonZ/1541ultimate#697, is still open; its thread
@@ -785,7 +825,56 @@ def extract_reu_contents(
         raise ValueError(
             f"size_bytes must be 1..{_REU_MAX_BYTES}, got {size_bytes}"
         )
+    if method not in _REU_EXTRACT_METHODS:
+        raise ValueError(
+            f"method must be one of {_REU_EXTRACT_METHODS}, got {method!r}"
+        )
 
+    from .uci_reu_file import REU_FILE_AUTO_MIN_BYTES
+
+    if method == "auto" and size_bytes < REU_FILE_AUTO_MIN_BYTES:
+        # Checked first: it reads nothing from the device and writes nothing.
+        _log.info(
+            "extract_reu_contents: staging window used; the file path is not "
+            "tried below %d bytes (reu-size-below-threshold), staging is faster "
+            "there", REU_FILE_AUTO_MIN_BYTES)
+    elif method != "staging":
+        from .uci_reu_file import (
+            REUFileUnavailableError,
+            extract_reu_via_file,
+        )
+
+        try:
+            data = extract_reu_via_file(
+                transport, size_bytes, timeout=file_timeout
+            )
+        except REUFileUnavailableError as exc:
+            if method == "file":
+                raise
+            _log.info(
+                "extract_reu_contents: staging window used; the file path "
+                "is unavailable (%s): %s", exc.prerequisite, exc,
+            )
+        else:
+            _log.info("extract_reu_contents: file path used (%d bytes)", len(data))
+            return data
+    else:
+        _log.info("extract_reu_contents: staging window used (requested)")
+    return _extract_via_staging(
+        transport, size_bytes, settle=settle, pause=pause,
+        check_stable=check_stable,
+    )
+
+
+def _extract_via_staging(
+    transport: "C64Transport",
+    size_bytes: int,
+    *,
+    settle: float,
+    pause: bool,
+    check_stable: bool,
+) -> bytes:
+    """The staging-window extract; see :func:`extract_reu_contents`."""
     halts = _access_halts_cpu(transport)
     if not (halts and _can_park(transport)):
         _warn_if_layout_overlaps_staging_window(transport)
@@ -998,7 +1087,27 @@ def _rec_transfer(
 
     The command byte is written last — with bit 4 set (FF00 decode
     disabled) the transfer executes immediately on the command write.
+
+    :raises ValueError: *length* is not 1..65536 (the length registers hold
+        a 16-bit count and the REC reads 0 as 65536, so 0 would program a
+        64 KB transfer and 65537 or more would be cut to its low 16 bits);
+        or the range crosses a 512 KB line of the REU (the REC does not
+        carry into the next bank there; the part past the line lands 512 KB
+        lower, measured on both bench devices, #607; VICE 3.10 ``reu.c``,
+        source read in review, increments only the low 19 bits of the REU
+        address and latches the upper bank bits, so the guard applies on
+        VICE too). Split the transfer at the line. Refused before anything
+        is written.
     """
+    if not 1 <= length <= 0x10000:
+        raise ValueError(
+            f"REC transfer length must be 1..65536, got {length}")
+    if reu_offset // _REC_LINE != (reu_offset + length - 1) // _REC_LINE:
+        raise ValueError(
+            f"REC transfer of {length} bytes at REU offset {reu_offset:#x} crosses a "
+            "512 KB line; the REC does not carry into the next bank there (the part "
+            "past the line lands 512 KB lower). Split it at the line."
+        )
     regs = bytes(
         [
             _REU_STAGING_BASE & 0xFF,          # $DF02 C64 base low

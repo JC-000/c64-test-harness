@@ -200,7 +200,7 @@ GideonZ/1541ultimate upstream master `9709c50b2`
 `software/components/config.cc:862-874`, `software/components/pattern.cc:276`)
 and tested against a model of that reading (`tests/test_uci_reu_file.py`).
 
-**Run on one device:** an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
+**Run on:** an Ultimate 64 Elite running unmodified upstream GideonZ/1541ultimate master 9709c50b2 (it reports 3.15a), 2026-11-30, n=2 runs
 of the live module `tests/test_uci_reu_file_live.py` (`UCI_REU_FILE_LIVE=1`),
 3 passed and none skipped each time, about 15 s for the whole module. On that
 device and build, with a 128 KB REU:
@@ -221,10 +221,13 @@ device and build, with a 128 KB REU:
   left, and the teardown wrote the four config items the module owns back to
   the defaults the device reported.
 
-**Not run or not measured:** a C64 Ultimate; firmware as released (v3.15 / v3.15a as shipped) or the `u64ii` branch; an REU size other than 128 KB (so no 16 MB time, and the 120 s default timeout is still a guess); a non-zero `REU Preload Offset`; a hidden file found by `MLST` on a device; the 8.3-alias reading; the `.bu` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+Later runs (issue #607 comments, 2026-12-18/19): the live module on an Ultimate 64 Elite and on C64 Ultimate hardware over WiFi (3.15a development builds based on upstream master, 3 passed each) and a sweep of every REU size from 128 KB to 16 MB, save and load, with times; the default timeout now scales with the size (`reu_file_timeout`, the command only).
 
-`extract_reu_contents` and `Snapshot` still use the staging window; this is
-the planned alternative once it has device rows on both generations (#607).
+**Not run or not measured:** firmware as released (v3.15 / v3.15a as shipped) or the `u64ii` branch; a non-zero `REU Preload Offset`; a hidden file found by `MLST` on a device; the 8.3-alias reading; the `.bu` rename with an existing target (the pair refuses that case); the timeout and interrupt paths; a password-protected device.
+
+`extract_reu_contents` and `Snapshot` use this path by default on Ultimate
+hardware for a REU of at least 512 KB (below that staging is faster) and fall back to the staging window when a prerequisite does not
+hold (#607; `docs/snapshot_interop.md` § "The extract by file").
 
 What the source says, which is not what the command names suggest:
 
