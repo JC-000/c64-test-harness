@@ -49,10 +49,28 @@ reported a bench measurement, on a development build, not made by this
 repository: on a C64 Ultimate (its dummy RTC driver), in a zone with daylight
 saving, a ``SET_TIME`` of a winter date is stored one hour early (set
 12:00:00, reads 11:00:00); in a no-DST zone such as ``"Iceland"`` it is exact,
-and a U64 Elite is exact everywhere. A fix is pending upstream. So the setter
+and a U64 Elite is exact everywhere. The defect is fixed upstream in GideonZ/1541ultimate#1197 (merged December
+2026, ``tm_isdst`` set before ``mktime`` in that driver); official 1.x
+firmware and builds before it are unmeasured, and whether a bench build
+carries the fix is not established here, so the offset check below may be
+unreachable there. So the setter
 never trusts the write: the reply and a second read must agree with the
 request, and an offset of about an hour raises
 :class:`DeviceTimeOffsetError` instead of reporting success.
+
+**SNTP (read from upstream source, not measured here).** With ``SNTP Enable``
+on, every SNTP reply overwrites the RTC (``sntp_time_received`` ->
+``Rtc::set_time_utc``), so a set lasts only until the next reply, and a reply
+landing between the SET and the verifying read makes a correct set raise
+:class:`DeviceTimeMismatchError`; retry the pair. With ``SNTP Enable`` off the
+zone never reaches the C library (``start_sntp()`` returns before ``setenv("TZ")``)
+and, on the models that build the dummy RTC driver (C64 Ultimate, Elite II),
+``Rtc::set_time`` runs ``mktime`` under UTC. Writing zone-local wall time then
+sets the device's epoch (``RTC_TIMER_SECONDS``) off by the zone offset, while
+the wall clock the menu shows is right. The setter writes the zone-local wall
+time in both cases; which notion it should target with SNTP off is an open
+owner decision (#638). The state read is returned as
+:attr:`DeviceTimeSetResult.sntp_enabled`.
 
 Runtime calls (:func:`get_time_zone`, :func:`set_time_zone`,
 :func:`time_zone`) are bodyless per-item config requests: zero ``/Temp``
@@ -283,6 +301,10 @@ _ZONE_IANA = {
     "Denver, Colorado": "America/Denver", "Phoenix, Arizona": "America/Phoenix",
     "Chicago, Illinois": "America/Chicago", "New York": "America/New_York",
     "Argentina": "America/Argentina/Buenos_Aires",
+    # Two names differ from the device rule in some windows (upstream
+    # timezones.cc, tzdb): "Greenland" springs forward one hour later on the
+    # device, and tzdb's Asia/Gaza has Ramadan transitions the device rule
+    # lacks. A write inside those windows is an hour off against the device rule.
     "Newfoundland": "America/St_Johns", "Greenland": "America/Nuuk",
     "Cabo Verde": "Atlantic/Cape_Verde", "Iceland": "Atlantic/Reykjavik",
     "UK": "Europe/London", "Western Europe": "Europe/Paris",
@@ -357,6 +379,9 @@ class DeviceTimeSetResult:
         seconds that passed between the set and the read.
     :ivar zone: the device zone name used, or ``None`` when ``tz`` was given.
     :ivar reply_time: the clock as the ``SET_TIME`` reply itself reported.
+    :ivar sntp_enabled: ``SNTP Enable`` as read before the set (``True`` /
+        ``False``), or ``None`` when the item could not be read. See the
+        module docstring: with it on, a later SNTP reply overwrites the clock.
     """
 
     requested: datetime
@@ -364,6 +389,20 @@ class DeviceTimeSetResult:
     difference: timedelta
     zone: str | None
     reply_time: datetime
+    sntp_enabled: bool | None = None
+
+
+def _sntp_enabled(client: Any) -> bool | None:
+    try:
+        cur = str(client.get_config_item(TIME_ZONE_CATEGORY, "SNTP Enable")["current"])
+    except (Ultimate64Error, KeyError, ValueError):
+        return None
+    cur = cur.strip().lower()
+    if cur in ("enabled", "on", "yes", "1"):
+        return True
+    if cur in ("disabled", "off", "no", "0"):
+        return False
+    return None
 
 
 def _device_tz(client: Any, tz: tzinfo | None) -> tuple[tzinfo, str | None]:
@@ -399,7 +438,13 @@ def uci_set_device_time(
     :func:`uci_get_device_time` apply: the caller holds the ``DeviceLock``,
     the Command Interface is enabled (``UCIInterfaceAbsentError`` otherwise),
     the machine is at a BASIC prompt. Nothing here enables it or changes the
-    zone. Zero ``/Temp`` attachments.
+    zone. Zero ``/Temp`` attachments on leak-prone and unknown grades (the
+    routine is longer than the REST query cutoff, so a post-safe grade sends
+    one POST that the firmware collects).
+
+    With ``SNTP Enable`` on a later SNTP reply overwrites the set, and with it
+    off the set targets wall time, not the epoch: see the module docstring
+    (SNTP). ``SNTP Enable`` is read and returned.
 
     **Verification.** The ``SET_TIME`` reply (what the RTC holds at once) must
     be within *reply_tolerance* seconds of the request, and a second
@@ -416,17 +461,19 @@ def uci_set_device_time(
     """
     from .. import uci_network as u
 
-    if when is None:
-        when = datetime.now(timezone.utc)
-    if not isinstance(when, datetime) or when.tzinfo is None \
-            or when.tzinfo.utcoffset(when) is None:
+    if when is not None and (not isinstance(when, datetime) or when.tzinfo is None
+                             or when.tzinfo.utcoffset(when) is None):
         raise ValueError(
             "uci_set_device_time needs an aware datetime (a naive one would "
             "silently mean the host's or the device's zone)")
     u._require_device_lock(transport, "a UCI DOS SET_TIME")
     zone_tz, zone_name = _device_tz(transport.client, tz)
-    local = when.astimezone(zone_tz)
-    naive = local.replace(tzinfo=None)
+    sntp = _sntp_enabled(transport.client)
+    if when is None:
+        when = datetime.now(timezone.utc)  # sampled after the reads above
+    naive = when.astimezone(zone_tz).replace(tzinfo=None)
+    if naive.microsecond >= 500000:
+        naive += timedelta(seconds=1)
     naive = naive.replace(microsecond=0)
     if not 1980 <= naive.year <= 2079:
         raise ValueError(f"the RTC holds years 1980..2079, not {naive.year}")
@@ -450,7 +497,7 @@ def uci_set_device_time(
     _check(naive, reply_time, reply_tolerance, "its SET_TIME reply")
     read_back = uci_get_device_time(transport, timeout=timeout, turbo_safe=turbo_safe)
     _check(naive, read_back, read_tolerance, "a GET_TIME read after the set")
-    return DeviceTimeSetResult(naive, read_back, read_back - naive, zone_name, reply_time)
+    return DeviceTimeSetResult(naive, read_back, read_back - naive, zone_name, reply_time, sntp)
 
 
 def _check(requested: datetime, observed: datetime, tolerance: float, what: str) -> None:

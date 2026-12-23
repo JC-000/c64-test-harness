@@ -20,10 +20,12 @@ Gates (everything unset -> skips cleanly):
   in a ``finally``.
 
 * ``TIME_ZONE_SET_LIVE=1`` -- additionally (with ``TIME_ZONE_UCI_LIVE=1``), for
-  the clock SET (#638): reads the device clock, sets it to the host's current
-  UTC time three times through ``uci_set_device_time`` (the time zone is read,
-  never changed, and nothing is saved), reads it back after each, and leaves
-  the clock correct. Same Command Interface handling as the read test.
+  the clock SET (#638): reads the device clock and ``SNTP Enable``, sets the
+  clock three times to host UTC minus 2 days 17 min 23 s through
+  ``uci_set_device_time`` (a positive control: each must read back there and
+  more than a day from the clock found), then in a ``finally`` sets it to host
+  UTC three times and checks it. A pair that an SNTP reply overwrote is
+  retried. The time zone is read, never changed, and nothing is saved. Same Command Interface handling as the read test.
 
 Applying the zone restarts SNTP only (``NetworkConfig::effectuate_settings``,
 source-read); it does not touch the network link.
@@ -122,14 +124,45 @@ def test_uci_clock_read_is_plausible(client: Ultimate64Client) -> None:
 @pytest.mark.skipif(not (os.environ.get("TIME_ZONE_UCI_LIVE")
                          and os.environ.get("TIME_ZONE_SET_LIVE")),
                     reason="TIME_ZONE_UCI_LIVE and TIME_ZONE_SET_LIVE not both set")
-def test_uci_clock_set_to_host_utc_reads_back(client: Ultimate64Client) -> None:
+def test_uci_clock_set_far_from_now_then_back_to_host_utc(client: Ultimate64Client) -> None:
+    """Positive control: a set that did something moves the clock by days.
+
+    Three sets to host UTC minus 2 days 17 min 23 s (not a whole hour), each
+    required to read back at that time and to differ from the clock found by
+    more than a day; then, in a ``finally``, the clock goes back to host UTC
+    and is checked. An SNTP reply landing between a set and its read puts the
+    clock at host time: that pair is retried (up to 3 times per set), as
+    upstream's own E2E test does.
+    """
     from datetime import datetime, timedelta, timezone
 
     from c64_test_harness.backends.ultimate64 import Ultimate64Transport
+    from c64_test_harness.backends.ultimate64_time import DeviceTimeMismatchError
 
     t = Ultimate64Transport(host=_HOST, password=_PW, timeout=10.0)
     uci_prior: bool | None = None
-    results = []
+    far: list = []
+    back: list = []
+    resyncs = 0
+    zone = sntp = before = after = None
+
+    def set_with_resync(when_fn):
+        nonlocal resyncs
+        last = None
+        for _ in range(3):
+            when = when_fn()
+            try:
+                return uci_set_device_time(t, when)
+            except DeviceTimeMismatchError as e:
+                last = e
+                # resync: the clock holds host time (SNTP overwrote the set)
+                host_local = uci_get_device_time(t)
+                if abs((host_local - e.observed).total_seconds()) < 60:
+                    resyncs += 1
+                    continue
+                raise
+        raise last
+
     try:
         uci_prior = get_uci_enabled(client)
         if not uci_prior:
@@ -140,9 +173,19 @@ def test_uci_clock_set_to_host_utc_reads_back(client: Ultimate64Client) -> None:
             pytest.fail("machine did not reach READY. within 25 s")
         time.sleep(3.0)
         zone = get_time_zone(client)
+        try:
+            sntp = client.get_config_item("Network Settings", "SNTP Enable")["current"]
+        except Exception:  # noqa: BLE001 - recorded, not needed
+            sntp = "unreadable"
         before = uci_get_device_time(t)
-        for _ in range(3):
-            results.append(uci_set_device_time(t, datetime.now(timezone.utc)))
+        try:
+            for _ in range(3):
+                far.append(set_with_resync(
+                    lambda: datetime.now(timezone.utc)
+                    - timedelta(days=2, minutes=-17, seconds=-23)))
+        finally:
+            for _ in range(3):
+                back.append(set_with_resync(lambda: datetime.now(timezone.utc)))
         after = uci_get_device_time(t)
     finally:
         try:
@@ -150,10 +193,19 @@ def test_uci_clock_set_to_host_utc_reads_back(client: Ultimate64Client) -> None:
                 disable_uci(client)
         finally:
             t.close()
-    print(f"\nSETLIVE zone={zone!r} before={before} after={after}")
-    for r in results:
-        print(f"SETLIVE requested={r.requested} reply={r.reply_time} "
+    print(f"\nSETLIVE zone={zone!r} sntp={sntp!r} before={before} after={after} "
+          f"resyncs={resyncs}")
+    for r in far:
+        print(f"SETLIVE far requested={r.requested} reply={r.reply_time} "
+              f"read_back={r.read_back} difference={r.difference}")
+    for r in back:
+        print(f"SETLIVE back requested={r.requested} reply={r.reply_time} "
               f"read_back={r.read_back} difference={r.difference}")
     assert get_time_zone(client) == zone
-    for r in results:
+    for r in far:
         assert timedelta(0) <= r.difference <= timedelta(seconds=15)
+        assert r.reply_time == r.requested or abs(r.reply_time - r.requested) <= timedelta(seconds=2)
+        assert abs(r.read_back - before) > timedelta(days=1)
+    for r in back:
+        assert timedelta(0) <= r.difference <= timedelta(seconds=15)
+    assert abs(after - back[-1].requested) <= timedelta(seconds=30)

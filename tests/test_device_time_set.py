@@ -55,13 +55,22 @@ class FakeRtc:
         return u.UCIControlReply(cmd, "00,OK", f"{self.now:%Y/%m/%d %H:%M:%S}".encode())
 
 
-def _transport(zone="Iceland"):
+def _transport(zone="Iceland", sntp="Enabled", delay=0.0):
     class C:
         def __init__(self):
             self.calls = []
+            self.called_at = None
 
         def get_config_item(self, cat, item):
             self.calls.append((cat, item))
+            if item == "SNTP Enable":
+                if sntp is None:
+                    raise T.Ultimate64ProtocolError("no such item")
+                return {"current": sntp, "values": ["Disabled", "Enabled"]}
+            self.called_at = datetime.now(timezone.utc)
+            if delay:
+                import time
+                time.sleep(delay)
             return {"current": zone, "values": [zone]}
 
     return SimpleNamespace(client=C())
@@ -81,7 +90,7 @@ def test_sets_params_in_device_local_time_and_returns_measured_difference(monkey
     assert r.read_back == datetime(2026, 12, 23, 21, 0, 1)
     assert r.difference == timedelta(seconds=1) and r.zone == "Japan"
     assert r.reply_time == r.requested
-    assert t.client.calls == [("Network Settings", "TimeZone")]
+    assert ("Network Settings", "TimeZone") in t.client.calls
 
 
 def test_iceland_is_utc(monkeypatch):
@@ -97,7 +106,7 @@ def test_explicit_tz_reads_no_zone(monkeypatch):
     t = _transport("Iceland")
     r = T.uci_set_device_time(t, UTC_NOON, tz=ZoneInfo("Europe/Paris"))
     assert rtc.sets == [datetime(2026, 12, 23, 13, 0, 0)]
-    assert t.client.calls == [] and r.zone is None
+    assert ("Network Settings", "TimeZone") not in t.client.calls and r.zone is None
 
 
 def test_dst_zone_summer_uses_summer_offset(monkeypatch):
@@ -210,3 +219,84 @@ def test_clock_behind_the_request_by_seconds_is_a_mismatch(monkeypatch):
     rtc.install(monkeypatch)
     with pytest.raises(T.DeviceTimeMismatchError):
         T.uci_set_device_time(_transport(), UTC_NOON)
+
+
+def test_reply_beyond_reply_tolerance_is_caught_even_if_read_back_is_in_tolerance(monkeypatch):
+    rtc = FakeRtc(skew=timedelta(seconds=5), get_elapsed=0)
+    rtc.install(monkeypatch)
+    with pytest.raises(T.DeviceTimeMismatchError, match="SET_TIME reply"):
+        T.uci_set_device_time(_transport(), UTC_NOON)
+
+
+def test_rtc_lower_year_bound_is_1980(monkeypatch):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    with pytest.raises(ValueError):
+        T.uci_set_device_time(
+            _transport(), datetime(1979, 12, 31, 23, 59, 59, tzinfo=timezone.utc))
+    assert rtc.built == []
+    T.uci_set_device_time(_transport(), datetime(1980, 1, 1, tzinfo=timezone.utc))
+    assert rtc.sets == [datetime(1980, 1, 1)]
+
+
+def test_non_ok_status_with_a_well_formed_reply_is_an_error(monkeypatch):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    good = rtc._run
+
+    def run(t, c, code, to):  # only SET_TIME fails: the later GET_TIME is fine
+        if c == 0x27:
+            return u.UCIControlReply(c, "21,UNKNOWN COMMAND", b"Wed 2026/12/23 12:00:00")
+        return good(t, c, code, to)
+
+    monkeypatch.setattr(u, "_run_control_routine", run)
+    with pytest.raises(u.UCIError, match="status"):
+        T.uci_set_device_time(_transport(), UTC_NOON)
+
+
+def test_error_of_about_an_hour_plus_minutes_is_a_plain_mismatch(monkeypatch):
+    rtc = FakeRtc(skew=timedelta(seconds=3800))
+    rtc.install(monkeypatch)
+    with pytest.raises(T.DeviceTimeMismatchError) as ei:
+        T.uci_set_device_time(_transport(), UTC_NOON)
+    assert not isinstance(ei.value, T.DeviceTimeOffsetError)
+
+
+def test_result_difference_is_read_back_minus_request_not_minus_reply(monkeypatch):
+    rtc = FakeRtc(skew=timedelta(seconds=1), get_elapsed=1)
+    rtc.install(monkeypatch)
+    r = T.uci_set_device_time(_transport(), UTC_NOON)
+    assert r.reply_time == r.requested + timedelta(seconds=1)
+    assert r.difference == timedelta(seconds=2)
+
+
+def test_default_time_is_sampled_after_the_zone_read(monkeypatch):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    t = _transport(delay=2.2)
+    T.uci_set_device_time(t)
+    called = t.client.called_at.replace(tzinfo=None, microsecond=0)
+    assert (rtc.sets[0] - called).total_seconds() >= 2
+
+
+def test_sub_second_part_rounds_to_nearest_second(monkeypatch):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    T.uci_set_device_time(_transport(), UTC_NOON.replace(microsecond=600000))
+    T.uci_set_device_time(_transport(), UTC_NOON.replace(microsecond=400000))
+    assert rtc.sets == [datetime(2026, 12, 23, 12, 0, 1), datetime(2026, 12, 23, 12, 0, 0)]
+
+
+@pytest.mark.parametrize("raw,expected", [("Enabled", True), ("Disabled", False), (None, None)])
+def test_result_reports_sntp_enable(monkeypatch, raw, expected):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    r = T.uci_set_device_time(_transport(sntp=raw), UTC_NOON)
+    assert r.sntp_enabled is expected
+
+
+def test_explicit_tz_still_reads_sntp(monkeypatch):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    t = _transport(sntp="Disabled")
+    assert T.uci_set_device_time(t, UTC_NOON, tz=timezone.utc).sntp_enabled is False
