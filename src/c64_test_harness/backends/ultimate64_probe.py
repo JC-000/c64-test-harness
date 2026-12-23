@@ -909,28 +909,39 @@ def _reserve_probe_attachments(
         TempGCResult,
         TempReservation,
         gc_temp_folder,
+        hygiene_cause,
         hygiene_required,
         leak_budget,
         lock_held_for,
         sweep_keep,
         temp_ledger_for,
+        pin_env_enabled,
     )
 
     ledger = temp_ledger_for(key or host)
+    cause = hygiene_cause(ledger, pinned=pin_env_enabled())
     with ledger.lock:
         if armed and leak_prone and not lock_held_for(key or host):
             # Only lock holders are in the device queue (#513 review): no
             # sweep, no count, no request from an unlocked process.
+            if pin_env_enabled():
+                lift = (
+                    "Unset U64_TEMP_HYGIENE_PIN (it beats U64_AUTO_TEMP_GC=0)."
+                )
+            else:
+                lift = (
+                    "This function has no temp_hygiene argument, so the "
+                    "deliberate disarm is U64_AUTO_TEMP_GC=0 in the "
+                    "environment (or, if 'Temp Auto Cleanup' is the cause, "
+                    "turning it on at the device)."
+                )
             message = (
-                f"refusing {operation}: this device's firmware leaks a /Temp "
-                "attachment for every request that carries a body, and this "
-                "process does not hold its DeviceLock, so the harness will not "
-                "sweep /Temp for it. Hold the DeviceLock for the whole run, or "
-                "diagnose with the bodyless calls (get_info, get_version, "
-                "read_mem). U64_TEMP_GC_REQUIRED=0 does not lift this refusal "
-                "(#513 re-verify); this function has no temp_hygiene argument, "
-                "so the only deliberate disarm is U64_AUTO_TEMP_GC=0 in the "
-                "environment. See docs/device_locking.md."
+                f"refusing {operation}: {cause}, and this process does not "
+                "hold its DeviceLock, so the harness will not sweep /Temp for "
+                "it. Hold the DeviceLock for the whole run, or diagnose with "
+                "the bodyless calls (get_info, get_version, read_mem). "
+                "U64_TEMP_GC_REQUIRED=0 does not lift this refusal (#513 "
+                f"re-verify). {lift} See docs/device_locking.md."
             )
             raise Ultimate64TempHygieneError(message)
         if armed:
@@ -952,9 +963,8 @@ def _reserve_probe_attachments(
                     ledger.blocked = str(result.error or "unknown FTP failure")
             if ledger.blocked is not None:
                 message = (
-                    f"refusing {operation}: this firmware leaks a /Temp "
-                    "attachment for every request that carries a body and never "
-                    "collects them, and the harness's hygiene pass cannot run: "
+                    f"refusing {operation}: {cause}, and the harness's "
+                    "hygiene pass cannot run: "
                     f"{ledger.blocked}. Continuing would walk the device towards "
                     "the /Temp-accumulation wedge, which only a physical "
                     "power-cycle clears. Diagnose with the bodyless calls "

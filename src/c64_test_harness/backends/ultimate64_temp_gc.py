@@ -52,9 +52,10 @@ on such firmware the firmware's own cleanup keeps the files at ten; with
 that cleanup off (#674) the sweep still has to reach them, so it lists
 ``/Temp`` and ``/Temp/cache/upload`` (#686 uploads go under
 ``/Temp/cache/<kind>/``; a 2026-09-02 reading of 0 managed files after 15
-``run_prg`` uploads is not evidence, because how it was taken is not recorded). It still matters on a C64 Ultimate below 1.2.1 (1.1.0
-predates the fix; later releases are graded leak-prone until 1.2.1); ``u64_capabilities.writemem_post_safe``
-is the per-device switch.
+``run_prg`` uploads is not evidence, because how it was taken is not recorded). It still matters on a C64
+Ultimate below 1.2.1 (1.1.0 predates the fix; later releases are graded
+leak-prone until 1.2.1); ``u64_capabilities.writemem_post_safe`` is the
+per-device switch.
 
 This module only reports that FTP may need enabling; it writes no config.
 The harness's one automatic enable of ``Network Settings > FTP File
@@ -83,7 +84,7 @@ import urllib.error
 import urllib.request
 import weakref
 from dataclasses import dataclass, field
-from ftplib import FTP, all_errors as _FTP_ALL_ERRORS
+from ftplib import FTP, all_errors as _FTP_ALL_ERRORS, error_perm
 from typing import Any, Callable, NamedTuple
 
 from .device_lock import DEFAULT_DEVICE_PORT, normalize_device_host
@@ -117,6 +118,10 @@ REQUIRED_ENV = "U64_TEMP_GC_REQUIRED"
 FTP_USER_ENV = "U64_TEMP_GC_FTP_USER"
 FTP_PASSWORD_ENV = "U64_TEMP_GC_FTP_PASSWORD"
 
+#: Where post-safe firmware writes its REST upload attachments
+#: (``/Temp/cache/<kind>/``, ``attachment_writer.h`` kind ``upload``).
+UPLOAD_DIR = "/Temp/cache/upload"
+
 #: The firmware's managed-attachment naming (see 1541ultimate#686 and
 #: the c64-https tools/uci/_temp_gc.py workaround this supersedes). The
 #: counter is HEX, not decimal -- ``temp0009`` is followed by
@@ -126,10 +131,6 @@ FTP_PASSWORD_ENV = "U64_TEMP_GC_FTP_PASSWORD"
 #: uploads that also live in /Temp must never match. Images uploaded
 #: unnamed (harness ``mount_disk`` since #427) do match; a mounted one is
 #: protected by the ``GET /v1/drives`` exclusion, not by this pattern.
-#: Where post-safe firmware writes its REST upload attachments
-#: (``/Temp/cache/<kind>/``, ``attachment_writer.h`` kind ``upload``).
-UPLOAD_DIR = "/Temp/cache/upload"
-
 _MANAGED_ATTACHMENT_RE = re.compile(r"^temp([0-9a-fA-F]+)$")
 
 #: How many of the youngest managed attachments a sweep leaves in place.
@@ -337,6 +338,30 @@ PIN_ENV = "U64_TEMP_HYGIENE_PIN"
 def pin_env_enabled() -> bool:
     """Whether ``U64_TEMP_HYGIENE_PIN`` pins every device as leak-prone."""
     return _truthy_env(PIN_ENV)
+
+
+def hygiene_cause(ledger: "TempLedger", *, pinned: bool) -> str:
+    """Why hygiene treats this device as leak-prone, for refusal messages (#674).
+
+    Three causes, because the advice differs: a pin (only removing it
+    helps), the firmware's ``Temp Auto Cleanup`` reading off / missing /
+    unreadable (turning it on helps) and the firmware grade itself.
+    """
+    if pinned:
+        return (
+            "it is pinned as leak-prone (temp_hygiene_pin or "
+            "U64_TEMP_HYGIENE_PIN), whatever its firmware says"
+        )
+    if ledger.auto_cleanup_off:
+        return (
+            "its 'User Interface Settings' -> 'Temp Auto Cleanup' reads "
+            f"{ledger.auto_cleanup}, so the firmware's own cleanup is not "
+            "known to run"
+        )
+    return (
+        "its firmware leaks a /Temp attachment for every request that "
+        "carries a body and never collects them"
+    )
 
 
 def hygiene_required() -> bool:
@@ -924,12 +949,15 @@ def gc_temp_folder(
             # Post-safe firmware keeps its attachments one level down
             # (upstream ``filemanager.cc``, ``Temp Subfolders``): look there
             # too, by absolute path, then return to ``/Temp`` (#674 review).
+            # Only a 550 on the CWD means "no such directory" (upstream
+            # ``ftpd.cc``); a timeout, a 4xx or an NLST failure fails the
+            # pass through the outer handler, never a silent empty listing.
             try:
                 ftp.cwd(UPLOAD_DIR)
-                upload_names = ftp.nlst()
-            except _FTP_ALL_ERRORS:
+            except error_perm:
                 upload_names = []
             else:
+                upload_names = ftp.nlst()
                 ftp.cwd("/Temp")
             for name in upload_names:
                 basename = name.rsplit("/", 1)[-1]

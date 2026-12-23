@@ -284,12 +284,22 @@ def _probe_response(status: int, body: bytes) -> MagicMock:
     return resp
 
 
+def _cleanup_on() -> MagicMock:
+    """The post-safe device's ``Temp Auto Cleanup`` read (#674): the probe
+    asks once per device after ``/v1/info`` grades post-safe."""
+    import json as _json
+
+    return _probe_response(200, _json.dumps({"User Interface Settings": {
+        "Temp Auto Cleanup": {"current": "Enabled", "default": "Enabled"}}}).encode())
+
+
 def _healthy_sequence() -> list[MagicMock]:
     """info, readmem, POST writemem, readback, restore POST — all 200."""
     import json as _json
 
     return [
         _probe_response(200, _json.dumps({"firmware_version": "V3.15"}).encode()),
+        _cleanup_on(),
         _probe_response(200, b"\x00" * _PROBE_LEN),
         _probe_response(200, b""),
         _probe_response(200, _PROBE_PATTERN),
@@ -312,7 +322,7 @@ def test_liveness_probe_sends_bare_hex_on_every_request(mock_urlopen, mock_probe
     assert r.healthy is True
 
     urls = _urls(mock_urlopen)
-    assert len(urls) == 5
+    assert len(urls) == 6  # info, Temp Auto Cleanup, then the four memory requests
     mem_urls = [u for u in urls if "machine:" in u]
     assert len(mem_urls) == 4, urls
     for url in mem_urls:
@@ -341,6 +351,7 @@ def test_readmem_400_is_tagged_wire_format_not_unknown(mock_urlopen, mock_probe)
     mock_probe.return_value = _REACHABLE
     mock_urlopen.side_effect = [
         _probe_response(200, _json.dumps({"firmware_version": "V3.16"}).encode()),
+        _cleanup_on(),
         _probe_response(400, b"Invalid address"),
     ]
     r = liveness_probe("10.0.0.1")
@@ -366,6 +377,7 @@ def test_writemem_400_is_tagged_wire_format_not_degraded(mock_urlopen, mock_prob
     mock_probe.return_value = _REACHABLE
     mock_urlopen.side_effect = [
         _probe_response(200, _json.dumps({"firmware_version": "V3.16"}).encode()),
+        _cleanup_on(),
         _probe_response(200, b"\x00" * _PROBE_LEN),
         _probe_response(400, b"Invalid address"),
     ]
@@ -487,6 +499,7 @@ def test_readback_400_is_unknown_and_still_restores(mock_urlopen, mock_probe):
     original = b"\x11" * _PROBE_LEN
     mock_urlopen.side_effect = [
         _probe_response(200, _json.dumps({"firmware_version": "V3.16"}).encode()),
+        _cleanup_on(),
         _probe_response(200, original),      # readmem
         _probe_response(200, b""),           # POST writemem
         _probe_response(400, b"nope"),       # readback
@@ -498,8 +511,8 @@ def test_readback_400_is_unknown_and_still_restores(mock_urlopen, mock_probe):
 
     # The restore actually went out, with the original bytes.
     calls = mock_urlopen.call_args_list
-    assert len(calls) == 5, [c.args[0].full_url for c in calls]
-    restore_req = calls[4].args[0]
+    assert len(calls) == 6, [c.args[0].full_url for c in calls]
+    restore_req = calls[5].args[0]
     assert restore_req.get_method() == "POST"
     assert "machine:writemem" in restore_req.full_url
     assert restore_req.data == original

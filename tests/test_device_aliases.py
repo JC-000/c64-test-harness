@@ -254,6 +254,11 @@ def test_a_broken_map_is_refused_before_any_request(aliases):
 # Part B: catching an alias nobody configured                                  #
 # --------------------------------------------------------------------------- #
 
+_AUTO_CLEANUP_ON = {
+    "User Interface Settings": {"Temp Auto Cleanup": {"current": "Enabled", "default": "Enabled"}}
+}
+
+
 class _Device:
     """A fake device answering ``/v1/info`` with *info*; records the wire."""
 
@@ -265,6 +270,10 @@ class _Device:
         parsed = urllib.parse.urlsplit(req.full_url)
         self.wire.append((req.get_method(), parsed.path))
         body = json.dumps(self.info).encode() if parsed.path == "/v1/info" else b""
+        if parsed.path.endswith("/Temp Auto Cleanup") or parsed.path.endswith("/Temp%20Auto%20Cleanup"):
+            # A post-safe device answers its firmware-cleanup setting (#674);
+            # a fake that does not is graded leak-prone.
+            body = json.dumps(_AUTO_CLEANUP_ON).encode()
         resp = MagicMock()
         resp.__enter__.return_value = resp
         resp.read.return_value = body
@@ -647,6 +656,10 @@ def _probe_sender(info: dict, posts: list):
     def _send(method, host, port, path, password, timeout, **kwargs):
         if path == "/v1/info":
             return 200, json.dumps(info).encode()
+        if urllib.parse.unquote(path).endswith("/Temp Auto Cleanup"):
+            # The post-safe device's own cleanup is on (#674).
+            return 200, json.dumps({"User Interface Settings": {"Temp Auto Cleanup": {
+                "current": "Enabled", "default": "Enabled"}}}).encode()
         if method == "POST":
             posts.append(path)
         return 200, bytes(128)

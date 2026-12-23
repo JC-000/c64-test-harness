@@ -63,6 +63,11 @@ def _device(firmware: str, product: str = "C64 Ultimate"):
             return _Resp(json.dumps(
                 {"firmware_version": firmware, "product": product}
             ).encode())
+        if req.get_full_url().endswith("Temp%20Auto%20Cleanup"):
+            # Post-safe firmware's own cleanup is on (#674); a fake that does
+            # not answer is graded leak-prone.
+            return _Resp(json.dumps({"User Interface Settings": {"Temp Auto Cleanup": {
+                "current": "Enabled", "default": "Enabled"}}}).encode())
         return _Resp()
 
     return MagicMock(side_effect=_fake), wire

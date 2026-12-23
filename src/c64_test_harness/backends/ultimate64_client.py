@@ -1669,6 +1669,7 @@ class Ultimate64Client:
             return _sweep_keep(self._temp_ledger)
 
     def _refuse_or_warn(self, operation: str) -> None:
+        from .ultimate64_temp_gc import hygiene_cause as _hygiene_cause
         from .ultimate64_temp_gc import hygiene_required as _hygiene_required
 
         # The cached grade, never the probing property: building an error
@@ -1677,10 +1678,9 @@ class Ultimate64Client:
         caps = self.cached_capabilities
         firmware = (caps.firmware_version if caps is not None else None) or "unknown"
         message = (
-            f"refusing {operation} on {self.host}: this firmware "
-            f"({firmware}) leaks a /Temp "
-            "attachment for every request that carries a body and never collects "
-            "them, and the harness's hygiene pass cannot run: "
+            f"refusing {operation} on {self.host}: "
+            f"{_hygiene_cause(self._temp_ledger, pinned=self._temp_hygiene_pinned())}"
+            f"; firmware ({firmware}), and the harness's hygiene pass cannot run: "
             f"{self._temp_hygiene_blocked}. Continuing would walk the device "
             "towards the /Temp-accumulation wedge, which only a physical "
             "power-cycle clears. Remedy: enable Network Settings > FTP File "

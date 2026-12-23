@@ -113,6 +113,9 @@ class FakeDevice:
         #: lists only ``cache``.  ``cwd`` is tracked per fake FTP session.
         self.cache_layout = False
         self.upload: list[str] = []
+        #: Exceptions the fake FTP raises for the upload-directory listing.
+        self.upload_cwd_error: Exception | None = None
+        self.upload_nlst_error: Exception | None = None
         self.counter = 0
         self.mounted: dict[str, str] = {}
         self.log: list[tuple[str, str, str]] = []
@@ -177,6 +180,8 @@ class FakeDevice:
                 return _Resp(b"", status=404)
             if self.auto_cleanup == "raise":
                 return _Resp(b"", status=500)
+            if self.auto_cleanup == "exc":
+                raise OSError("connection reset")
             if self.auto_cleanup == "absent":
                 # Answers 200 with the category but not the item.
                 return _Resp(json.dumps({
@@ -234,6 +239,8 @@ class FakeDevice:
                 device.log.append(("FTP", "cwd", path))
                 if path not in ("/Temp", "/Temp/cache/upload"):
                     raise ftplib.error_perm("550 no such directory")
+                if path == "/Temp/cache/upload" and device.upload_cwd_error:
+                    raise device.upload_cwd_error
                 if path == "/Temp/cache/upload" and not device.cache_layout:
                     raise ftplib.error_perm("550 no such directory")
                 self.cwd_path = path
@@ -241,6 +248,8 @@ class FakeDevice:
             def nlst(self):
                 device.log.append(("FTP", "nlst", ""))
                 if self.cwd_path == "/Temp/cache/upload":
+                    if device.upload_nlst_error:
+                        raise device.upload_nlst_error
                     return list(device.upload)
                 if device.cache_layout:
                     return ["cache"] + list(device.temp)
@@ -1215,7 +1224,7 @@ def test_unified_manager_pin_reaches_the_acquired_transports_client(
 
 
 # ------------------------------------------------- #674 review r1, finding 4
-@pytest.mark.parametrize("state", ["Disabled", None, "raise"])
+@pytest.mark.parametrize("state", ["Disabled", None, "raise", "absent", "On", "exc"])
 def test_the_free_liveness_probe_reads_the_setting_and_is_refused_unlocked(
     device, host, monkeypatch, state
 ):
@@ -1277,3 +1286,98 @@ def test_an_unexpected_setting_value_is_not_protection(device, host, value):
     with pytest.raises(Ultimate64TempHygieneError):
         c.run_prg(PRG)
     assert gc_mod.temp_ledger_for(c._device_key).auto_cleanup == "unreadable"
+
+
+# ------------------------------------------------- #674 review r2, finding D1
+def _upload_layout(device):
+    device.info = dict(POST_SAFE)
+    device.cache_layout = True
+    device.upload[:] = ["temp0001", "temp0002", "temp0003"]
+    device.counter = 4
+
+
+def test_a_missing_upload_directory_is_an_empty_listing_not_a_failure(device, host):
+    """Only a 550 on the CWD means the directory is absent (positive control)."""
+    device.temp[:] = ["temp0000", "temp0001", "temp0002"]
+    result = gc_mod.gc_temp_folder(host, keep=1)
+    assert result.ok
+    assert result.deleted == ["temp0000", "temp0001"]
+
+
+@pytest.mark.parametrize(
+    "where, error",
+    [
+        ("cwd", TimeoutError("timed out")),
+        ("cwd", ftplib.error_temp("421 service not available")),
+        ("nlst", ftplib.error_temp("451 cannot open directory")),
+    ],
+)
+def test_a_failed_upload_directory_listing_fails_the_pass(device, host, where, error):
+    _upload_layout(device)
+    setattr(device, f"upload_{where}_error", error)
+    result = gc_mod.gc_temp_folder(host, keep=1)
+    assert not result.ok
+    assert result.error
+    assert device.upload == ["temp0001", "temp0002", "temp0003"]
+
+
+def test_a_failed_upload_listing_blocks_the_next_upload(device, host, tmp_path):
+    _off_device(device, "Disabled")
+    _upload_layout(device)
+    device.upload_nlst_error = ftplib.error_temp("451 cannot open directory")
+    lock = _lock(host, tmp_path)
+    try:
+        c = _client(host)
+        with pytest.raises(Ultimate64TempHygieneError):
+            c.run_prg(PRG)
+    finally:
+        lock.release()
+    assert device.posts() == []
+
+
+def test_the_sweep_returns_to_temp_so_both_layouts_are_collected(device, host):
+    """Top-level and upload-directory names in one pass: the relative deletes
+    of the first must run in /Temp, not in the upload directory."""
+    _upload_layout(device)
+    device.temp[:] = ["temp0000"]
+    result = gc_mod.gc_temp_folder(host, keep=1)
+    assert result.ok
+    assert sorted(result.deleted) == [
+        "/Temp/cache/upload/temp0001", "/Temp/cache/upload/temp0002", "temp0000",
+    ]
+    assert device.temp == [] and device.upload == ["temp0003"]
+
+
+# ------------------------------------------------- #674 review r2, finding D3
+def test_refusal_messages_name_the_real_cause(device, host, monkeypatch):
+    """The blocked-sweep refusal of the client and of the free probe must not
+    claim a firmware leak when the cause is a pin or the setting."""
+    from types import SimpleNamespace
+
+    from c64_test_harness.backends import ultimate64_probe as probe_mod
+
+    monkeypatch.setattr(
+        probe_mod, "probe_u64", lambda *a, **k: SimpleNamespace(reachable=True, error=None)
+    )
+    _off_device(device, "Disabled")
+    c = _client(host)
+    c._temp_hygiene_blocked = "FTP down"
+    gc_mod.temp_ledger_for(c._device_key).auto_cleanup = "disabled"
+    with pytest.raises(Ultimate64TempHygieneError) as ei:
+        c._refuse_or_warn("run_prg")
+    assert "Temp Auto Cleanup" in str(ei.value)
+    assert "leaks a /Temp attachment" not in str(ei.value)
+
+    with pytest.raises(Ultimate64TempHygieneError) as ei:
+        probe_mod.liveness_probe(host)  # unlocked
+    assert "Temp Auto Cleanup" in str(ei.value)
+    assert "leaks a /Temp attachment" not in str(ei.value)
+
+    monkeypatch.setenv(gc_mod.PIN_ENV, "1")
+    with pytest.raises(Ultimate64TempHygieneError) as ei:
+        probe_mod.liveness_probe(host)
+    assert "pinned as leak-prone" in str(ei.value)
+    assert "only deliberate disarm" not in str(ei.value)
+    with pytest.raises(Ultimate64TempHygieneError) as ei:
+        c._refuse_or_warn("run_prg")
+    assert "pinned as leak-prone" in str(ei.value)

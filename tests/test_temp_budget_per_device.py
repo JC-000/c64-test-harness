@@ -81,6 +81,11 @@ def _device_urlopen():
         q = dict(urllib.parse.parse_qsl(parsed.query))
         if parsed.path == "/v1/info":
             return _Resp(json.dumps({"firmware_version": "1.1.0"}).encode())
+        if urllib.parse.unquote(parsed.path).endswith("/Temp Auto Cleanup"):
+            # The firmware's own cleanup is on (#674); a fake that does not
+            # answer is graded leak-prone even on post-safe firmware.
+            return _Resp(json.dumps({"User Interface Settings": {"Temp Auto Cleanup": {
+                "current": "Enabled", "default": "Enabled"}}}).encode())
         if parsed.path == "/v1/machine:readmem":
             addr, length = int(q["address"], 16), int(q["length"])
             return _Resp(bytes(ram[addr:addr + length]))
@@ -1028,6 +1033,10 @@ def _probe_script(firmware: str = "1.1.0"):
     def _send(method, host, port, path, password, timeout, **kwargs):
         if path == "/v1/info":
             return 200, json.dumps({"firmware_version": firmware}).encode()
+        if urllib.parse.unquote(path).endswith("/Temp Auto Cleanup"):
+            # The post-safe device's own cleanup is on (#674).
+            return 200, json.dumps({"User Interface Settings": {"Temp Auto Cleanup": {
+                "current": "Enabled", "default": "Enabled"}}}).encode()
         if path == "/v1/machine:readmem":
             return 200, (pattern if posts else bytes(128))
         posts.append(kwargs.get("body"))

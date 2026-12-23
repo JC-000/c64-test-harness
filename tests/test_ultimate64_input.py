@@ -222,6 +222,12 @@ class FakeInputDevice:
         )
         if path == "/v1/info":
             return _Resp(json.dumps(self.info).encode())
+        if path == "/v1/configs/User Interface Settings/Temp Auto Cleanup":
+            # A post-safe device's firmware cleanup is on (#674); a fake that
+            # does not answer is graded leak-prone.
+            return _Resp(json.dumps({"User Interface Settings": {
+                "Temp Auto Cleanup": {"current": "Enabled", "default": "Enabled"}
+            }}).encode())
         if path == "/v1/drives":
             return _Resp(b'{"drives": []}')
         if path == "/v1/machine:pause":
