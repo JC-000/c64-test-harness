@@ -362,11 +362,12 @@ class TestRecordedCategorySets:
 
     def test_the_recorded_sets_are_the_device_reads(self) -> None:
         rec = self._mod().BASELINE_RECORDED_CATEGORY_SETS
-        assert set(rec) == {"ultimate", "ultimate-c64u", "cbm"}
+        assert set(rec) == {"ultimate", "ultimate-c64u", "cbm", "cbm-1.2.1"}
         assert rec["ultimate"].categories == _U64E_CATEGORIES_2026_09_12
         assert rec["ultimate-c64u"].categories == _C64U_3_15A_CATEGORIES
         assert len(_C64U_3_15A_CATEGORIES) == 19
         assert rec["cbm"].categories == _C64U_CATEGORIES_2026_09_15
+        assert rec["cbm-1.2.1"].categories == _C64U_CATEGORIES_2026_09_15
         assert len(_U64E_CATEGORIES_2026_09_12) == 19
         assert len(_C64U_CATEGORIES_2026_09_15) == 20
 
@@ -609,6 +610,7 @@ class TestRecordedItemCounts:
         ("ultimate", {"covered": 154, "never_touch": 40, "neither": 12, "all": 206}),
         ("ultimate-c64u", {"covered": 167, "never_touch": 33, "neither": 12, "all": 212}),
         ("cbm", {"covered": 157, "never_touch": 32, "neither": 12, "all": 201}),
+        ("cbm-1.2.1", {"covered": 169, "never_touch": 32, "neither": 12, "all": 213}),
     ])
     def test_totals_agree_with_the_lists_and_the_per_category_sum(
         self, gen: str, totals: dict[str, int]
@@ -682,6 +684,15 @@ class TestRecordedItemCounts:
             assert e.basis == ("source-derived",), c
             assert "1.1.0" in e.firmware and "7b628eb1" in e.firmware, c
             assert e.date == "2026-09-15", c
+
+    def test_the_1_2_1_record_is_a_device_read(self) -> None:
+        rec = self._mod().BASELINE_RECORDED_CATEGORY_SETS["cbm-1.2.1"]
+        assert rec.generation == "cbm"
+        assert rec.firmware.split()[0] == "1.2.1"
+        for c, e in rec.item_counts.items():
+            assert e.basis == ("device-read",), c
+            assert e.firmware.startswith("1.2.1"), c
+            assert e.date == "2026-12-18", c
 
     @pytest.mark.parametrize("gen,tokens", [
         ("cbm", ("UNVERIFIED", "never been read", "tag 1.1.0", "7b628eb1",
@@ -1501,8 +1512,87 @@ class TestTableLiveModule:
         mod = _table_live_module()
         rec, why = mod.record_for("cbm", c64u_allowed=False)
         assert rec is None and mod.C64U_ENV in why
-        rec, _why = mod.record_for("cbm", c64u_allowed=True)
-        assert rec is mod.BASELINE_RECORDED_CATEGORY_SETS["cbm"]
+        recs = mod.BASELINE_RECORDED_CATEGORY_SETS
+        cats = sorted(_C64U_CATEGORIES_2026_09_15)
+        rec, _why = mod.record_for(
+            "cbm", cats, c64u_allowed=True, firmware_version="1.1.0")
+        assert rec is recs["cbm"]
+        rec, _why = mod.record_for(
+            "cbm", cats, c64u_allowed=True, firmware_version="1.2.1")
+        assert rec is recs["cbm-1.2.1"]
+        # Same category list, no version, no counts: a tie, no guess.
+        rec, why = mod.record_for("cbm", cats, c64u_allowed=True)
+        assert rec is None and "ambiguous" in why
+
+    def test_firmware_version_and_counts_pick_between_cbm_records(self) -> None:
+        mod = _table_live_module()
+        recs = mod.BASELINE_RECORDED_CATEGORY_SETS
+        cats = sorted(_C64U_CATEGORIES_2026_09_15)
+        for key in ("cbm", "cbm-1.2.1"):
+            counts = {c: n.items for c, n in recs[key].item_counts.items()}
+            # Unknown version: the counts decide.
+            assert mod.recorded_set_for("cbm", cats, None, counts) is recs[key]
+            assert mod.recorded_set_for("cbm", cats, "9.9.9", counts) is recs[key]
+            # A known version wins over contradicting counts.
+        old = {c: n.items for c, n in recs["cbm"].item_counts.items()}
+        assert mod.recorded_set_for("cbm", cats, "1.2.1", old) is recs["cbm-1.2.1"]
+        # Counts equidistant from both records: still no guess.
+        half = dict(old)
+        half["Audio Mixer"] = 21
+        half["U64 Specific Settings"] = 29
+        half["User Interface Settings"] = 99
+        assert mod.recorded_set_for("cbm", cats, None, half) is None
+        # A version of another generation's record does not leak across.
+        assert mod.recorded_set_for("ultimate", sorted(_U64E_CATEGORIES_2026_09_12),
+                                    "1.2.1") is recs["ultimate"]
+
+    def test_recorded_set_for_strips_and_takes_the_last_candidate(self) -> None:
+        mod = _table_live_module()
+        recs = mod.BASELINE_RECORDED_CATEGORY_SETS
+        cats = sorted(_C64U_CATEGORIES_2026_09_15)
+        assert mod.recorded_set_for("cbm", cats, " 1.2.1 ") is recs["cbm-1.2.1"]
+        # No category listing: the version alone can still leave one record.
+        assert mod.recorded_set_for("cbm", None, "1.2.1") is recs["cbm-1.2.1"]
+        assert mod.recorded_set_for("cbm", None, "1.1.0") is recs["cbm"]
+        assert mod.recorded_set_for("cbm", None, None) is None
+
+    def test_the_version_never_picks_the_other_hardware(self) -> None:
+        """Hardware (the category list) is decided before the version."""
+        import dataclasses
+        from unittest import mock
+        mod = _table_live_module()
+        recs = dict(mod.BASELINE_RECORDED_CATEGORY_SETS)
+        recs["ultimate"] = dataclasses.replace(recs["ultimate"], firmware="3.15b")
+        from c64_test_harness.backends import ultimate64_baseline as base
+        with mock.patch.object(base, "BASELINE_RECORDED_CATEGORY_SETS", recs):
+            elite = sorted(_U64E_CATEGORIES_2026_09_12)
+            c64u = sorted(_C64U_3_15A_CATEGORIES)
+            assert mod.recorded_set_for("ultimate", elite, "3.15a") is recs["ultimate"]
+            assert mod.recorded_set_for("ultimate", c64u, "3.15b") is recs["ultimate-c64u"]
+
+    def test_pick_record_reads_counts_for_an_unrecorded_release(self) -> None:
+        mod = _table_live_module()
+        recs = mod.BASELINE_RECORDED_CATEGORY_SETS
+        cats = sorted(_C64U_CATEGORIES_2026_09_15)
+        info = {"product": "C64 Ultimate", "firmware_version": "1.2.2"}
+        gen = mod.DeviceCapabilities.from_info(info).generation
+        assert gen == "cbm"
+        # The recorded version picks without reading anything.
+        known = dict(info, firmware_version="1.2.1")
+        rec, _ = mod.pick_record(known, cats, c64u_allowed=True,
+                                 read_counts=lambda: pytest.fail("read"))
+        assert rec is recs["cbm-1.2.1"]
+        # Unrecorded version: ambiguous without counts, resolved with them.
+        rec, why = mod.pick_record(info, cats, c64u_allowed=True)
+        assert rec is None and why.startswith("ambiguous")
+        counts = {c: n.items for c, n in recs["cbm-1.2.1"].item_counts.items()}
+        rec, _ = mod.pick_record(info, cats, c64u_allowed=True,
+                                 read_counts=lambda: counts)
+        assert rec is recs["cbm-1.2.1"]
+        # The C64 Ultimate gate holds through pick_record, before any read.
+        rec, why = mod.pick_record(known, cats, c64u_allowed=False,
+                                   read_counts=lambda: pytest.fail("read"))
+        assert rec is None and why.startswith("device answers as the C64 Ultimate")
 
     def test_the_u64e_needs_no_second_gate(self) -> None:
         mod = _table_live_module()
