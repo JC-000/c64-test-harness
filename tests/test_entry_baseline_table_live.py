@@ -118,8 +118,8 @@ def record_for(
             return None, (
                 f"ambiguous: generation {generation!r} has several records "
                 f"and the device's category list "
-                f"({sorted(categories) if categories is not None else 'no category listing'}) "
-                f"does not pick one"
+                f"({sorted(categories) if categories is not None else 'no category listing'}), "
+                f"firmware version and item counts do not pick one"
             )
         return None, f"no recorded table for generation {generation!r}"
     return record, ""

@@ -25,7 +25,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **`recorded_set_for` chooses among a generation's entry-baseline records by firmware version, then by item counts (#676).** New optional arguments `firmware_version` and `item_counts`; existing calls behave as before. Two `cbm` records with the same category list no longer tie to `None` when the version is known, and `BASELINE_RECORDED_CATEGORY_SETS` gains a device-read record `"cbm-1.2.1"` for official C64 Ultimate firmware 1.2.1 (five categories differ from the 1.1.0 record). `BASELINE_NEVER_TOUCH_BY_GENERATION` carries the new key. The entry reset does not use the counts; only the live table comparison does, and it now compares a 1.2.1 device with the 1.2.1 record.
+- **`recorded_set_for` chooses among a generation's entry-baseline records by category list, then firmware version, then item counts (#676).** New optional arguments `firmware_version` and `item_counts`; existing calls behave as before. Two `cbm` records with the same category list no longer tie to `None` when the version is known, and `BASELINE_RECORDED_CATEGORY_SETS` gains a device-read record `"cbm-1.2.1"` for official C64 Ultimate firmware 1.2.1 (five categories differ from the 1.1.0 record). `BASELINE_NEVER_TOUCH_BY_GENERATION` carries the new key. The entry reset does not use the counts; only the live table comparison does, and it now compares a 1.2.1 device with the 1.2.1 record.
 
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments

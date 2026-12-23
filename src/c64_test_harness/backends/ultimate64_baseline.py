@@ -660,7 +660,7 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
             "C64 Ultimate hardware running the official 1.2.1 image loaded "
             "volatile (never flashed) (GET /v1/info: product 'C64 Ultimate', "
             "firmware_version 1.2.1, core 1.50, which grades generation "
-            "'cbm'), DeviceLock held, zero /Temp cost, n=1: 20 categories, "
+            "'cbm'), DeviceLock held, zero /Temp cost, n=2 (two identical reads): 20 categories, "
             "the same list as the 1.1.0 record.  recorded_set_for selects "
             "between this record and 'cbm' by firmware version, with item "
             "counts as the tie-break when the version is unknown"
@@ -1177,10 +1177,10 @@ def apply_factory_baseline(
     present: one category GET (the values before), one
     ``PUT /v1/configs/<category>:reset_to_default``, then one item GET per
     item for its ``current`` and ``default``.
-    **The total request count is therefore device-dependent and has only
-    been observed on the U64E** -- the C64U's category list was read once
-    (2026-09-15, 20 categories) but its 1.1.0 item lists have never been read
-    (official 1.2.1's were, 2026-12-18), so any figure quoted for the
+    **The total request count is therefore device-dependent; a measured
+    count exists for the U64E and for official 1.2.1 (199 bodyless requests
+    per acquire, 2026-12-18)** -- the C64U's 1.1.0 item lists have never been
+    read, so any figure quoted for the
     Ultimate line does not carry over to the CBM line.  Each record's
     per-category item counts, with their basis (device-read on the U64E,
     the C64 Ultimate hardware and official 1.2.1; source-derived only for

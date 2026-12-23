@@ -1589,6 +1589,10 @@ class TestTableLiveModule:
         rec, _ = mod.pick_record(info, cats, c64u_allowed=True,
                                  read_counts=lambda: counts)
         assert rec is recs["cbm-1.2.1"]
+        # The C64 Ultimate gate holds through pick_record, before any read.
+        rec, why = mod.pick_record(known, cats, c64u_allowed=False,
+                                   read_counts=lambda: pytest.fail("read"))
+        assert rec is None and why.startswith("device answers as the C64 Ultimate")
 
     def test_the_u64e_needs_no_second_gate(self) -> None:
         mod = _table_live_module()
