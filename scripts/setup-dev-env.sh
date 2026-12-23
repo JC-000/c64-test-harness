@@ -22,8 +22,9 @@
 #
 # Supported platforms:
 #   - Ubuntu 26.04 LTS: full apt-get + VICE source build path (target, #512).
-#     Ubuntu 25.04 / 25.10 still run, with a warning (both are past or near
-#     end of life; last verified 25.10, 2026-09-28).
+#     Ubuntu 25.04 / 25.10 still run, with a warning (both are past end of
+#     life, so their stock apt sources may no longer resolve; last verified
+#     25.10, 2026-09-28).
 #   - macOS (Darwin): Homebrew-based install of the `vice` bottle; bridge
 #     setup dispatches to setup-bridge-feth-macos.sh.
 # Other distros are warned against via check_os() but can proceed with --force.
@@ -352,7 +353,7 @@ stage_system_packages() {
     # Package list derived from:
     #   - VICE 3.10 configure.ac requirements for --enable-ethernet +
     #     --enable-gtk3ui + audio codecs
-    #   - Ubuntu 26.04 package names (best-effort mapping -- some names may have
+    #   - Ubuntu package names (26.04 lookups incomplete, #512; best-effort mapping -- some names may have
     #     drifted from earlier Ubuntu releases). If apt-get install fails on a
     #     specific package, grep for its base name with `apt-cache search` and
     #     update the list below.

@@ -301,7 +301,7 @@ Everything else is reported but does not fail the overall check: bridge, U64, sy
 
 ## Ubuntu 26.04 LTS: `scripts/setup-dev-env.sh`
 
-> **Not yet run on 26.04** (#512 stays open until it is). Ubuntu 26.04 LTS is the target (#512) and has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 are still accepted, with a warning.
+> **Not yet run on 26.04** (#512 stays open until it is). Ubuntu 26.04 LTS is the target; the last real run is the 25.10 one below. 25.04 and 25.10 are still accepted, with a warning.
 >
 > **Last run 2026-09-28: passed** (#500), in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off). The first run at `2654952` failed: VICE's `configure` stopped on missing flex, bison, dos2unix, xa65, libevdev and libcurl headers, and after those were added the headless GTK3 `x64sc --help` printed no options, so the probe reported "built without --enable-ethernet". With both fixed, a second fresh VM ran `--dry-run`, then the real install (`SETUP_EXIT=0`, verify READY, 18 ok, 0 missing, 1 skipped), then an idempotent re-run (every stage skipped, READY), then `verify-dev-env.sh --smoke` (READY, VICE launched, 8 bytes round-tripped, no `x64sc` left running). A server image is not Ubuntu Desktop: the desktop-only parts (a display for the GTK3 window) are not covered. The macOS branch's first recorded run is under [macOS (Homebrew)](#macos-homebrew).
 

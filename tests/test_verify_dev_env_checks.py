@@ -326,6 +326,15 @@ def test_setup_forced_non_apt_distro_skips_apt_get(tmp_path):
     assert "apt-get install" not in proc.stdout, proc.stdout
 
 
+def test_setup_ubuntu_26_04_is_the_target_without_a_warning(tmp_path):
+    osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="26.04"\n')
+    proc = _run(_setup_program(osr, 0), {"C64H_OS_RELEASE": str(osr)})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "no longer the target" not in out, out
+    assert "Ubuntu 26.04 LTS confirmed" in out, out
+
+
 def test_setup_ubuntu_25_is_accepted_with_a_warning(tmp_path):
     osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="25.10"\n')
     proc = _run(_setup_program(osr, 0), {"C64H_OS_RELEASE": str(osr)})
@@ -698,6 +707,13 @@ def test_stage3_builds_the_venv_with_a_python_that_meets_requires_python(tmp_pat
 
 def test_stage3_prefers_the_distro_python3_over_a_newer_versioned_one(tmp_path):
     _proc, venv, venv_calls = _stage3_with(tmp_path, {"python3": "3, 11, 9", "python3.13": "3, 13, 16"})
+    assert venv_calls == [f"python3 -m venv --system-site-packages {venv}"], venv_calls
+
+
+def test_stage3_distro_python3_beats_every_newer_versioned_name(tmp_path):
+    fakes = {"python3": "3, 11, 9"}
+    fakes.update({f"python3.{m}": f"3, {m}, 0" for m in (14, 13, 12)})
+    _proc, venv, venv_calls = _stage3_with(tmp_path, fakes)
     assert venv_calls == [f"python3 -m venv --system-site-packages {venv}"], venv_calls
 
 
