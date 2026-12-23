@@ -192,9 +192,12 @@ settle), the two devices giving identical rows:
   does not scale the wheel.  In :func:`mouse_position_delta` terms a positive
   vertical detent gives ``dy`` -20 (POT Y raw +40, the opposite sense to
   ``move`` ``y``) and a positive horizontal detent ``dx`` -16 (POT X raw
-  -32).  The comment recording these rows says "negative POT delta"; that
-  reading is the ``mouse_position_delta`` one and is the one consistent with
-  the n=1 vertical row above.
+  -32).  Sense: the raw +40 on POT Y per positive vertical
+  detent is the n=1 row above; the ``dy`` -20 / ``dx`` -16 forms read the
+  n=9 report's "negative POT delta" as a ``mouse_position_delta`` result,
+  which is the reading consistent with that row (the raw log was not
+  re-read, so the horizontal sense rests on that reading and on the
+  earlier -32 raw row).
 * **Wheel Sensitivity** (both devices, same date, ``Mouse Mode`` ``Mouse``;
   n not recorded): 1 / 4 / 8 / 16 gave about 2.5 x the setting
   per vertical detent (2 or 3 at 1, 10 at 4, 20 at 8; wrapped at 16) and 2 x
