@@ -207,6 +207,34 @@ def test_bad_status_and_bad_reply_are_uci_errors(monkeypatch):
         T.uci_set_device_time(_transport(), UTC_NOON)
 
 
+@pytest.mark.parametrize("data", [
+    b"xx Wed 2026/12/23 12:00:00",      # junk before
+    b"Wed 2026/12/23 12:00:00 xx",      # junk after
+])
+def test_reply_with_surrounding_junk_is_a_uci_error(monkeypatch, data):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    rtc.now = datetime(2026, 12, 23, 12, 0, 1)
+    # Only the SET reply is junk; the later GET_TIME is well formed, so the
+    # error can only come from the SET reply parse.
+    monkeypatch.setattr(
+        u, "_run_control_routine",
+        lambda t, c, code, to: u.UCIControlReply(c, "00,OK", data) if c == 0x27
+        else rtc._run(t, c, code, to))
+    with pytest.raises(u.UCIError):
+        T.uci_set_device_time(_transport(), UTC_NOON)
+
+
+def test_reply_with_out_of_range_date_is_a_uci_error_not_a_value_error(monkeypatch):
+    rtc = FakeRtc()
+    rtc.install(monkeypatch)
+    monkeypatch.setattr(u, "_run_control_routine",
+                        lambda t, c, code, to: u.UCIControlReply(
+                            c, "00,OK", b"Wed 2026/13/23 12:00:00"))
+    with pytest.raises(u.UCIError):
+        T.uci_set_device_time(_transport(), UTC_NOON)
+
+
 def test_every_listed_zone_maps_to_a_real_iana_zone():
     for name, iana in T._ZONE_IANA.items():
         ZoneInfo(iana)

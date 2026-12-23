@@ -21,7 +21,7 @@ Gates (everything unset -> skips cleanly):
 
 * ``TIME_ZONE_SET_LIVE=1`` -- additionally (with ``TIME_ZONE_UCI_LIVE=1``), for
   the clock SET (#638): reads the device clock and ``SNTP Enable``, sets the
-  clock three times to host UTC minus 2 days 17 min 23 s through
+  clock three times to host UTC minus 2 days, plus 17 min 23 s through
   ``uci_set_device_time`` (a positive control: each must read back there and
   more than a day from the clock found), then in a ``finally`` sets it to host
   UTC three times and checks it. A pair that an SNTP reply overwrote is
@@ -127,7 +127,7 @@ def test_uci_clock_read_is_plausible(client: Ultimate64Client) -> None:
 def test_uci_clock_set_far_from_now_then_back_to_host_utc(client: Ultimate64Client) -> None:
     """Positive control: a set that did something moves the clock by days.
 
-    Three sets to host UTC minus 2 days 17 min 23 s (not a whole hour), each
+    Three sets to host UTC minus 2 days, plus 17 min 23 s (not a whole hour), each
     required to read back at that time and to differ from the clock found by
     more than a day; then, in a ``finally``, the clock goes back to host UTC
     and is checked. An SNTP reply landing between a set and its read puts the
@@ -135,9 +135,11 @@ def test_uci_clock_set_far_from_now_then_back_to_host_utc(client: Ultimate64Clie
     upstream's own E2E test does.
     """
     from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
 
     from c64_test_harness.backends.ultimate64 import Ultimate64Transport
-    from c64_test_harness.backends.ultimate64_time import DeviceTimeMismatchError
+    from c64_test_harness.backends.ultimate64_time import (
+        _ZONE_IANA, DeviceTimeMismatchError)
 
     t = Ultimate64Transport(host=_HOST, password=_PW, timeout=10.0)
     uci_prior: bool | None = None
@@ -155,8 +157,14 @@ def test_uci_clock_set_far_from_now_then_back_to_host_utc(client: Ultimate64Clie
                 return uci_set_device_time(t, when)
             except DeviceTimeMismatchError as e:
                 last = e
-                # resync: the clock holds host time (SNTP overwrote the set)
-                host_local = uci_get_device_time(t)
+                # A resync is the clock holding HOST time (SNTP overwrote the
+                # set): e.observed must be near host now in the device zone.
+                # Anything else is a real set failure and is raised.
+                iana = _ZONE_IANA.get(zone)
+                if iana is None:
+                    raise
+                host_local = (datetime.now(timezone.utc)
+                              .astimezone(ZoneInfo(iana)).replace(tzinfo=None))
                 if abs((host_local - e.observed).total_seconds()) < 60:
                     resyncs += 1
                     continue
