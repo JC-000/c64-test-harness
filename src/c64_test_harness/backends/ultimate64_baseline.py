@@ -349,8 +349,8 @@ BASELINE_NEVER_TOUCH: dict[str, str] = {
         "u64_config.cc:704/708)"
     ),
     "Clock Settings": (
-        "ULTIMATE LINE ONLY (read at 7f6fcb51, the U64E's then flashed fork "
-        "build: rtc_i2c.cc:79-80 registers the store, "
+        "ULTIMATE LINE ONLY (read at build C in docs/u64_recovery.md, the U64E's then flashed "
+        "fork build: rtc_i2c.cc:79-80 registers the store, "
         "target/u64/nios2/ultimate/Makefile:67 builds it).  "
         "the RTC (Year..Seconds, defaults 2015-10-13 16:52:55, rtc.cc:26-34). "
         "RtcConfigStore::effectuate is empty, so a reset only sets RAM + "
@@ -595,7 +595,7 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
     "cbm": RecordedCategorySet(
         generation="cbm",
         device="C64U (C64 Ultimate)",
-        firmware="1.1.0 (tag 1.1.0 = 7b628eb1, u64ii target)",
+        firmware="1.1.0 (tag 1.1.0, u64ii target)",
         date="2026-09-15",
         source=(
             "one bodyless GET /v1/configs, DeviceLock held, zero /Temp cost, "
@@ -625,7 +625,7 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
                 "User Interface Settings": 6,
             },
             basis=("source-derived",),
-            firmware="1.1.0 (tag 1.1.0 = 7b628eb1, u64ii target)",
+            firmware="1.1.0 (tag 1.1.0, u64ii target)",
             date="2026-09-15",
         ),
         totals={"covered": 157, "never_touch": 32, "neither": 12, "all": 201},
@@ -634,7 +634,7 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
             "been read on the device (a bodyless per-category GET costs zero "
             "/Temp attachments; the device was unreachable when last "
             "attempted).  Derived 2026-09-15 for #342 from firmware source at "
-            "tag 1.1.0 (7b628eb1): each store's t_cfg_definition[] run through "
+            "tag 1.1.0: each store's t_cfg_definition[] run through "
             "cc -E -P with the u64ii build flags from "
             "target/u64ii/riscv/ultimate/Makefile:226 (-DRISCV -DU64=2 "
             "-DUSB2513 -DOS -DCLOCK_FREQ=100000000 -DFP_SUPPORT=1 "
@@ -840,7 +840,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
         "cbm-1.2.1": "present (device read 2026-12-18, official 1.2.1); presence device-read; reason not re-read for 1.2.1",
     },
     "Clock Settings": {
-        "ultimate": "present; reason read at 7f6fcb51 (rtc_i2c.cc, rtc.cc)",
+        "ultimate": "present; reason read at build C (rtc_i2c.cc, rtc.cc)",
         "ultimate-c64u": "absent (device read 2026-12-15, 3.15a development build) -- C64 Ultimate hardware has no Clock Settings store on Ultimate-line firmware either",
         "cbm": (
             "absent (measured 2026-09-15; source: tag 1.1.0 builds "

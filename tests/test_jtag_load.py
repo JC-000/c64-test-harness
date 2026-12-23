@@ -384,8 +384,8 @@ class FakeBrowser:
 
 def test_power_cycle_menu_then_down_then_up(env):
     ev = env[0]
-    client = FakeClient(ev, [info("f1a5bed00"), info("f1a5bed00"), None, None, info("f1a5bed00")])
-    rec = jl.power_cycle("c64u", expect_git_hash="f1a5bed00", lock_factory=locks(ev), client_factory=client,
+    client = FakeClient(ev, [info("0123abcd0"), info("0123abcd0"), None, None, info("0123abcd0")])
+    rec = jl.power_cycle("c64u", expect_git_hash="0123abcd0", lock_factory=locks(ev), client_factory=client,
                          browser_factory=lambda h: FakeBrowser(ev), sleep=lambda s: None, log=lambda m: None)
     assert rec["result"] == "ok"
     seq = [e for e in ev if e[0] in ("acquire", "category", "press", "socket_close", "telnet_close", "release")]
@@ -405,7 +405,7 @@ def test_power_cycle_refuses_other_product(env):
 def test_power_cycle_that_never_drops_fails(env):
     ev = env[0]
     t = [0.0]
-    client = FakeClient(ev, [info("f1a5bed00")])
+    client = FakeClient(ev, [info("0123abcd0")])
     with pytest.raises(jl.JtagLoadError) as e:
         jl.power_cycle("c64u", lock_factory=locks(ev), client_factory=client, down_timeout=5,
                        browser_factory=lambda h: FakeBrowser(ev), sleep=lambda s: None,
@@ -438,7 +438,7 @@ def test_payload_from_app_round_trip_and_refusals(tmp_path):
 @pytest.mark.parametrize("browser_kw", [{"highlight": "Power OFF"}, {"items": ("Reset C64", "Power OFF")}])
 def test_power_cycle_never_presses_enter_off_target(env, browser_kw):
     ev = env[0]
-    client = FakeClient(ev, [info("f1a5bed00")])
+    client = FakeClient(ev, [info("0123abcd0")])
     with pytest.raises(jl.JtagLoadError) as e:
         jl.power_cycle("c64u", lock_factory=locks(ev), client_factory=client,
                        browser_factory=lambda h: FakeBrowser(ev, **browser_kw), sleep=lambda s: None,
@@ -661,8 +661,8 @@ def test_power_cycle_answers_the_sid_popup_first(env):
     ev = env[0]
     b = FakeBrowser(ev)
     b.screens = [SID_POPUP]
-    client = FakeClient(ev, [info("f1a5bed00"), info("f1a5bed00"), None, None, info("f1a5bed00")])
-    jl.power_cycle("c64u", expect_git_hash="f1a5bed00", lock_factory=locks(ev), client_factory=client,
+    client = FakeClient(ev, [info("0123abcd0"), info("0123abcd0"), None, None, info("0123abcd0")])
+    jl.power_cycle("c64u", expect_git_hash="0123abcd0", lock_factory=locks(ev), client_factory=client,
                    browser_factory=lambda h: b, sleep=lambda s: None, log=lambda m: None)
     seq = [e for e in ev if e[0] in ("popup", "category", "press")]
     assert seq[0] == ("popup", "o") and ("press", "ENTER") in seq

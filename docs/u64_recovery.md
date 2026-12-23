@@ -949,9 +949,10 @@ not an ancestor of bce4535e; a `u64ii` release cut from `master` after
 Measurements in these docs, in code comments and in the skill name the
 firmware they ran on. Where that build is not a public upstream commit, it
 is named by one of the labels below, used identically everywhere. The
-package's recorded data (for example the `firmware=` fields of the
-entry-baseline records and a few error messages) still carries the original
-build identifiers, so a reader can map those strings to a label here. Dates
+package's recorded data (the `firmware=` fields of the entry-baseline
+records, a few error messages, the test constants and the recorded Remote
+Menu screens) carries no build identifiers of that kind: where it names a
+build it uses these labels, and test constants are synthetic values. Dates
 are commit dates verified against the public repository where it has the
 commit, and otherwise the date of the measurement.
 

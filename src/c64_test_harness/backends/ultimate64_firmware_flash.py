@@ -585,7 +585,7 @@ def operator_instruction(family: str, kind: str, *, reformat_flash_disk: bool) -
     if family == "c64u" and kind == "silent":
         return (
             "C64U SILENT image: the updater asks nothing and resets the configuration. "
-            "By source (bench updater 7b15448a7, update_common.h turn_off with SILENT) "
+            "By source (bench updater, bench build E, update_common.h turn_off with SILENT) "
             "it then has the module switch the machine off and on again (off 2 s), with "
             "no button press. On the C64U on 2026-11-09 (n=1) REST came back about 125 s "
             "after the Run Update ENTER, with no button press. Do not press any key or "
@@ -703,7 +703,7 @@ def _identity_problems(info: dict, exp: _Expect) -> list[str]:
                             "build) reports 'C64 Ultimate'")
         if "git_commit_hash" in info:
             problems.append(f"git_commit_hash {info['git_commit_hash']!r} is reported; "
-                            "official 1.1.0 reports none (routes.cc:129-145 at 7b628eb1)")
+                            "official 1.1.0 reports none (routes.cc:129-145 at tag 1.1.0)")
     if exp.firmware_version is not None and info.get("firmware_version") != exp.firmware_version:
         problems.append(f"firmware_version is {info.get('firmware_version')!r}, expected "
                         f"{exp.firmware_version!r}")

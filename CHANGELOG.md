@@ -25,6 +25,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **Recorded build identifiers in data strings and messages were replaced by the labels from `docs/u64_recovery.md` (#645).** The baseline records' `firmware=` text (the version word that selects a record is unchanged), a few firmware-flash and Remote Menu messages and notes now say "build C", "build D", "bench build E" or "tag 1.1.0" instead of a git hash. Test constants and the recorded Remote Menu screens use same-length placeholders. No selection or comparison behaviour changed.
 - **`scripts/setup-dev-env.sh` targets Ubuntu 26.04 LTS and prefers the distro's `python3` on Linux (#512).**
   - *What changed:* 26.04 passes the OS check cleanly; 25.04 and 25.10 (both past end of life) are now refused without `--force`, which still lets them through with an end-of-life caution; any other Ubuntu release is refused without `--force` as before. Stage 3 on Linux now tries plain `python3` before `python3.14` ... `python3.10`, so a stray versioned interpreter on PATH no longer beats the distro's.
   - *Who is affected:* Users on Ubuntu 25.04 / 25.10 (now need `--force`); Linux users of the installer whose PATH holds a newer `python3.1x` than the distro `python3`: the new venv is built on the distro's. An existing venv is reused as before.

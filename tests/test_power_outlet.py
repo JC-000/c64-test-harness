@@ -90,8 +90,8 @@ def u64e(h):
 def test_u64e_sequence_graceful_off_wait_on_back(env):
     ev = env
     plug = Plug(ev)
-    rec, sleeps = cycle(ev, plug, Client(ev, plug, u64e("f1a5bed00"), u64e("f1a5bed00")), host="u64e",
-                        expect_git_hash="f1a5bed00")
+    rec, sleeps = cycle(ev, plug, Client(ev, plug, u64e("0123abcd0"), u64e("0123abcd0")), host="u64e",
+                        expect_git_hash="0123abcd0")
     assert rec["result"] == "ok"
     assert [e for e in ev if e[0] != "get_info"] == [("acquire",), ("poweroff",), ("outlet", "OFF"), ("outlet", "ON"),
                                                      ("release",)]
@@ -114,7 +114,7 @@ def test_a_u64_line_cycle_says_before_the_cut_that_the_board_will_stay_off(env, 
     in the record, also when the board does answer again (someone pressed the button)."""
     ev = env
     plug = Plug(ev)
-    i = info("f1a5bed00", uid="DEF456", product=product)
+    i = info("0123abcd0", uid="DEF456", product=product)
     rec, _ = cycle(ev, plug, Client(ev, plug, i, i), host="u64e", graceful=graceful, log=_notices(ev))
     sent = [("poweroff",)] if graceful is None else []
     assert ev == [("acquire",), ("notice",)] + sent + [("outlet", "OFF"), ("outlet", "ON"), ("notice",), ("release",)]
@@ -127,7 +127,7 @@ def test_the_stay_off_notice_is_the_u64_lines_only(env, product, kw):
     """Nothing is claimed about a product the statement does not cover: no notice, and the record says False."""
     ev = env
     plug = Plug(ev)
-    i = info("f1a5bed00", product=product)
+    i = info("0123abcd0", product=product)
     rec, _ = cycle(ev, plug, Client(ev, plug, i, i), log=_notices(ev), **kw)
     assert ("notice",) not in ev and ("outlet", "OFF") in ev
     assert rec["result"] == "ok" and rec["expect_off_until_button"] is False
@@ -141,7 +141,7 @@ def test_a_u64_line_board_that_stays_off_is_its_own_outcome_with_the_record(env,
     ev = env
     plug = Plug(ev)
     with pytest.raises(po.OutletStaysOffError) as e:
-        cycle(ev, plug, Client(ev, plug, u64e("f1a5bed00"), None), host="u64e", graceful=graceful, up_timeout=0)
+        cycle(ev, plug, Client(ev, plug, u64e("0123abcd0"), None), host="u64e", graceful=graceful, up_timeout=0)
     assert isinstance(e.value, po.OutletError)
     rec = e.value.record
     assert rec["result"] == po.RESULT_STAYS_OFF != "ok" and "info" not in rec
@@ -151,10 +151,10 @@ def test_a_u64_line_board_that_stays_off_is_its_own_outcome_with_the_record(env,
 
 
 @pytest.mark.parametrize("host, before, after, kw", [
-    ("c64u", info("f1a5bed00"), None, {}),                                    # C64U: its power-on mode decides
-    ("c64u", info("f1a5bed00"), None, {"c64u_poweroff": True}),
-    ("c64u", info("f1a5bed00", product="C64 Ultimate (MK1)"), None, {}),      # nothing known either way
-    ("u64e", u64e("f1a5bed00"), info("f1a5bed00", uid="FED789", product="Ultimate 64 Elite"), {}),  # wrong board
+    ("c64u", info("0123abcd0"), None, {}),                                    # C64U: its power-on mode decides
+    ("c64u", info("0123abcd0"), None, {"c64u_poweroff": True}),
+    ("c64u", info("0123abcd0", product="C64 Ultimate (MK1)"), None, {}),      # nothing known either way
+    ("u64e", u64e("0123abcd0"), info("0123abcd0", uid="FED789", product="Ultimate 64 Elite"), {}),  # wrong board
 ], ids=["c64u", "c64u-after-poweroff", "mk1", "u64e-wrong-board-answers"])
 def test_only_a_silent_u64_line_board_gets_the_stay_off_outcome(env, host, before, after, kw):
     ev = env
@@ -171,10 +171,10 @@ def _fake_time():
 
 
 @pytest.mark.parametrize("host, before, kw, absent", [
-    ("u64e", u64e("f1a5bed00"), {}, "power button"),
-    ("u64e", u64e("f1a5bed00"), {"graceful": False}, "power button"),
-    ("c64u", info("f1a5bed00"), {}, "power-on mode"),
-    ("c64u", info("f1a5bed00"), {"c64u_poweroff": True}, "power-on mode"),
+    ("u64e", u64e("0123abcd0"), {}, "power button"),
+    ("u64e", u64e("0123abcd0"), {"graceful": False}, "power button"),
+    ("c64u", info("0123abcd0"), {}, "power-on mode"),
+    ("c64u", info("0123abcd0"), {"c64u_poweroff": True}, "power-on mode"),
 ], ids=["u64e", "u64e-no-poweroff", "c64u", "c64u-after-poweroff"])
 def test_a_board_that_answers_with_another_hash_is_up_and_is_not_told_to_be_powered_on(env, host, before, kw, absent):
     """--expect-hash after the cycle, and the bound board answers on another build for the whole wait: it is ON.
@@ -184,11 +184,11 @@ def test_a_board_that_answers_with_another_hash_is_up_and_is_not_told_to_be_powe
     plug = Plug(ev)
     after = dict(before, git_commit_hash="0123456789")
     with pytest.raises(po.OutletError) as e:
-        cycle(ev, plug, Client(ev, plug, before, after), host=host, expect_git_hash="f1a5bed00", up_timeout=10,
+        cycle(ev, plug, Client(ev, plug, before, after), host=host, expect_git_hash="0123abcd0", up_timeout=10,
               **_fake_time(), **kw)
     msg = str(e.value)
     assert not isinstance(e.value, po.OutletStaysOffError)
-    assert "0123456789" in msg and "f1a5bed00" in msg
+    assert "0123456789" in msg and "0123abcd0" in msg
     assert absent not in msg and "powers up by itself" not in msg, msg
     assert plug.on and ev[-1] == ("release",)
 
@@ -226,7 +226,7 @@ def test_c64u_is_never_powered_off_by_default(env):
     """No poweroff on the C64U by default (it stores last-state OFF). The outlet is just cut and restored."""
     ev = env
     plug = Plug(ev)
-    rec, _ = cycle(ev, plug, Client(ev, plug, info("f1a5bed00"), info("f1a5bed00")))
+    rec, _ = cycle(ev, plug, Client(ev, plug, info("0123abcd0"), info("0123abcd0")))
     assert [e for e in ev if e[0] != "get_info"] == [("acquire",), ("outlet", "OFF"), ("outlet", "ON"), ("release",)]
     assert rec["result"] == "ok" and rec["poweroff"] is False
     assert rec["graceful"] is False and rec["c64u_poweroff"] is False
@@ -236,10 +236,10 @@ def test_c64u_poweroff_needs_its_own_flag(env):
     ev = env
     plug = Plug(ev)
     with pytest.raises(po.OutletError):                 # graceful=True alone is refused, before switching
-        cycle(ev, plug, Client(ev, plug, info("f1a5bed00"), info("f1a5bed00")), graceful=True)
+        cycle(ev, plug, Client(ev, plug, info("0123abcd0"), info("0123abcd0")), graceful=True)
     assert ev == [("acquire",), ("release",)]
     ev.clear()
-    rec, _ = cycle(ev, plug, Client(ev, plug, info("f1a5bed00"), info("f1a5bed00")), c64u_poweroff=True)
+    rec, _ = cycle(ev, plug, Client(ev, plug, info("0123abcd0"), info("0123abcd0")), c64u_poweroff=True)
     assert ("poweroff",) in ev and rec["poweroff"] is True
     assert rec["graceful"] is True and rec["c64u_poweroff"] is True
 
@@ -286,7 +286,7 @@ def test_the_poweroff_decision_follows_the_product(env, product, graceful, c64u_
     """The same unique_id under every product: only the product decides, and a refusal comes before any switching."""
     ev = env
     plug = Plug(ev)
-    client = Client(ev, plug, _info("f1a5bed00", product), _info("f1a5bed00", product))
+    client = Client(ev, plug, _info("0123abcd0", product), _info("0123abcd0", product))
     if want == REFUSE:
         with pytest.raises(po.OutletError):
             cycle(ev, plug, client, graceful=graceful, c64u_poweroff=c64u_poweroff)
@@ -314,7 +314,7 @@ def test_a_different_product_after_the_cycle_is_an_identity_failure(env, before)
     ev = env
     plug = Plug(ev)
     with pytest.raises(po.OutletError):
-        cycle(ev, plug, Client(ev, plug, _info("f1a5bed00", before), _info("f1a5bed00", "Ultimate 99")))
+        cycle(ev, plug, Client(ev, plug, _info("0123abcd0", before), _info("0123abcd0", "Ultimate 99")))
     assert ev == [("acquire",), ("outlet", "OFF"), ("outlet", "ON"), ("release",)] and plug.on
 
 
@@ -335,7 +335,7 @@ def test_rest_down_cuts_by_default_and_refuses_an_explicit_poweroff(env, gracefu
     """With REST down nothing can be sent and the product is unknown: an explicit poweroff request cannot be honoured."""
     ev = env
     plug = Plug(ev)
-    client = Down(ev, plug, None, info("f1a5bed00"))
+    client = Down(ev, plug, None, info("0123abcd0"))
     if want == REFUSE:
         with pytest.raises(po.OutletError):
             cycle(ev, plug, client, graceful=graceful, c64u_poweroff=c64u_poweroff)
@@ -369,14 +369,14 @@ def test_outlet_stuck_on_is_an_error_and_never_left_off(env):
     ev = env
     plug = Plug(ev, stuck=True)
     with pytest.raises(po.OutletError):
-        cycle(ev, plug, Client(ev, plug, info("f1a5bed00"), info("f1a5bed00")))
+        cycle(ev, plug, Client(ev, plug, info("0123abcd0"), info("0123abcd0")))
     assert ev[-2] == ("outlet", "ON") and ev[-1] == ("release",)
 
 
 def test_dead_app_still_gets_cut(env):
     ev = env
     plug = Plug(ev)
-    rec, _ = cycle(ev, plug, Down(ev, plug, None, u64e("f1a5bed00")), host="u64e")   # a U64E would get a poweroff
+    rec, _ = cycle(ev, plug, Down(ev, plug, None, u64e("0123abcd0")), host="u64e")   # a U64E would get a poweroff
     assert ("poweroff",) not in ev and ("outlet", "OFF") in ev and rec["result"] == "ok"
 
 
@@ -385,13 +385,13 @@ HINTS = (C64U_HINT, POWEROFF_CLAUSE, GENERIC_HINT, STAYS_OFF)
 
 
 @pytest.mark.parametrize("host,before,stage,kw,want", [
-    ("c64u", info("f1a5bed00"), "network", {}, [C64U_HINT]),
-    ("c64u", info("f1a5bed00"), "network", {"c64u_poweroff": True}, [C64U_HINT, POWEROFF_CLAUSE]),
-    ("c64u", info("f1a5bed00"), "identity", {}, []),
-    ("c64u", info("f1a5bed00", product="C64 Ultimate (MK1)"), "network", {}, [GENERIC_HINT]),
-    ("u64e", u64e("f1a5bed00"), "network", {}, [STAYS_OFF]),
-    ("u64e", u64e("f1a5bed00"), "network", {"graceful": False}, [STAYS_OFF]),
-    ("u64e", u64e("f1a5bed00"), "identity", {}, []),
+    ("c64u", info("0123abcd0"), "network", {}, [C64U_HINT]),
+    ("c64u", info("0123abcd0"), "network", {"c64u_poweroff": True}, [C64U_HINT, POWEROFF_CLAUSE]),
+    ("c64u", info("0123abcd0"), "identity", {}, []),
+    ("c64u", info("0123abcd0", product="C64 Ultimate (MK1)"), "network", {}, [GENERIC_HINT]),
+    ("u64e", u64e("0123abcd0"), "network", {}, [STAYS_OFF]),
+    ("u64e", u64e("0123abcd0"), "network", {"graceful": False}, [STAYS_OFF]),
+    ("u64e", u64e("0123abcd0"), "identity", {}, []),
 ], ids=["c64u-network", "c64u-network-after-poweroff", "c64u-identity", "mk1-network", "u64e-network",
         "u64e-network-no-poweroff", "u64e-identity"])
 def test_the_power_up_hint_follows_only_a_device_that_did_not_come_back(env, host, before, stage, kw, want):
@@ -400,7 +400,7 @@ def test_the_power_up_hint_follows_only_a_device_that_did_not_come_back(env, hos
     generic one); a wrong board answering gets none."""
     ev = env
     plug = Plug(ev)
-    after = None if stage == "network" else info("f1a5bed00", uid="FED789", product=before["product"])
+    after = None if stage == "network" else info("0123abcd0", uid="FED789", product=before["product"])
     with pytest.raises(po.OutletError) as e:
         cycle(ev, plug, Client(ev, plug, before, after), host=host, up_timeout=0 if stage == "network" else 5, **kw)
     msg = str(e.value)
@@ -560,7 +560,7 @@ def test_no_graceful_and_the_c64u_poweroff_flag_contradict_and_are_refused(env, 
     ev = env
     plug = Plug(ev)
     with pytest.raises(po.OutletError):
-        cycle(ev, plug, Client(ev, plug, info("f1a5bed00"), info("f1a5bed00")), graceful=False, c64u_poweroff=True)
+        cycle(ev, plug, Client(ev, plug, info("0123abcd0"), info("0123abcd0")), graceful=False, c64u_poweroff=True)
     assert ev == []
     called = []
     monkeypatch.setattr(po, "outlet_cycle", lambda host, **kw: called.append(kw) or {"result": "ok"})

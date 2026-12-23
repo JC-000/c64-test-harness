@@ -682,7 +682,7 @@ class TestRecordedItemCounts:
         for c, e in rec["cbm"].item_counts.items():
             # Never read on the device: source-derived ONLY, and it must say so.
             assert e.basis == ("source-derived",), c
-            assert "1.1.0" in e.firmware and "7b628eb1" in e.firmware, c
+            assert "1.1.0" in e.firmware, c
             assert e.date == "2026-09-15", c
 
     def test_the_1_2_1_record_is_a_device_read(self) -> None:
@@ -695,7 +695,7 @@ class TestRecordedItemCounts:
             assert e.date == "2026-12-18", c
 
     @pytest.mark.parametrize("gen,tokens", [
-        ("cbm", ("UNVERIFIED", "never been read", "tag 1.1.0", "7b628eb1",
+        ("cbm", ("UNVERIFIED", "never been read", "tag 1.1.0",
                  "target/u64ii/riscv/ultimate/Makefile:226", "-DU64=2",
                  "-DCLOCK_FREQ=100000000", "-DCOMMODORE=1", "cc -E -P",
                  "STRING", "STRFUNC", "STRPASS", "ENUM", "VALUE",
