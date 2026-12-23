@@ -26,7 +26,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 ### Behaviour changes
 
 - **`flash_esp` answers the failure popups of upstream GideonZ/1541ultimate PR #1122 (#635).** "File is empty.", "File is truncated.", "Could not read file.", "Could not read segment." and "Flashing Error -7" / "-8" now raise `EspFlashFailedError` (popup answered once with `o`) instead of `RemoteMenuUnexpectedScreenError`; `module_restarted` is now `bool | None`: False for "File is empty." and "File is truncated." (drawn before the module is touched), `None` (unknown) for "Could not read file." (two sites, one after the segments were written), "Could not switch to download mode.", "Could not read header." and "Incorrect signature in file." (firmware-generation dependent). The CLI now deletes the upload after these popups too, since they are `EspFlashFailedError`. Any other unknown popup still raises with no key sent.
-
+- **`run_prg_via_sys` waits 2 s, not 6 s, after `READY.` on an Ultimate 64 (#664).**
+  - *What changed:* `execute._U64_POST_READY_SETTLE` is 2.0 (was 6.0). The
+    head re-verification and rewrite are unchanged. Measured with
+    `scripts/post_ready_settle_probe.py` on an Ultimate 64 Elite and on C64
+    Ultimate hardware (3.15a development builds based on upstream master):
+    nothing rewrote `$0801/$0802` after the new `READY.` in 60 of 60 trials.
+  - *Who is affected:* every `run_prg_via_sys(reset=True)` on an Ultimate: up to 4 s
+    faster (a body write longer than 2 s saves less). Firmware not measured is not covered.
+  - *What to do:* nothing; `settle_after_ready=` still overrides it.
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments
     `method="auto"` and `file_timeout=None`; `extract_snapshot` has

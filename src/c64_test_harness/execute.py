@@ -916,10 +916,19 @@ def parse_basic_sys_address(prg: bytes, *, basic_start: int = 0x0801) -> int | N
 #: How much of the program head :func:`_write_prg_body_verified` re-checks.
 _PRG_HEAD_VERIFY_BYTES = 64
 
-#: Seconds after ``READY.`` before a U64 can be trusted not to zero the
-#: BASIC program pointer.  The event lands between ~2 s and ~5 s after the
-#: banner (see :func:`_write_prg_body_verified`); 6 s leaves a margin.
-_U64_POST_READY_SETTLE = 6.0
+#: Seconds after ``READY.`` that a U64 is given to finish its post-reset
+#: work before the program head is trusted.  The zeroing of ``$0801/$0802``
+#: that this once covered (2-5 s after the banner, n=4) was seen while the
+#: ``READY.`` wait could still match the old prompt; since #633 the wait
+#: returns only for the new screen, and nothing rewrote the span afterwards
+#: in 60 of 60 trials (an Ultimate 64 Elite and C64 Ultimate hardware, 3.15a
+#: development builds based on upstream master, 2026-12-16 and 2026-12-22;
+#: other firmware not measured; ``scripts/post_ready_settle_probe.py``, reads
+#: polled, each briefly stopping the 6510, watched 8-10 s, #664).  The head is
+#: re-verified and rewritten until this settle has elapsed; a rewrite later
+#: than that is not caught, so the settle is the window and 2 s is a margin
+#: over the ~0 s observed need.
+_U64_POST_READY_SETTLE = 2.0
 
 #: Zero-page byte the reset wait plants before ``transport.reset()``.  The
 #: KERNAL RAM test zeroes ``$0002-$0101`` first thing, so reading it back as
@@ -1019,10 +1028,13 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     """Write *body* at *load_addr* and only return once its head is intact
     **after the machine has settled**.
 
-    On the U64, ``READY.`` appearing on screen is not the machine being
-    ready.  A single post-reset event zeroes ``$0801/$0802`` -- BASIC's
-    program pointer -- once, between ~2 s and ~5 s after the banner is
-    drawn.  The control that established this had no write in it at all:
+    History (#216, #664): on the U64 a single event was seen to zero
+    ``$0801/$0802`` -- BASIC's program pointer -- once, between ~2 s and
+    ~5 s after the banner was drawn, while the ``READY.`` wait could still
+    match the old prompt.  Since #633 the write lands after the reset has
+    been seen to finish, and #664 saw no later rewrite in 60 of 60 trials
+    on two 3.15a development builds.  The control that established the
+    original observation had no write in it at all:
     stamp ``$DEAD`` at ``$0801``, wait 8 s, read ``00 00``.  It is
     address-specific (the same 6086-byte image at ``$4000`` or ``$C000`` is
     untouched), identical with ``Cartridge Preference`` ``Auto`` and
@@ -1034,19 +1046,19 @@ def _write_prg_body_verified(transport: Any, load_addr: int, body: bytes,
     different phenomenon, if it is one.
 
     Tracked as issue #216 (filed by the c64-wireguard project).  So a
-    single successful read-back is **not** sufficient -- it can pass at
-    1 s and be erased at 3 s.  This helper re-verifies the head until
+    single successful read-back is **not** sufficient where such an event
+    exists -- it could pass at 1 s and be erased at 3 s.  This helper re-verifies the head until
     at least *settle_after_ready* seconds have elapsed since *ready_at*,
     rewriting it whenever it is wrong, and refuses to return (raising
     :class:`TransportError`) if it is still wrong *timeout* seconds after
     the window closed.  With ``settle_after_ready=0`` (VICE, or a caller
     that skipped the reset) one intact read-back suffices.
 
-    The re-verification is the guarantee; the settle constant is only an
-    optimisation on top of it.  The 2-5 s window is n=4 on one device and
-    one firmware (the bench U64E, build B / fpga 125), so a bare
-    sleep tuned to it would decay silently on another model or firmware --
-    do not "simplify" this to a sleep.  No wait when the caller skipped
+    The re-verification is the guarantee for the settle window; the window
+    itself is measured, not derived.  The original 2-5 s figure was n=4 on
+    one device and one firmware, so a bare sleep tuned to a figure would
+    decay silently on another model or firmware -- do not "simplify" this
+    to a sleep.  No wait when the caller skipped
     the reset, because the event is reset-triggered, not time-triggered:
     the no-reset trial was clean.
 
@@ -1266,9 +1278,10 @@ def run_prg_via_sys(
         (see :func:`_write_prg_body_verified`).
     :param settle_after_ready: Seconds after ``READY.`` before the
         program head is trusted.  ``None`` (default) picks
-        :data:`_U64_POST_READY_SETTLE` on an Ultimate 64 after a reset --
-        the U64 zeroes ``$0801/$0802`` once, 2-5 s after the banner --
-        and ``0`` otherwise.  The setting also decides when the bytes under
+        :data:`_U64_POST_READY_SETTLE` (2 s; was 6 s, which covered a
+        zeroing of ``$0801/$0802`` that #216 saw 2-5 s after a ``READY.``
+        that could be the old prompt; #664) on an Ultimate 64 after a
+        reset, and ``0`` otherwise.  The setting also decides when the bytes under
         ROM are written the second time.  With ``reset=True`` the first
         write already comes after the reset has been seen to finish (#633),
         so the second write is defence in depth.
