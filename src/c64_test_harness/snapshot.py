@@ -710,8 +710,11 @@ def extract_reu_contents(
     staging window, which is the way to get the pre-0.16 behaviour. Any
     other transport (VICE, fakes) has no file path and always stages. The
     file path needs a BASIC prompt on a running machine, the Command
-    Interface already enabled (``auto`` never enables it, so a device
-    acquired with the entry baseline on stages until the caller does), FTP
+    Interface enabled (``auto`` enables a ``Disabled`` item in RAM just for
+    the save and puts it back, read back; set the environment variable
+    ``C64TEST_REU_EXTRACT_STAGING=1``, read at each call, to make ``auto``
+    always stage, whatever the device's state, and change no config;
+    ``method="file"`` never enables it and ignores the variable), FTP
     File Service enabled, a writable volume and a ``MemoryPolicy`` that
     accepts the routine's writes; it leaves the device configuration, files
     and directories as found, and does not use the staging window or park
@@ -838,6 +841,11 @@ def extract_reu_contents(
             "extract_reu_contents: staging window used; the file path is not "
             "tried below %d bytes (reu-size-below-threshold), staging is faster "
             "there", REU_FILE_AUTO_MIN_BYTES)
+    elif method == "auto" and _reu_extract_forced_staging():
+        _log.info(
+            "extract_reu_contents: staging window used; %s is set, so auto "
+            "never takes the file path and changes no device config",
+            REU_EXTRACT_STAGING_ENV)
     elif method != "staging":
         from .uci_reu_file import (
             REUFileUnavailableError,
@@ -846,7 +854,8 @@ def extract_reu_contents(
 
         try:
             data = extract_reu_via_file(
-                transport, size_bytes, timeout=file_timeout
+                transport, size_bytes, timeout=file_timeout,
+                enable_command_interface=(method == "auto"),
             )
         except REUFileUnavailableError as exc:
             if method == "file":
@@ -864,6 +873,20 @@ def extract_reu_contents(
         transport, size_bytes, settle=settle, pause=pause,
         check_stable=check_stable,
     )
+
+
+#: Set (``1``/``true``/``yes``/``on``), read at every call, to make
+#: ``extract_reu_contents(method="auto")`` always stage: it never takes the
+#: file path and so changes no device config (no ``Command Interface``,
+#: no ``REU Preload Image``), whatever the device's state. ``method="file"``
+#: is not affected.
+REU_EXTRACT_STAGING_ENV = "C64TEST_REU_EXTRACT_STAGING"
+
+
+def _reu_extract_forced_staging() -> bool:
+    from .config import env_flag
+
+    return bool(env_flag(REU_EXTRACT_STAGING_ENV))
 
 
 def _extract_via_staging(

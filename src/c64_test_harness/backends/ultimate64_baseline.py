@@ -444,7 +444,8 @@ class RecordedCategorySet:
 #: neither / all totals.  The category lists are device listings taken
 #: verbatim, never projected from source.  The two Ultimate-line records
 #: (``ultimate``, ``ultimate-c64u``) are device-read on 3.15a development
-#: builds; the ``cbm`` record's counts are **source-derived only,
+#: builds, and the ``cbm-1.2.1`` record is device-read on the official
+#: image; the ``cbm`` (1.1.0) record's counts are **source-derived only,
 #: unverified** until a per-category read succeeds.  Re-read the counts
 #: from a device (and, for a derivation, with the method the record's
 #: ``counts_source`` names) rather than trusting the literal copies in the
@@ -649,36 +650,127 @@ BASELINE_RECORDED_CATEGORY_SETS: dict[str, RecordedCategorySet] = {
             "without -DCOMMODORE=1 User Interface Settings has 8 items, not 6"
         ),
     ),
+    "cbm-1.2.1": RecordedCategorySet(
+        generation="cbm",
+        device="C64 Ultimate hardware, official 1.2.1 image",
+        firmware="1.2.1 (official image, core 1.50)",
+        date="2026-12-18",
+        source=(
+            "one bodyless GET /v1/configs and one bodyless GET per category on "
+            "C64 Ultimate hardware running the official 1.2.1 image loaded "
+            "volatile (never flashed) (GET /v1/info: product 'C64 Ultimate', "
+            "firmware_version 1.2.1, core 1.50, which grades generation "
+            "'cbm'), DeviceLock held, zero /Temp cost, n=2 (two identical reads): 20 categories, "
+            "the same list as the 1.1.0 record.  recorded_set_for selects "
+            "between this record and 'cbm' by firmware version, with item "
+            "counts as the tie-break when the version is unknown"
+        ),
+        categories=frozenset({
+            "Audio Mixer", "Speaker Mixer", "SID Sockets Configuration",
+            "UltiSID Configuration", "SID Addressing", "U64 Specific Settings",
+            "C64 and Cartridge Settings", "SoftIEC Drive Settings",
+            "Printer Settings", "Network Settings", "Ethernet Settings",
+            "WiFi settings", "Tape Settings", "LED Strip Settings",
+            "Keyboard Lighting", "Drive A Settings", "Drive B Settings",
+            "Data Streams", "Modem Settings", "User Interface Settings",
+        }),
+        item_counts=_counted(
+            {
+                "Audio Mixer": 21, "Speaker Mixer": 11,
+                "SID Sockets Configuration": 8, "UltiSID Configuration": 8,
+                "SID Addressing": 8, "U64 Specific Settings": 29,
+                "C64 and Cartridge Settings": 19, "SoftIEC Drive Settings": 3,
+                "Printer Settings": 11, "Network Settings": 14,
+                "Ethernet Settings": 5, "WiFi settings": 5, "Tape Settings": 1,
+                "LED Strip Settings": 7, "Keyboard Lighting": 7,
+                "Drive A Settings": 14, "Drive B Settings": 14,
+                "Data Streams": 4, "Modem Settings": 16,
+                "User Interface Settings": 8,
+            },
+            basis=("device-read",),
+            firmware="1.2.1 (official image, core 1.50)",
+            date="2026-12-18",
+        ),
+        totals={"covered": 169, "never_touch": 32, "neither": 12, "all": 213},
+        counts_source=(
+            "device-read 2026-12-18: one bodyless per-category GET per listed "
+            "category on C64 Ultimate hardware running the official 1.2.1 "
+            "image (volatile load, DeviceLock held), two identical pre-run reads in one session (n=2).  Against the 1.1.0 "
+            "record five categories differ: 'Audio Mixer' 21 vs 20, 'U64 "
+            "Specific Settings' 29 vs 22, 'Drive A Settings' 14 vs 13, 'Drive "
+            "B Settings' 14 vs 13 and 'User Interface Settings' 8 vs 6; the "
+            "other fifteen agree.  No source reading of 1.2.1 exists here.  "
+            "Item counts are a compile-time property of the build"
+        ),
+    ),
 }
 
+def _record_version(record: RecordedCategorySet) -> str:
+    """The firmware version word of a record (``"1.1.0"``, ``"3.15a"``)."""
+    words = record.firmware.split()
+    return words[0] if words else ""
+
+
+def _count_distance(
+    record: RecordedCategorySet, counts: Mapping[str, int]
+) -> int:
+    """Categories whose item count differs between *record* and *counts*.
+
+    A category present on one side only counts as a difference.
+    """
+    recorded = {c: n.items for c, n in record.item_counts.items()}
+    names = set(recorded) | set(counts)
+    return sum(1 for c in names if recorded.get(c) != counts.get(c))
+
+
 def recorded_set_for(
-    generation: str | None, categories: Iterable[str] | None = None
+    generation: str | None,
+    categories: Iterable[str] | None = None,
+    firmware_version: str | None = None,
+    item_counts: Mapping[str, int] | None = None,
 ) -> RecordedCategorySet | None:
     """The record for a device of *generation* that lists *categories*.
 
     A generation can have more than one record: the Ultimate line runs on
     the Elite (which lists ``Clock Settings``) and on C64 Ultimate hardware
-    (which lists ``Speaker Mixer`` instead), and the generation alone does
-    not tell them apart.  Records are keyed by name; this picks, among those
-    whose ``generation`` matches, the one whose category list differs least
-    from *categories*, so a new or missing store on a known device still
-    selects its record and shows up as a diff rather than as "no record".
-    A tie for least is ambiguous and answers ``None`` (no guess), as does
-    *categories* ``None`` when the generation has more than one record.
-    ``None`` also when the generation has no record.  Pure: no I/O.
+    (which lists ``Speaker Mixer`` instead), and the C64 Ultimate has one
+    record per firmware (1.1.0 and the official 1.2.1 list the same
+    categories).  Records are keyed by name; among those whose
+    ``generation`` matches, the choice is made in three steps, hardware
+    first so that a version can never pick the other hardware's record:
+
+    1. *categories*: the candidates whose category list differs least from
+       *categories* are kept, so a new or missing store on a known device
+       still selects its record.  Skipped when *categories* is ``None``.
+    2. *firmware_version* (``GET /v1/info``'s ``firmware_version``, compared
+       with the first word of each record's ``firmware``): when it equals
+       some remaining candidates' version only those stay; when it matches
+       none (or is ``None``) every remaining candidate stays, so an unknown
+       version still selects a record and shows up as a diff.
+    3. *item_counts* (``{category: count}``): candidates still tied are
+       ranked by how many categories' counts differ.
+
+    A tie that survives every step is ambiguous and answers ``None`` (no
+    guess).  ``None`` also when the generation has no record.  Pure: no I/O.
     """
     candidates = [r for r in BASELINE_RECORDED_CATEGORY_SETS.values()
                   if r.generation == (generation or "")]
     if not candidates:
         return None
-    if categories is None:
-        return candidates[0] if len(candidates) == 1 else None
-    listed = frozenset(str(c) for c in categories)
-    distance = sorted(candidates, key=lambda r: len(r.categories ^ listed))
-    if len(distance) > 1 and (len(distance[0].categories ^ listed)
-                              == len(distance[1].categories ^ listed)):
-        return None
-    return distance[0]
+    if categories is not None and len(candidates) > 1:
+        listed = frozenset(str(c) for c in categories)
+        best = min(len(r.categories ^ listed) for r in candidates)
+        candidates = [r for r in candidates if len(r.categories ^ listed) == best]
+    if len(candidates) > 1 and firmware_version is not None:
+        wanted = str(firmware_version).strip()
+        by_version = [r for r in candidates if _record_version(r) == wanted]
+        if by_version:
+            candidates = by_version
+    if len(candidates) > 1 and item_counts is not None:
+        counts = {str(c): int(n) for c, n in item_counts.items()}
+        best = min(_count_distance(r, counts) for r in candidates)
+        candidates = [r for r in candidates if _count_distance(r, counts) == best]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 #: Categories a recorded device lists that are **in neither list**: not in
@@ -717,6 +809,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
             "its note that 1.1.0 calls dhcp_stop() unconditionally is the "
             "only part stated for this line"
         ),
+        "cbm-1.2.1": "present (device read 2026-12-18, official 1.2.1); presence device-read; reason not re-read for 1.2.1",
     },
     "Network Settings": {
         "ultimate": "present; reason read from the 3.15 line",
@@ -725,6 +818,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
             "present (measured 2026-09-15); reason read from the 3.15 line, "
             "not re-read against 1.1.0"
         ),
+        "cbm-1.2.1": "present (device read 2026-12-18, official 1.2.1); presence device-read; reason not re-read for 1.2.1",
     },
     "WiFi settings": {
         "ultimate": "present; reason read from the 3.15 line",
@@ -733,6 +827,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
             "present (measured 2026-09-15); the device-loss reason is C64U "
             "owner testimony (2026-09-11), its code path read from 3.15"
         ),
+        "cbm-1.2.1": "present (device read 2026-12-18, official 1.2.1); presence device-read; reason not re-read for 1.2.1",
     },
     "SID Sockets Configuration": {
         "ultimate": "present; reason read from the 3.15 line, measured U64E n=3",
@@ -742,6 +837,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
             "software/u64/u64_config.cc:456, effectuate at :673 -- the "
             "power-off consequence was measured on the U64E only"
         ),
+        "cbm-1.2.1": "present (device read 2026-12-18, official 1.2.1); presence device-read; reason not re-read for 1.2.1",
     },
     "Clock Settings": {
         "ultimate": "present; reason read at 7f6fcb51 (rtc_i2c.cc, rtc.cc)",
@@ -751,6 +847,7 @@ BASELINE_NEVER_TOUCH_BY_GENERATION: dict[str, dict[str, str]] = {
             "rtc_dummy.cc, target/u64ii/riscv/ultimate/Makefile:70) -- the "
             "entry protects nothing here and is kept for the U64E"
         ),
+        "cbm-1.2.1": "absent (device read 2026-12-18, official 1.2.1); presence device-read; reason not re-read for 1.2.1",
     },
 }
 
@@ -1080,12 +1177,14 @@ def apply_factory_baseline(
     present: one category GET (the values before), one
     ``PUT /v1/configs/<category>:reset_to_default``, then one item GET per
     item for its ``current`` and ``default``.
-    **The total request count is therefore device-dependent and has only
-    been observed on the U64E** -- the C64U's category list was read once
-    (2026-09-15, 20 categories) but its item lists have never been read, so
-    any figure quoted for the Ultimate line does not carry over to the CBM
-    line.  Both generations' per-category item counts, with their basis
-    (device-read on the U64E, source-derived only on the C64U), are in
+    **The total request count is therefore device-dependent; a measured
+    count exists for the U64E and for official 1.2.1 (199 bodyless requests
+    per acquire, 2026-12-18)** -- the C64U's 1.1.0 item lists have never been
+    read, so any figure quoted for the
+    Ultimate line does not carry over to the CBM line.  Each record's
+    per-category item counts, with their basis (device-read on the U64E,
+    the C64 Ultimate hardware and official 1.2.1; source-derived only for
+    1.1.0), are in
     :data:`BASELINE_RECORDED_CATEGORY_SETS`.  Every one of
     those requests carries **no body at all**, and ``attachment_writer``
     returns ``NULL`` for a body-less request before constructing any
