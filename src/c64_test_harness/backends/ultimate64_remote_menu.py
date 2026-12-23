@@ -107,7 +107,7 @@ that get no answer.
 **Image validity is the caller's job.** The firmware checks almost nothing
 before it jumps (``FileTypeUpdate``, ``filetype_u2p.cc``). A file is offered
 "Run Update" when its extension is the product's update extension (``.u64``,
-``.ue2``) or, from the build D on, ``.cfw``. A product image is loaded as-is
+``.ue2``) or, in v3.15 and later (upstream 094d1674f), ``.cfw``. A product image is loaded as-is
 (``load_format_0``), with no header or product check. Only a ``.cfw``
 (``load_format_1``, absent from 1.1.0) is checked, and refused with "Invalid
 Update Image", "Wrong Product Family" or "Update for Wrong Product". The one
@@ -262,7 +262,7 @@ _ESP_POPUPS = frozenset(
      "Flashing Error -4", "Flashing Error -5",
      "Flashing Error -7", "Flashing Error -8"))
 #: Popup texts with which ``FileTypeUpdate::load_format_1`` refuses a ``.cfw``
-#: (from the build D on). A ``.u64``/``.ue2`` is never checked; its one refusal
+#: (v3.15 and later, upstream 094d1674f). A ``.u64``/``.ue2`` is never checked; its one refusal
 #: is a file-open error string.
 _CFW_REFUSALS = ("Invalid Update Image", "Wrong Product Family", "Update for Wrong Product")
 
@@ -1183,7 +1183,7 @@ class Ultimate64RemoteMenu:
             if "Too many connections" in text:
                 raise RemoteMenuConnectError(
                     f"{operation}: {self.host} answered 'Too many connections' "
-                    "(from 3a1ff9ff on the firmware allows four telnet sessions)")
+                    "(upstream #713, in v3.15 and later, allows four telnet sessions)")
             if sess.received == 0:
                 raise RemoteMenuConnectError(
                     f"{operation}: {self.host} accepted the connection but drew nothing")

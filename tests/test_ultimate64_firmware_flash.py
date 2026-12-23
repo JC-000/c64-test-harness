@@ -54,7 +54,7 @@ from c64_test_harness.backends.ultimate64_storage import (
 
 HOST = "127.0.0.1"
 LOAD = 0x03000000
-HASH_OLD = "7b15448a"
+HASH_OLD = "0a1db01d"
 HASH_NEW = "c0ffee12"
 UID = "abc123"
 
@@ -593,14 +593,14 @@ def test_dev_needs_an_expected_git_hash(rig, held, tmp_path):
 
 
 def test_official_c64u_refuses_an_expected_git_hash(rig, held, tmp_path):
-    image = make_image(tmp_path, kind="official", git_hash="7b628eb1", fw="1.1.0")
+    image = make_image(tmp_path, kind="official", git_hash="0badf00d", fw="1.1.0")
     with pytest.raises(FirmwareImageError, match="reports no git_commit_hash"):
         rig.run(image)
     assert rig.names() == ["get_info"]
 
 
 def test_official_c64u_that_reports_a_hash_is_not_verified(rig, held, tmp_path):
-    rig.infos = [info(), dict(OFFICIAL_INFO, git_commit_hash="7b628eb1")]
+    rig.infos = [info(), dict(OFFICIAL_INFO, git_commit_hash="0badf00d")]
     with pytest.raises(FirmwareFlashVerifyError, match="official 1.1.0 reports none"):
         rig.run(make_image(tmp_path, kind="official"))
     assert "apply_factory_baseline" not in rig.events
@@ -620,7 +620,7 @@ def test_official_c64u_with_the_wrong_version_is_not_verified(rig, held, tmp_pat
 
 def test_official_u64e_answers_yes_and_is_verified_on_version_and_hash(
         rig, held, tmp_path, caplog):
-    rig.infos = [info(product="Ultimate 64 Elite", git_hash="3a1ff9ff"),
+    rig.infos = [info(product="Ultimate 64 Elite", git_hash="deadbee1"),
                  info(product="Ultimate 64 Elite", git_hash="ee005041") | {"firmware_version": "3.15"}]
     image = make_image(tmp_path, kind="official", ext=".u64", git_hash="ee005041", fw="3.15")
     with caplog.at_level(logging.WARNING, logger=ff.__name__):
@@ -631,8 +631,8 @@ def test_official_u64e_answers_yes_and_is_verified_on_version_and_hash(
 
 
 def test_official_u64e_with_the_wrong_hash_is_not_verified(rig, held, tmp_path):
-    rig.infos = [info(product="Ultimate 64 Elite", git_hash="3a1ff9ff"),
-                 info(product="Ultimate 64 Elite", git_hash="3a1ff9ff") | {"firmware_version": "3.15"}]
+    rig.infos = [info(product="Ultimate 64 Elite", git_hash="deadbee1"),
+                 info(product="Ultimate 64 Elite", git_hash="deadbee1") | {"firmware_version": "3.15"}]
     image = make_image(tmp_path, kind="official", ext=".u64", git_hash="ee005041", fw="3.15")
     with pytest.raises(FirmwareFlashVerifyError, match="git_commit_hash"):
         rig.run(image)

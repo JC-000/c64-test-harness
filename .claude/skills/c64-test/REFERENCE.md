@@ -892,7 +892,7 @@ Rules:
 
 Errors (all `Ultimate64RemoteMenuError`, an `Ultimate64Error`, with `.enter_sent` and `.screen`; `enter_sent=True` means the device may have acted, so do not repeat the call):
 - `RemoteMenuLockError`: lock not held, nothing sent.
-- `RemoteMenuConnectError`: unreachable, refused, a password prompt, `Too many connections` (from the build D on the firmware allows four telnet sessions), or nothing drawn.
+- `RemoteMenuConnectError`: unreachable, refused, a password prompt, `Too many connections` (upstream #713, in v3.15 and later, allows four telnet sessions), or nothing drawn.
 - `RemoteMenuUnexpectedScreenError`: an unknown popup, a state with no action, an unreadable layout.
 - `RemoteMenuNotFoundError`: the path, entry or label is missing or ambiguous.
 - `RemoteMenuNavigationError`: a key had no visible effect, or the wrong one.

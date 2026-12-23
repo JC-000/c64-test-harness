@@ -77,7 +77,7 @@ class FakeU64:
     """/v1/info, storage and the telnet menu of one U64. ``known``: SHA-256 of a staged file -> the git hash that
     image reports once started. Starting any other file is a flash update (``flashed``)."""
 
-    def __init__(self, ev, known, running="f1a54ed00", uid="ABC123", product="Ultimate 64 Elite"):
+    def __init__(self, ev, known, running="0123abce0", uid="ABC123", product="Ultimate 64 Elite"):
         self.ev, self.known, self.running, self.uid, self.product = ev, known, running, uid, product
         self.files, self.flashed, self.dark, self.dies_on_run, self.boots_as = {}, False, False, False, None
         self.misses = 0                 # /v1/info reads that go unanswered before it answers again
@@ -171,7 +171,7 @@ class Storage:
 class FakeC64U:
     """/v1/info of a C64 Ultimate: it reports the hash of whatever DRAM image the fake adapter uploaded last."""
 
-    def __init__(self, ev, esp, known, running="f1a54ed00", uid="DEF456", product="C64 Ultimate", dark=False):
+    def __init__(self, ev, esp, known, running="0123abce0", uid="DEF456", product="C64 Ultimate", dark=False):
         self.ev, self.esp, self.known, self.running, self.uid, self.product = ev, esp, known, running, uid, product
         self.dark, self.uid_after_load = dark, None
 
@@ -794,7 +794,7 @@ def test_the_seam_is_wired_to_the_blaster_reload_and_a_dark_u64_comes_back_throu
     assert (r.restart_proof, r.git_hash, r.record["dark"]) == ("no-answer-before", HASH_A, True)
     assert remote.timeouts["download"] == 300 and not bench.names("put", "run")       # the default is the floor
     remote, reload = blaster(bench, bench.u64)
-    bench.u64.dark, bench.u64.running = True, "f1a54ed00"
+    bench.u64.dark, bench.u64.running = True, "0123abce0"
     vl.volatile_load("u64e", elf_image(bench, bench.u_a), **bench.opts(bench.u64, u64_jtag_reload=reload,
                                                                         jtag_timeout=900))
     assert remote.timeouts["download"] == 900
