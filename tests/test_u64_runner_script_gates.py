@@ -964,6 +964,7 @@ _HOST_TAKING_SCRIPTS = [
     "bench_x25519_u64_turbo.py",
     "play_chromatic_u64.py",
     "play_scale_u64.py",
+    "post_ready_settle_probe.py",
     "probe_u64.py",
     "probe_uci_network.py",
     "rrnet_first_exchange_probe.py",
@@ -3058,6 +3059,7 @@ _KNOWN_DEVICE_SCRIPTS = frozenset({
     "power_outlet.py",
     "play_chromatic_u64.py",
     "play_scale_u64.py",
+    "post_ready_settle_probe.py",
     "probe_u64.py",
     "probe_uci_network.py",
     "verify_tod_warp.py",
@@ -3873,6 +3875,7 @@ _LOCK_PROBED_SCRIPTS = (
     "bench_x25519_u64_turbo.py",
     "play_chromatic_u64.py",
     "play_scale_u64.py",
+    "post_ready_settle_probe.py",
     "probe_u64.py",
     "probe_uci_network.py",
 )
