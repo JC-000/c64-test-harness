@@ -25,6 +25,15 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`run_prg_via_sys` waits 2 s, not 6 s, after `READY.` on an Ultimate 64 (#664).**
+  - *What changed:* `execute._U64_POST_READY_SETTLE` is 2.0 (was 6.0). The
+    head re-verification and rewrite are unchanged. Measured with
+    `scripts/post_ready_settle_probe.py` on an Ultimate 64 Elite and on C64
+    Ultimate hardware (3.15a development builds based on upstream master):
+    nothing rewrote `$0801/$0802` after the new `READY.` in 60 of 60 trials.
+  - *Who is affected:* every `run_prg_via_sys(reset=True)` on an Ultimate: up to 4 s
+    faster (a body write longer than 2 s saves less). Firmware not measured is not covered.
+  - *What to do:* nothing; `settle_after_ready=` still overrides it.
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments
     `method="auto"` and `file_timeout=None`; `extract_snapshot` has
