@@ -51,10 +51,10 @@ device rows stand behind what is called *measured* below:
 Mouse events were measured separately (2026-12-15, see "Mouse" below).
 
 Still not measured: ``v3.15``; ``v3.15a`` with the release's own FPGA core
-(flashed from the stock updater); swapped ports; the width or latency of a tap as the C64 sees it;
-a running program reading the ports; a build without the route (what it
-answers stays source-read); a reset releasing the holds; and ``/Temp``
-across a POST.
+(flashed from the stock updater); swapped ports; the latency of a tap as the
+C64 sees it (its width was measured, see ``docs/development.md``); a running
+program reading the ports; a build without the route (what it answers stays
+source-read); a reset releasing the holds; and ``/Temp`` across a POST.
 
 Measured:
 
@@ -299,11 +299,12 @@ raises ``Ultimate64InputUnavailableError``.  The two are separate classes
 because a 501 is not a missing route.  The upstream ``v3.15a``
 application has the route with keyboard, joystick and ``release_all`` only
 (measured 2026-12-16 (UTC) on an Ultimate 64 Elite running a build of the
-tag source, and 2026-12-23 on the released application loaded into RAM, on
-FPGA core 1.51) and answers a mouse event HTTP 400 with
+tag source) and answers a mouse event HTTP 400 with
 ``events[0]: `kind` must be one of `keyboard`, `joystick`, or
 `release_all`.``; the client raises ``Ultimate64InputMouseUnsupportedError``
-for that (its docstring gives the match rule).
+for that (its docstring gives the match rule).  On 2026-12-23 the released
+application loaded into RAM (FPGA core 1.51) also made the client raise
+that error, so it answered a 400 of that shape; its text was not recorded.
 
 ``/Temp``: by source the POST body is collected on the heap
 (``input_json_writer``), not written to ``/Temp``.  The client counts it as

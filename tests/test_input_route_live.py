@@ -8,8 +8,10 @@ about 18 s each.  The port-specific tests ran and were not skipped, and no
 POT line read as a held button at rest.  The mouse tests were added on
 2026-12-15 and ran, with the rest, on an Ultimate 64 Elite on a 3.15a
 development build based on upstream master: 41 passed (see the "Mouse"
-paragraph).  Not run on: any released
-firmware build (``v3.15`` / ``v3.15a`` as shipped), swapped ports, or a
+paragraph).  Also run on the released v3.15a application
+(loaded into RAM, FPGA core 1.51, Ultimate 64 Elite, 2026-12-23, n=1: 33
+passed, 11 mouse tests skipped).  Not run on: ``v3.15``, ``v3.15a`` with the
+release's own FPGA core, swapped ports, or a
 build without the route (the skip path below has not been taken).
 
 The expectations come from upstream source (GideonZ/1541ultimate#698 and
