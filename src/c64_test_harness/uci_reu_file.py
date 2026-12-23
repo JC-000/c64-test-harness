@@ -546,11 +546,13 @@ def reu_load_from_file(
 #: 4.38 s), a margin that is not separated from an order effect: every run
 #: timed the file first and staging second. 256 KB was not measured, so it
 #: stages. A second run (#678, alternating the order of the two methods, n=3 per cell, from
-#: Command Interface Disabled) gave 256 KB: file 2.2-2.5 s vs staging 2.2-2.4 s
-#: (Elite), 2.8-2.9 s vs 2.3 s (C64 Ultimate), so no gain below 512 KB; 512 KB:
-#: file 2.9-3.5 s vs 4.3-4.5 s (Elite), 4.2-4.3 s vs 4.3 s (C64 Ultimate, no
-#: order effect, a gain of about 2%); 1 MB: file 4.2-5.3 s vs 8.3-9.0 s (Elite),
-#: 6.6-6.9 s vs 8.4-8.5 s (C64 Ultimate). Above 1 MB the file path was measured
+#: Command Interface Disabled; the figures are from the final head of #678, 2026-12-22)
+#: gave 256 KB: file 2.2-2.4 s vs staging 2.2 s (Elite), 3.0-3.1 s vs 2.4 s
+#: (C64 Ultimate), so no gain below 512 KB; 512 KB: file 2.5-3.1 s vs 4.2-4.3 s
+#: (Elite), 4.28-4.38 s vs 4.35-4.48 s (C64 Ultimate; file first in rounds 0 and 2:
+#: 4.38 vs 4.40, 4.32 vs 4.48; staging first in round 1: 4.28 vs 4.35), a margin
+#: of 0-4% that n=3 does not separate from noise or order; 1 MB: file 3.6-4.9 s vs
+#: 8.1-8.7 s (Elite), 6.7-7.0 s vs 8.6-8.8 s (C64 Ultimate). Above 1 MB the file path was measured
 #: at 16 MB only (n=1 per device: 42.8 s Elite, 84.2 s C64
 #: Ultimate); staging was not measured above 1 MB. An explicit
 #: ``method="file"`` ignores this.
