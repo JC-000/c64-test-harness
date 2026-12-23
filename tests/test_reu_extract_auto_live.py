@@ -81,7 +81,7 @@ def _ready(transport, timeout: float = 25.0) -> None:
     if wait_for_text(transport, "READY.", timeout=timeout, poll_interval=0.3,
                      verbose=False) is None:
         pytest.fail(f"machine did not reach READY. within {timeout}s")
-    time.sleep(5.0)   # conservative idle settle after the new READY. (#664)
+    time.sleep(5.0)   # conservative idle settle after the new READY.
 
 
 def _stash(transport, reu_offset: int, data: bytes) -> None:

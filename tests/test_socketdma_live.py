@@ -109,7 +109,7 @@ requires_mutate = pytest.mark.skipif(
 # Reset, wait for the new READY., then settle about 5 s as a conservative idle
 # margin.  On an Ultimate 64 Elite (3.15a development build, n=10 resets) bytes
 # written before 2.33 s after the reset call were zeroed then and later writes
-# never changed (#664); that is one device and one firmware, so the figure
+# never changed (#216); that is one device and one firmware, so the figure
 # stays at 5 s.
 _IDLE_SETTLE_SECONDS = 5.0
 _CAT_CART = "C64 and Cartridge Settings"
