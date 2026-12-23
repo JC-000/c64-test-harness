@@ -25,6 +25,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`extract_reu_contents(method="auto")` enables `Command Interface` for the save and puts it back (#678; the choice is the owner's to confirm).**
+  - *What changed:* on Ultimate hardware, for a REU of 512 KB or more, a device whose `Command Interface` reads `Disabled` (the factory default, and what a manager with the entry baseline on leaves) used to make `auto` stage. Now, once every other prerequisite has passed and just before the save, `auto` writes `Command Interface` = `Enabled` in RAM (a bodyless per-item PUT, read back) and after the save, finished, failed or interrupted, writes the value it read and reads it back. A failed put-back raises `Ultimate64ReuFileError` (or is noted on the exception already propagating); a failure after the enable keeps raising, there is no fallback to staging once the save has started. New `extract_reu_via_file(..., enable_command_interface=False)`; `method="file"` never enables it. The environment variable `C64TEST_REU_EXTRACT_STAGING` (`1`/`true`/`yes`/`on`, read at each call; `snapshot.REU_EXTRACT_STAGING_ENV`) makes `auto` always stage, whatever the device's state: it never takes the file path and writes no config. `method="file"` ignores it.
+  - *Who is affected:* anything that extracts a 512 KB or larger REU on Ultimate hardware from the default state: it takes the file path now (one more transient config write, and the file path's C64-side effects listed below), where it staged before. Set `C64TEST_REU_EXTRACT_STAGING=1` to keep the old behaviour (staging) on every device state.
+  - *Measured* (`tests/test_reu_extract_auto_live.py`, 3.15a development builds based on upstream master, from Command Interface Disabled, n=3 rounds per size with the first two arms alternating in order, bytes equal in every arm, `Command Interface`, the `C64 and Cartridge Settings` category and the volume's top-level listing equal after every arm; final head, 2026-12-22): at 512 KB `auto` 2.5-3.1 s against staging 4.2-4.3 s on an Ultimate 64 Elite, and 4.28-4.38 s against 4.35-4.48 s on C64 Ultimate hardware (a margin of 0-4%, file ahead in all three rounds, including the staging-first one, but not separated from noise or order at n=3); at 1 MB 3.6-4.9 s against 8.1-8.7 s (Elite) and 6.7-7.0 s against 8.6-8.8 s (C64 Ultimate); at 256 KB the file path is not faster (2.2-2.4 s against 2.2 s on the Elite, 3.0-3.1 s against 2.4 s on C64 Ultimate), so the 512 KB threshold stands. The opt-out arm staged in every round and wrote no config (4.3-4.4 s at 512 KB on the Elite, 4.4 s on C64 Ultimate).
 - **`recorded_set_for` chooses among a generation's entry-baseline records by category list, then firmware version, then item counts (#676).** New optional arguments `firmware_version` and `item_counts`; existing calls behave as before. Two `cbm` records with the same category list no longer tie to `None` when the version is known, and `BASELINE_RECORDED_CATEGORY_SETS` gains a device-read record `"cbm-1.2.1"` for official C64 Ultimate firmware 1.2.1 (five categories differ from the 1.1.0 record). `BASELINE_NEVER_TOUCH_BY_GENERATION` carries the new key. The entry reset does not use the counts; only the live table comparison does, and it now compares a 1.2.1 device with the 1.2.1 record.
 - **`flash_esp` answers the failure popups of upstream GideonZ/1541ultimate PR #1122 (#635).** "File is empty.", "File is truncated.", "Could not read file.", "Could not read segment." and "Flashing Error -7" / "-8" now raise `EspFlashFailedError` (popup answered once with `o`) instead of `RemoteMenuUnexpectedScreenError`; `module_restarted` is now `bool | None`: False for "File is empty." and "File is truncated." (drawn before the module is touched), `None` (unknown) for "Could not read file." (two sites, one after the segments were written), "Could not switch to download mode.", "Could not read header." and "Incorrect signature in file." (firmware-generation dependent). The CLI now deletes the upload after these popups too, since they are `EspFlashFailedError`. Any other unknown popup still raises with no key sent.
 - **`run_prg_via_sys` waits 2 s, not 6 s, after `READY.` on an Ultimate 64 (#664).**
@@ -45,12 +49,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     (`uci_reu_file.REU_FILE_AUTO_MIN_BYTES`; below it `auto` stages exactly as
     before, so nothing changes for a 128 KB or 256 KB REU) and its
     prerequisites hold: `DeviceLock` held,
-    `Command Interface` already enabled, FTP File Service already enabled, a
+    `Command Interface` enabled (or Disabled, which `auto` enables for the save
+    and puts back, #678), FTP File Service already enabled, a
     writable volume, the machine at a BASIC prompt, the REU enabled at the
     requested size with `REU Preload Offset` `0 KB`, `Cartridge Preference`
     not `External`. Otherwise it uses the staging window as before and logs
-    at INFO which prerequisite failed. Nothing is enabled for it and every
-    config item reads the same afterwards; it creates `/<volume>/c64h-reu/`
+    at INFO which prerequisite failed. Every config item reads the same
+    afterwards (`Command Interface` is enabled only for the save, #678); it creates `/<volume>/c64h-reu/`
     and one file in it and removes both again. It does not touch
     `$0800-$87FF` and does not park the CPU. Measured as
     `extract_reu_contents(method="file")` against `method="staging"` on the
@@ -66,10 +71,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     and 84.2 s (C64 Ultimate), n=1 each, staging not measured at 16 MB. VICE
     and other transports are unchanged.
   - *Who is affected:* callers on Ultimate hardware that extract the REU
-    with the Command Interface already enabled and FTP on. `auto` never
-    enables the Command Interface: a device acquired through a manager with
-    the entry baseline on has it Disabled, and there `auto` stages until the
-    caller enables it. Bytes and length are the same as the staging path
+    with FTP on (a Disabled Command Interface is enabled for the save, #678). Bytes and length are the same as the staging path
     returns. **What the file path does to the C64 that staging did not:** it
     overwrites `$C000-$C3FF` (the UCI routine's scratch) and does not restore
     it, writes the keyboard buffer (`$0277`, `$C6`) and the UCI registers, and
