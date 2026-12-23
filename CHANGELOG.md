@@ -637,6 +637,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- `uci_set_device_time`, `DeviceTimeSetResult`, `DeviceTimeError`, `DeviceTimeMismatchError`, `DeviceTimeOffsetError` (#638): set the device clock through UCI DOS `SET_TIME` from an aware datetime, converted to the device's zone, verified by the reply and a second read; an error of about an hour (the reported daylight-saving defect on C64 Ultimate hardware) raises `DeviceTimeOffsetError`.
 - `extract_reu_via_file`, `reu_file_timeout`, `REUFileUnavailableError`, `REU_EXTRACT_DIR` (#607).
 
 - **New `sweep_stale_vice_rc_files()` and `cleanup_vice_ports.py --sweep-rc-files` remove rc files a killed launcher left behind (#636).**

@@ -39,13 +39,20 @@ hardware models once the live test enabled the Command Interface, reset to
 BASIC and settled first (which of the two open causes it was is not
 established); official 1.x firmware is not measured.
 
-**Setting the time** is deliberately not offered here. The firmware lane
+**Setting the time** (:func:`uci_set_device_time`, #638) uses UCI DOS
+``SET_TIME`` (``$27``, ``dos.cc``): six parameter bytes (year minus 1900,
+month, day, hour, minute, second) in the RTC's local time, and a reply
+``Www YYYY/MM/DD HH:MM:SS`` with what the RTC then holds. The caller gives an
+aware datetime; it is converted to the device's zone (the zone name read from
+the device, mapped to an IANA zone, or an explicit ``tz``). The firmware lane
 reported a bench measurement, on a development build, not made by this
 repository: on a C64 Ultimate (its dummy RTC driver), in a zone with daylight
-saving, a UCI DOS ``SET_TIME`` of a winter date is stored one hour early (set
+saving, a ``SET_TIME`` of a winter date is stored one hour early (set
 12:00:00, reads 11:00:00); in a no-DST zone such as ``"Iceland"`` it is exact,
-and a U64 Elite is exact everywhere. A fix is pending upstream. Set time by
-SNTP, or use :data:`RECOMMENDED_UTC_TIME_ZONE` when writing it.
+and a U64 Elite is exact everywhere. A fix is pending upstream. So the setter
+never trusts the write: the reply and a second read must agree with the
+request, and an offset of about an hour raises
+:class:`DeviceTimeOffsetError` instead of reporting success.
 
 Runtime calls (:func:`get_time_zone`, :func:`set_time_zone`,
 :func:`time_zone`) are bodyless per-item config requests: zero ``/Temp``
@@ -113,7 +120,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Iterator
 
 from .ultimate64_client import (
@@ -127,6 +134,10 @@ from .ultimate64_client import (
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "DeviceTimeError",
+    "DeviceTimeMismatchError",
+    "DeviceTimeOffsetError",
+    "DeviceTimeSetResult",
     "RECOMMENDED_UTC_TIME_ZONE",
     "TIME_ZONE_CATEGORY",
     "TIME_ZONE_ITEM",
@@ -141,6 +152,7 @@ __all__ = [
     "set_time_zone",
     "time_zone",
     "uci_get_device_time",
+    "uci_set_device_time",
 ]
 
 TIME_ZONE_CATEGORY = "Network Settings"
@@ -149,6 +161,7 @@ TIME_ZONE_ITEM = "TimeZone"
 RECOMMENDED_UTC_TIME_ZONE = "Iceland"
 
 _DOS_CMD_GET_TIME = 0x26
+_DOS_CMD_SET_TIME = 0x27
 
 
 # --------------------------------------------------------------------------
@@ -259,6 +272,200 @@ def uci_get_device_time(transport: Any, *, timeout: float = 5.0,
         raise u.UCIError(
             f"UCI GET_TIME reply is not a valid date and time (RTC unset?): {reply.data!r}"
         ) from e
+
+
+# IANA zone for each entry of the device's zone list (``timezones.cc`` at
+# upstream master; its rules follow tzdb). A name not here needs ``tz=``.
+_ZONE_IANA = {
+    "US Baker Island": "Etc/GMT+12", "America Samoa": "Pacific/Pago_Pago",
+    "Hawaii": "Pacific/Honolulu", "French Polynesia": "Pacific/Tahiti",
+    "Alaska": "America/Anchorage", "Los Angeles": "America/Los_Angeles",
+    "Denver, Colorado": "America/Denver", "Phoenix, Arizona": "America/Phoenix",
+    "Chicago, Illinois": "America/Chicago", "New York": "America/New_York",
+    "Argentina": "America/Argentina/Buenos_Aires",
+    "Newfoundland": "America/St_Johns", "Greenland": "America/Nuuk",
+    "Cabo Verde": "Atlantic/Cape_Verde", "Iceland": "Atlantic/Reykjavik",
+    "UK": "Europe/London", "Western Europe": "Europe/Paris",
+    "Greece": "Europe/Athens", "Azerbaijan": "Asia/Baku", "Iran": "Asia/Tehran",
+    "Pakistan": "Asia/Karachi", "India": "Asia/Kolkata",
+    "Nepal": "Asia/Kathmandu", "Bangladesh": "Asia/Dhaka",
+    "Myanmar": "Asia/Yangon", "Indonesia": "Asia/Jakarta", "China": "Asia/Shanghai",
+    "Western Australia": "Australia/Perth", "Japan": "Asia/Tokyo",
+    "Central Australia": "Australia/Adelaide",
+    "Eastern Australia": "Australia/Sydney",
+    "Lord Howe Island": "Australia/Lord_Howe",
+    "Solomon Islands": "Pacific/Guadalcanal", "New Zealand": "Pacific/Auckland",
+    "Chatham Islands": "Pacific/Chatham", "Tonga": "Pacific/Tongatapu",
+    "Christmas Island": "Pacific/Kiritimati",
+    "Aleutian Islands": "America/Adak", "Marquesas Islands": "Pacific/Marquesas",
+    "Gambier Islands": "Pacific/Gambier", "Pitcairn Islands": "Pacific/Pitcairn",
+    "Mexico, C. America": "America/Guatemala", "Easter Island": "Pacific/Easter",
+    "Colombia, Peru": "America/Bogota", "Cuba": "America/Havana",
+    "Venezuela, Caribbean": "America/Caracas",
+    "Atlantic Canada": "America/Halifax", "Chile": "America/Santiago",
+    "St Pierre, Miquelon": "America/Miquelon",
+    "Fernando de Noronha": "America/Noronha", "Azores": "Atlantic/Azores",
+    "Ireland, Portugal": "Europe/Lisbon", "West Africa": "Africa/Lagos",
+    "South Africa": "Africa/Johannesburg", "Eastern Europe": "Europe/Bucharest",
+    "Egypt": "Africa/Cairo", "Israel": "Asia/Jerusalem", "Lebanon": "Asia/Beirut",
+    "Palestine": "Asia/Gaza", "Moscow, Istanbul": "Europe/Moscow",
+    "Afghanistan": "Asia/Kabul", "Eucla, Australia": "Australia/Eucla",
+    "Northern Territory": "Australia/Darwin", "Queensland": "Australia/Brisbane",
+    "Norfolk Island": "Pacific/Norfolk", "Fiji": "Pacific/Fiji",
+}
+
+_SET_TIME_RE = re.compile(
+    rb"[A-Za-z]{3} (\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})")
+
+
+class DeviceTimeError(Ultimate64Error):
+    """Base of the errors of :func:`uci_set_device_time` (not UCI transport errors)."""
+
+
+class DeviceTimeMismatchError(DeviceTimeError):
+    """The device holds a time that is not the requested one.
+
+    :ivar requested: the local time that was sent (naive).
+    :ivar observed: what the device then held (naive).
+    :ivar difference: ``observed - requested``.
+    """
+
+    def __init__(self, message: str, requested: datetime, observed: datetime):
+        super().__init__(message)
+        self.requested = requested
+        self.observed = observed
+        self.difference = observed - requested
+
+
+class DeviceTimeOffsetError(DeviceTimeMismatchError):
+    """The device holds the requested time off by about an hour.
+
+    This is the signature of the firmware defect in the module docstring (a
+    winter ``SET_TIME`` stored one hour early in a daylight-saving zone). The
+    clock is left as the device stored it; set the zone to a no-DST one
+    (:data:`RECOMMENDED_UTC_TIME_ZONE`) and set again.
+    """
+
+
+@dataclass(frozen=True)
+class DeviceTimeSetResult:
+    """What :func:`uci_set_device_time` did.
+
+    :ivar requested: the local time sent (naive, in the device's zone).
+    :ivar read_back: the clock read by a second ``GET_TIME`` after the set.
+    :ivar difference: ``read_back - requested``: the measured error plus the
+        seconds that passed between the set and the read.
+    :ivar zone: the device zone name used, or ``None`` when ``tz`` was given.
+    :ivar reply_time: the clock as the ``SET_TIME`` reply itself reported.
+    """
+
+    requested: datetime
+    read_back: datetime
+    difference: timedelta
+    zone: str | None
+    reply_time: datetime
+
+
+def _device_tz(client: Any, tz: tzinfo | None) -> tuple[tzinfo, str | None]:
+    if tz is not None:
+        return tz, None
+    from zoneinfo import ZoneInfo
+
+    name = get_time_zone(client)
+    iana = _ZONE_IANA.get(name)
+    if iana is None:
+        raise ValueError(
+            f"the device zone {name!r} has no IANA mapping here; pass tz=")
+    return ZoneInfo(iana), name
+
+
+def uci_set_device_time(
+    transport: Any,
+    when: datetime | None = None,
+    *,
+    tz: tzinfo | None = None,
+    reply_tolerance: float = 2.0,
+    read_tolerance: float = 15.0,
+    timeout: float = 5.0,
+    turbo_safe: bool = False,
+) -> DeviceTimeSetResult:
+    """Set the device clock through UCI DOS ``SET_TIME``, verify, report the error.
+
+    *when* is an **aware** datetime (default: now, UTC); a naive one is a
+    :class:`ValueError` before anything is sent. It is converted to the
+    device's zone, which is read first (one bodyless GET of ``Network
+    Settings``/``TimeZone``, mapped to an IANA zone) or given as *tz*, and the
+    RTC is written in that zone's local time (year 1980..2079). Rules of
+    :func:`uci_get_device_time` apply: the caller holds the ``DeviceLock``,
+    the Command Interface is enabled (``UCIInterfaceAbsentError`` otherwise),
+    the machine is at a BASIC prompt. Nothing here enables it or changes the
+    zone. Zero ``/Temp`` attachments.
+
+    **Verification.** The ``SET_TIME`` reply (what the RTC holds at once) must
+    be within *reply_tolerance* seconds of the request, and a second
+    ``GET_TIME`` within *read_tolerance* seconds after it (the seconds the
+    routines take count against that one). Otherwise
+    :class:`DeviceTimeOffsetError` when the difference is about an hour
+    (3600 s, within 60 s: the daylight-saving defect), else
+    :class:`DeviceTimeMismatchError`. The RTC holds a wall time only, so
+    during the repeated hour of a daylight-saving change the written time is
+    ambiguous to a later reader.
+
+    A non-``00`` status is a :class:`~c64_test_harness.uci_network.UCIError`.
+    Measured on 3.15a development builds only; see the module docstring.
+    """
+    from .. import uci_network as u
+
+    if when is None:
+        when = datetime.now(timezone.utc)
+    if not isinstance(when, datetime) or when.tzinfo is None \
+            or when.tzinfo.utcoffset(when) is None:
+        raise ValueError(
+            "uci_set_device_time needs an aware datetime (a naive one would "
+            "silently mean the host's or the device's zone)")
+    u._require_device_lock(transport, "a UCI DOS SET_TIME")
+    zone_tz, zone_name = _device_tz(transport.client, tz)
+    local = when.astimezone(zone_tz)
+    naive = local.replace(tzinfo=None)
+    naive = naive.replace(microsecond=0)
+    if not 1980 <= naive.year <= 2079:
+        raise ValueError(f"the RTC holds years 1980..2079, not {naive.year}")
+    params = bytes([naive.year - 1900, naive.month, naive.day,
+                    naive.hour, naive.minute, naive.second])
+    code = u.build_uci_command(
+        target=u.TARGET_DOS1, cmd=_DOS_CMD_SET_TIME, params=params,
+        turbo_safe=turbo_safe, count_reply_overflow=True,
+    )
+    reply = u._run_control_routine(transport, _DOS_CMD_SET_TIME, code, timeout)
+    if not reply.ok:
+        raise u.UCIError(f"UCI SET_TIME failed: status {reply.status!r}, "
+                         f"data {reply.data!r}")
+    m = _SET_TIME_RE.fullmatch(reply.data.rstrip(b"\x00 \r\n"))
+    if m is None:
+        raise u.UCIError(f"UCI SET_TIME reply is not a weekday, date and time: {reply.data!r}")
+    try:
+        reply_time = datetime(*(int(g) for g in m.groups()))
+    except ValueError as e:
+        raise u.UCIError(f"UCI SET_TIME reply is not a valid date: {reply.data!r}") from e
+    _check(naive, reply_time, reply_tolerance, "its SET_TIME reply")
+    read_back = uci_get_device_time(transport, timeout=timeout, turbo_safe=turbo_safe)
+    _check(naive, read_back, read_tolerance, "a GET_TIME read after the set")
+    return DeviceTimeSetResult(naive, read_back, read_back - naive, zone_name, reply_time)
+
+
+def _check(requested: datetime, observed: datetime, tolerance: float, what: str) -> None:
+    diff = observed - requested
+    # The clock only runs forward after a set: a negative difference is an error
+    # of the same size as a positive one.
+    if timedelta(0) <= diff <= timedelta(seconds=tolerance):
+        return
+    msg = (f"device time {observed} in {what} differs from the requested "
+           f"{requested} by {diff}")
+    if abs(abs(diff.total_seconds()) - 3600.0) <= 60.0 + tolerance:
+        raise DeviceTimeOffsetError(
+            msg + " (about an hour: the daylight-saving SET_TIME defect; "
+            "use a zone without daylight saving)", requested, observed)
+    raise DeviceTimeMismatchError(msg, requested, observed)
 
 
 # --------------------------------------------------------------------------
