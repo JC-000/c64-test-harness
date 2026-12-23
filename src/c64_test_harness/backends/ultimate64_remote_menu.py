@@ -232,13 +232,35 @@ _ESP_SUCCESS = "Flashing ESP32 Success!"
 _ESP_NO_DOWNLOAD = "Could not switch to download mode."
 _ESP_FAILURES = ("Could not read header.", "Incorrect signature in file.",
                  "Couldn't alloc mem to load segment.")
+#: Popups of upstream GideonZ/1541ultimate PR #1122. "File is empty." and
+#: "File is truncated." are drawn by the pre-check (``esp_image_check`` walks
+#: the whole file first, ``esp_image.h``) before ``StopApp``: no restart, on
+#: every firmware. "Could not read segment." comes after ``StopApp``, possibly
+#: after earlier segments were written, and is followed by the restart.
+#: "Could not read file." is drawn at two sites, one before the module is
+#: touched and one after every segment was written and the restart is still to
+#: come, so the text cannot say which.
+_ESP_PRECHECK_REFUSALS = ("File is empty.", "File is truncated.")
+_ESP_FAILURES_1122 = (*_ESP_PRECHECK_REFUSALS, "Could not read file.",
+                      "Could not read segment.")
+#: Texts whose restart behaviour depends on the firmware generation or on
+#: which of two sites drew them: ``module_restarted`` is ``None`` for them.
+#: "Could not switch to download mode." restarts from #1122 on and not before;
+#: "Could not read header." / "Incorrect signature in file." are normally drawn
+#: by the #1122 pre-check (no restart) but by the in-loop copy before it.
+_ESP_RESTART_UNKNOWN = (_ESP_NO_DOWNLOAD, "Could not read file.",
+                        "Could not read header.", "Incorrect signature in file.")
 #: Every popup text this driver will answer: exact strings only (owner rule,
 #: #543), never a prefix. ``Esp32::Flash`` returns 0, -4 or -5 (its -6 is
 #: commented out; Download's codes surface as "Could not switch to download
-#: mode."), so "Flashing Error -4" and "-5" are the only two it can emit.
+#: mode."); from upstream #1122 on, ``Esp32::VerifyFlash`` adds -7 (no answer
+#: from the loader, or an image segment that cannot be read again) and -8
+#: (the flash's MD5 differs). So the codes are "Flashing Error -4", "-5",
+#: "-7" and "-8" and no others.
 _ESP_POPUPS = frozenset(
-    (_ESP_SUCCESS, _ESP_NO_DOWNLOAD, *_ESP_FAILURES,
-     "Flashing Error -4", "Flashing Error -5"))
+    (_ESP_SUCCESS, _ESP_NO_DOWNLOAD, *_ESP_FAILURES, *_ESP_FAILURES_1122,
+     "Flashing Error -4", "Flashing Error -5",
+     "Flashing Error -7", "Flashing Error -8"))
 #: Popup texts with which ``FileTypeUpdate::load_format_1`` refuses a ``.cfw``
 #: (from the build D on). A ``.u64``/``.ue2`` is never checked; its one refusal
 #: is a file-open error string.
@@ -365,12 +387,17 @@ class EspFlashError(Ultimate64RemoteMenuError):
 
 class EspFlashFailedError(EspFlashError):
     """The firmware reported a failure popup (``popup`` is its text). The
-    popup was answered once; the module was restarted by the firmware (except
-    after "Could not switch to download mode.", where it is not: see
-    ``module_restarted``)."""
+    popup was answered once. ``module_restarted`` says whether the firmware
+    restarted the module afterwards: ``True`` for the texts that imply it on
+    every firmware (the error codes, "Could not read segment.", "Couldn't alloc
+    mem to load segment."), ``False`` for "File is empty." and "File is
+    truncated." (drawn before the module is touched), and ``None`` (unknown)
+    for "Could not switch to download mode.", "Could not read file.", "Could
+    not read header." and "Incorrect signature in file.", whose behaviour
+    depends on the firmware generation or on which of two sites drew them."""
 
     popup: str = ""
-    module_restarted: bool = True
+    module_restarted: "bool | None" = True
 
 
 class EspFlashNoPopupError(EspFlashError):
@@ -925,7 +952,7 @@ class EspFlashResult:
     def proven(self) -> bool:
         """The ident was read before and after and it changed. A flash of the
         image already running looks exactly like nothing written (the firmware
-        shows "Success!" for ``remain == 0``), so without a change the result is
+        shows "Success!" for ``remain == 0`` (firmware without #1122; with it an empty file is refused)), so without a change the result is
         unproven even when ``ok``."""
         return (self.ping_ok is True and self.ident_before is not None
                 and self.ident_after is not None and self.ident_before != self.ident_after)
@@ -1806,10 +1833,13 @@ class Ultimate64RemoteMenu:
         module. So the popup is answered with exactly one ``o``, and only when
         its text is one of the firmware's exact strings. (A session that dies
         does not leave the module in download mode either: the popup loop ends
-        with the socket and ``StartApp`` runs. Only "Could not switch to
-        download mode." skips the restart.) The firmware checks nothing: no
-        ident, no chip, not that the file was read whole (a truncated upload
-        still ends in "Success!") and an image identical to the one flashed
+        with the socket and ``StartApp`` runs. A refusal drawn
+        before the module is touched, "File is empty." / "File is truncated.",
+        restarts nothing; for four texts whether it restarts depends on the
+        firmware generation, see ``EspFlashFailedError``.) Firmware without
+        upstream #1122 checks nothing: no ident, no chip, not that the file was
+        read whole (a truncated upload still ends in "Success!"); with it the
+        image is checked first and refused if empty or truncated. An image identical to the one flashed
         looks the same as nothing written, so ``ident_before`` is recorded and
         an ``expect_ident`` equal to it is refused (``allow_same_ident``).
         The caller must have verified the upload's size and hash on the
@@ -1922,7 +1952,7 @@ class Ultimate64RemoteMenu:
             self._highlight(sess, _ESP_ACTION, path)
             once.enter(sess, f"{_ESP_ACTION} on {path}", self.host)
             popup = self._await_esp_popup(sess, path, timeout, make)
-            # The one answer: the firmware restarts the module after it.
+            # The one answer. After most results the firmware restarts the module.
             sess.send("OK")
             sess.drain(expect=True)
         except Ultimate64RemoteMenuError as exc:
@@ -1936,7 +1966,8 @@ class Ultimate64RemoteMenu:
                 f"flash_esp {path}: the firmware reported {popup!r}; answered once. Not retried.",
                 enter_sent=True)
             err.popup = popup
-            err.module_restarted = popup != _ESP_NO_DOWNLOAD
+            err.module_restarted = (None if popup in _ESP_RESTART_UNKNOWN
+                                    else popup not in _ESP_PRECHECK_REFUSALS)
             err.result = make(popup=popup, sent=True)
             raise err
 
