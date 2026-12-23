@@ -324,12 +324,15 @@ class Ultimate64InputMouseUnsupportedError(Ultimate64Error):
     The route is there, as are keyboard, joystick and ``release_all``; the
     build predates the mouse events, which came into upstream master after
     the ``v3.15a`` tag.  Evidence: measured 2026-12-16 (UTC) on an Ultimate 64
-    Elite running a build of the upstream ``v3.15a`` tag source (not the
-    shipped binary), which answered a mouse event with ``events[0]: `kind`
+    Elite running a build of the upstream ``v3.15a`` tag source, which
+    answered a mouse event with ``events[0]: `kind`
     must be one of `keyboard`, `joystick`, or `release_all`.``  The match
     is on that shape (the ``kind`` / ``must be one of`` wording, no
     ``mouse`` in the list, and an ``events[N]`` index that, if present,
-    names a mouse event), not on the sentence verbatim.  Any other 400 -- a
+    names a mouse event), not on the sentence verbatim.  The released
+    ``v3.15a`` application (loaded into RAM, FPGA core 1.51, 2026-12-23, n=1)
+    made the client raise this error too; the 400's text was not recorded.
+    Any other 400 -- a
     bad mouse argument on a firmware that has mouse -- stays a plain
     :class:`Ultimate64Error`.
 
