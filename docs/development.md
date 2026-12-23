@@ -5,7 +5,7 @@ This page is the detailed source of truth for setting up a `c64-test-harness` de
 Two platforms are covered:
 
 - **macOS (Homebrew)** is the primary, current path: the project's dev machine runs it.
-- **Ubuntu 25** is secondary. Its one-shot `scripts/setup-dev-env.sh` installer **passed end to end on 2026-09-28** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): `verify-dev-env.sh` READY (18 ok, 0 missing), and `--smoke` passed.
+- **Ubuntu 26.04 LTS** is secondary and the Linux target (#512); it has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 are still accepted, with a warning. The 25.10 record: its one-shot `scripts/setup-dev-env.sh` installer **passed end to end on 2026-09-28** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): `verify-dev-env.sh` READY (18 ok, 0 missing), and `--smoke` passed.
 
 `scripts/verify-dev-env.sh` is the read-only diagnostic for both.
 
@@ -299,11 +299,13 @@ The critical checks are:
 
 Everything else is reported but does not fail the overall check: bridge, U64, system tools, NOPASSWD, the text monitor and `pytest`.
 
-## Ubuntu 25: `scripts/setup-dev-env.sh`
+## Ubuntu 26.04 LTS: `scripts/setup-dev-env.sh`
 
+> **Not yet run on 26.04** (#512 stays open until it is). Ubuntu 26.04 LTS is the target (#512) and has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 are still accepted, with a warning.
+>
 > **Last run 2026-09-28: passed** (#500), in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off). The first run at `2654952` failed: VICE's `configure` stopped on missing flex, bison, dos2unix, xa65, libevdev and libcurl headers, and after those were added the headless GTK3 `x64sc --help` printed no options, so the probe reported "built without --enable-ethernet". With both fixed, a second fresh VM ran `--dry-run`, then the real install (`SETUP_EXIT=0`, verify READY, 18 ok, 0 missing, 1 skipped), then an idempotent re-run (every stage skipped, READY), then `verify-dev-env.sh --smoke` (READY, VICE launched, 8 bytes round-tripped, no `x64sc` left running). A server image is not Ubuntu Desktop: the desktop-only parts (a display for the GTK3 window) are not covered. The macOS branch's first recorded run is under [macOS (Homebrew)](#macos-homebrew).
 
-On a clean Ubuntu Desktop 25 machine, one command is meant to take you from zero to "verify-dev-env.sh says READY":
+On a clean Ubuntu 26.04 LTS machine, one command is meant to take you from zero to "verify-dev-env.sh says READY":
 
 ```bash
 ./scripts/setup-dev-env.sh
@@ -346,7 +348,7 @@ The installer runs six stages. Every stage is **idempotent** (safe to re-run) an
 setup-dev-env.sh [OPTIONS]
 
   --dry-run             Print actions without executing; still runs verify
-  --force               Skip the Ubuntu 25 version check (ignored on macOS)
+  --force               Skip the Ubuntu 26.04 version check (ignored on macOS)
   --no-system-packages  Skip stage 1
   --no-vice             Skip stage 2 (no-op on macOS)
   --no-harness          Skip stage 3
@@ -368,7 +370,7 @@ If `verify-dev-env.sh` reports NOT READY at the end, its own output lists exactl
 
 ## Manual setup (other Linux distros)
 
-`scripts/setup-dev-env.sh` targets Ubuntu 25 specifically. On another Debian-family distro, `--force` bypasses the OS check and stage 1 still runs `apt-get` (package names may drift). On a distro whose package manager is `dnf` or `pacman`, `--force` runs every stage except stage 1, which it skips with a message: install the equivalents of the stage 1 list first. Or do it all by hand:
+`scripts/setup-dev-env.sh` targets Ubuntu 26.04 LTS specifically. On another Debian-family distro, `--force` bypasses the OS check and stage 1 still runs `apt-get` (package names may drift). On a distro whose package manager is `dnf` or `pacman`, `--force` runs every stage except stage 1, which it skips with a message: install the equivalents of the stage 1 list first. Or do it all by hand:
 
 1. **Build VICE 3.10 from source with `--enable-ethernet`.** Distro packages generally omit the flag, so `verify-dev-env.sh` flags a packaged VICE as a critical failure. Install to `/usr/local/bin`.
 2. **Install the Python harness in editable mode into the canonical venv.** From the repo root:

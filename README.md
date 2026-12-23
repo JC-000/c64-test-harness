@@ -46,7 +46,9 @@ The Homebrew bottle already carries ethernet support, so you do not need a sourc
 
 `scripts/setup-dev-env.sh` also has a macOS branch (`brew install vice python`, the venv, the feth bridge). Its first recorded run was on 2026-10-20, with `--no-system-packages --no-bridge --no-u64`, so its macOS stage 1 is still unrun: the venv was built and the harness installed into it. On macOS it builds the venv from Homebrew's `python3` (`$(brew --prefix)/bin/python3`, so `/opt/homebrew` on Apple Silicon and `/usr/local` on Intel; `BREW_PYTHON3` overrides it), whatever release that is, and stops if it is missing or older than 3.10. Moving to a new machine involves more than installing: state outside git, other projects' editable installs, shared devices. The order is in [docs/development.md § Bringing up a new machine](docs/development.md#bringing-up-a-new-machine).
 
-### Ubuntu 25: secondary, passed in a fresh VM 2026-09-28
+### Ubuntu 26.04 LTS: secondary, not yet run on 26.04
+
+> Ubuntu 26.04 LTS is the target (#512) and has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 are still accepted, with a warning. The 25.10 record follows.
 
 > **Last run 2026-09-28: passed** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): install, idempotent re-run and `verify-dev-env.sh --smoke` all READY. That run first found six missing VICE build dependencies and a headless `--help` probe failure, now fixed ([#500](https://github.com/JC-000/c64-test-harness/issues/500)). A display-backed Ubuntu Desktop run is not recorded.
 
@@ -1174,7 +1176,7 @@ Additional scripts in `scripts/`:
 | `scripts/verify_tod_warp.py` | Empirical CIA TOD behavior probe in normal vs warp mode (regression check for the wall-clock timeout design) |
 | `scripts/verify-dev-env.sh` | Non-destructive dev environment check (VICE build flags, Python harness, bridge interfaces, optional U64 probe) |
 | `scripts/build-vice-eth.sh` | macOS: builds Homebrew's `vice` plus `vice/rawnet-bpf-permissions.patch` as keg-only `vice-eth`, so VICE ethernet runs without root; `--check` reports a build left behind by `brew upgrade vice` or a patch change. No sudo |
-| `scripts/setup-dev-env.sh` | Fresh-machine installer. On Ubuntu 25: apt packages, VICE 3.10 source build, harness venv, bridge setup, final verify run. It also has a macOS/Homebrew branch, first run 2026-10-20 (without the system-package, bridge and U64 stages). Idempotent and `--dry-run` safe. The Ubuntu path passed end to end in a fresh Ubuntu 25.10 aarch64 VM on 2026-09-28 (see [Getting started](#getting-started), #500) |
+| `scripts/setup-dev-env.sh` | Fresh-machine installer. On Ubuntu 26.04 LTS: apt packages, VICE 3.10 source build, harness venv, bridge setup, final verify run. It also has a macOS/Homebrew branch, first run 2026-10-20 (without the system-package, bridge and U64 stages). Idempotent and `--dry-run` safe. The Ubuntu path passed end to end in a fresh Ubuntu 25.10 aarch64 VM on 2026-09-28 (see [Getting started](#getting-started), #500) |
 | `scripts/install-skill.sh` | Symlink the `c64-test` Claude Code skill into `~/.claude/skills/` (`--dry-run`, `--uninstall`) |
 | `scripts/gen_memory_table.py` | Regenerate / check (`--write` / `--check`) the scratch-address table in `docs/memory_safety.md` from `HARNESS_SCRATCH` |
 | `scripts/gen_exports_table.py` | Regenerate / check (`--write` / `--check`) `.claude/skills/c64-test/EXPORTS.md`, the list of every root export, from `c64_test_harness.__all__` |
