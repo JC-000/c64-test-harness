@@ -486,7 +486,7 @@ than failing on it, and accepts `exempt=[(category, item)]` for
 detection-derived values inside a covered store. Exempt items are listed under
 `report.detection_derived` and are never compared or PUT. Which stores a device
 lists, and how many items each has (device-read on the two Ultimate-line
-records, source-derived only on the C64U 1.1.0 record), is recorded per
+records and the official 1.2.1 record, source-derived only on the C64U 1.1.0 record), is recorded per
 hardware type in
 `BASELINE_RECORDED_CATEGORY_SETS` in the same module — cite that table by name
 rather than a figure copied out of it. Hold the device's `DeviceLock`

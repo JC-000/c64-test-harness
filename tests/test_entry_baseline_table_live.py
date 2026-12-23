@@ -42,9 +42,10 @@ compare against, and guessing one would report a diff that is not one.
 **Reading a failure.**  A category or count diff after a flash means the
 build changed; re-read and update the record with its new firmware and
 date, and re-derive from source where the record's basis says
-``source-derived``.  The C64U's counts are source-derived only, so a first
-successful C64U run is also the first device read of them: on a match, add
-``device-read`` to that record's basis.  A listing that has gained a
+``source-derived``.  The C64 Ultimate 1.1.0 record's counts are
+source-derived only, so a first successful run on 1.1.0 is also the first
+device read of them: on a match, add ``device-read`` to that record's basis.
+The official 1.2.1 record is already device-read.  A listing that has gained a
 store registered at runtime (the monitor-bookmarks store after the
 machine-code monitor has been opened, the per-device SID stores) fails
 here too; that is a diff to read, not a record to update.
@@ -52,6 +53,7 @@ here too; that is a diff to read, not a record to update.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -189,12 +191,39 @@ def listed(client: Ultimate64Client) -> list[str]:
     return names
 
 
-@pytest.fixture(scope="module")
-def record(info: dict[str, Any], listed: list[str]) -> RecordedCategorySet:
+def pick_record(
+    info: dict[str, Any],
+    listed: list[str],
+    *,
+    c64u_allowed: bool,
+    read_counts: Callable[[], dict[str, int]] | None = None,
+) -> tuple[RecordedCategorySet | None, str]:
+    """The record for a device's ``GET /v1/info`` and category listing.
+
+    The firmware version picks among records with the same category list.
+    When it names none of them (an unrecorded release), the per-category
+    item counts, read through *read_counts*, pick the nearest record, so the
+    module reports the firmware and count diff rather than failing as
+    ambiguous.  Pure apart from what *read_counts* does.
+    """
     generation = DeviceCapabilities.from_info(info).generation
-    rec, why = record_for(
-        generation, listed, c64u_allowed=bool(os.environ.get(C64U_ENV)),
-        firmware_version=info.get("firmware_version"),
+    version = info.get("firmware_version")
+    rec, why = record_for(generation, listed, c64u_allowed=c64u_allowed,
+                          firmware_version=version)
+    if rec is None and why.startswith("ambiguous") and read_counts is not None:
+        rec, why = record_for(generation, listed, c64u_allowed=c64u_allowed,
+                              firmware_version=version,
+                              item_counts=read_counts())
+    return rec, why
+
+
+@pytest.fixture(scope="module")
+def record(
+    client: Ultimate64Client, info: dict[str, Any], listed: list[str]
+) -> RecordedCategorySet:
+    rec, why = pick_record(
+        info, listed, c64u_allowed=bool(os.environ.get(C64U_ENV)),
+        read_counts=lambda: {c: _item_count(client, c) for c in listed},
     )
     if rec is None:
         if why.startswith("ambiguous"):
