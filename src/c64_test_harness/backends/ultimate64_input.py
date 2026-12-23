@@ -176,8 +176,8 @@ settle), the two devices giving identical rows:
   read-back must be unambiguous.
 * **Wheel.**  With ``Mouse Mode`` ``Mouse`` the wheel moves the pointer, not
   a button: at the default wheel settings one vertical detent moved POT Y
-  by +40 raw (20 counts; sign of that event not recorded, see the direct row below), two moved it
-  by +80 raw; one horizontal detent moved POT X by -32 raw (an earlier
+  by +40 raw (20 counts; ``wheel`` ``vertical`` +1, the opposite sense to
+  ``move`` ``y`` +1), two moved it by +80 raw; one horizontal detent moved POT X by -32 raw (an earlier
   measurement).  Observed (n=1 per step, an Ultimate 64 Elite on 2026-12-16
   and C64 Ultimate hardware on 2026-12-15): three vertical detents read -8 raw on POT Y
   (:func:`mouse_position_delta` ``dy`` +4) and -3 read +8 raw.  That is what
@@ -189,14 +189,17 @@ settle), the two devices giving identical rows:
   2026-12-16, identical on both, ``Mouse Sensitivity`` 1, 8 and 16, wheel
   settings at default, one detent per read, n=9 per sign): one detent moves
   **20 counts vertically and 16 horizontally**, and ``Mouse Sensitivity``
-  does not scale the wheel.  A positive vertical wheel gives a negative POT Y
-  delta and a positive horizontal wheel a negative POT X delta (``move``
-  ``y`` +1 also lowers POT Y).  The n=1 rows above do not record the sign of
-  the detents they turned, so take the sign from this row.
+  does not scale the wheel.  In :func:`mouse_position_delta` terms a positive
+  vertical detent gives ``dy`` -20 (POT Y raw +40, the opposite sense to
+  ``move`` ``y``) and a positive horizontal detent ``dx`` -16 (POT X raw
+  -32).  The comment recording these rows says "negative POT delta"; that
+  reading is the ``mouse_position_delta`` one and is the one consistent with
+  the n=1 vertical row above.
 * **Wheel Sensitivity** (both devices, same date, ``Mouse Mode`` ``Mouse``;
   n not recorded): 1 / 4 / 8 / 16 gave about 2.5 x the setting
-  per vertical detent (2 or 3 at 1, 10 at 4, 20 at 8; 16 wraps) and 2 x the
-  setting per horizontal detent (2, 8, 16; 32 wraps).  **Wheel Direction
+  per vertical detent (2 or 3 at 1, 10 at 4, 20 at 8; wrapped at 16) and 2 x
+  the setting per horizontal detent (2, 8, 16 at 1, 4, 8; wrapped, reading 32,
+  at 16).  **Wheel Direction
   Reversed** reverses both axes (n=3, direct).  Only these cells were
   sampled; other values are interpolation.
 * **Mouse Acceleration** (``Mouse Sensitivity`` 8, n=3 per cell, both
@@ -222,7 +225,8 @@ settle), the two devices giving identical rows:
   n=1 per step, identical rows).  Every read was taken 0.5 s
   after the queue drained, so a short pulse or a typed key would not show.
   ``Cursor``: no POT or CIA change for a ``move`` or a wheel in that read;
-  the keys it sends are in "Cursor mode" below.  ``Mouse + Cursor`` and
+  the keys it sends are in "Cursor mode" below.  ``Mouse + Cursor`` (it sends cursor keys for the wheel, see
+  "Cursor mode" below) and
   ``Mouse + Wheel``: a ``move`` of x +10 moves POT X by 10 counts, and the
   wheel left no trace in that read (POT, CIA, route keyboard state).  Only
   ``Mouse`` moves POT Y with the wheel.
