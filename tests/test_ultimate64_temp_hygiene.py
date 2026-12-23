@@ -75,6 +75,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch):
         gc_mod.BUDGET_ENV,
         gc_mod.REQUIRED_ENV,
         gc_mod.KEEP_ENV,
+        gc_mod.PIN_ENV,
     ):
         monkeypatch.delenv(var, raising=False)
     gc_mod._reset_temp_ledgers()

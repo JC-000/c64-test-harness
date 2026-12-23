@@ -85,7 +85,8 @@ _ULTIMATE_WRITEMEM_FIXED_FROM = (3, 15)
 #: ``User Interface Settings`` -> ``Temp Auto Cleanup`` is on (it was, by
 #: default), and it never tracks a file written to ``/Temp`` by path. A unit
 #: whose owner turned that setting off is graded post-safe by version and is
-#: not protected; the grade does not read the setting, the client does and treats an off, missing or unreadable one as leak-prone (#674). Other
+#: not protected; the grade does not read the setting, the client does
+#: and treats an off, missing or unreadable one as leak-prone (#674). Other
 #: body-carrying routes, an open file and a flashed (not JTAG-loaded) 1.2.1
 #: were not measured.
 #:

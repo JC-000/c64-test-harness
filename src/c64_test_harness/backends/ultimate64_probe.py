@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 import dataclasses
@@ -757,6 +758,58 @@ def _probe_hygiene_armed(
     return key is not None and temp_ledger_for(key).auto_cleanup_off
 
 
+def _probe_read_auto_cleanup(
+    send: "Callable[..., tuple[int, bytes]]",
+    host: str,
+    port: int,
+    password: str | None,
+    timeout: float,
+    key: str,
+    firmware_version: str | None,
+) -> None:
+    """Read ``Temp Auto Cleanup`` once per device for a post-safe grade (#674).
+
+    The free probe has no client, so it makes the one bodyless GET itself and
+    records the answer on the device's shared ledger, exactly as the client
+    does; anything but ``Enabled`` (missing, unreadable) counts as off.
+    Skipped when the ledger already holds an answer, the grade is
+    leak-prone, or the environment pins the device.
+    """
+    from .u64_capabilities import DeviceCapabilities
+    from .ultimate64_temp_gc import pin_env_enabled, temp_ledger_for
+
+    ledger = temp_ledger_for(key)
+    if ledger.auto_cleanup is not None or pin_env_enabled() or firmware_version is None:
+        return
+    caps = DeviceCapabilities.from_info({"firmware_version": firmware_version})
+    if caps.runner_wedge_possible is not False:
+        return
+    path = urllib.parse.quote("/v1/configs/User Interface Settings/Temp Auto Cleanup")
+    state = "unreadable"
+    try:
+        status, data = send("GET", host, port, path, password, timeout)
+        if 200 <= status < 300 and data:
+            doc = json.loads(data.decode("utf-8"))
+            item = doc.get("User Interface Settings", {}).get("Temp Auto Cleanup")
+            if isinstance(item, dict):
+                text = str(item.get("current")).strip().lower()
+                state = text if text in ("enabled", "disabled") else "unreadable"
+            else:
+                state = "missing"
+        else:
+            state = "missing"
+    except Exception:  # noqa: BLE001 - never fail the probe on hygiene
+        state = "unreadable"
+    ledger.auto_cleanup = state
+    if state != "enabled":
+        _log.warning(
+            "U64 %s: 'User Interface Settings' -> 'Temp Auto Cleanup' reads %s; "
+            "the firmware's /Temp cleanup is not known to run, so this device "
+            "is treated as leak-prone for /Temp hygiene (#674).",
+            host, state,
+        )
+
+
 def _probe_hygiene_armed_by_grade(
     firmware_version: str | None, key: str | None = None
 ) -> bool:
@@ -1090,6 +1143,9 @@ def liveness_probe(
 
         def on_firmware(firmware_version: str | None) -> None:  # noqa: F811
             nonlocal reservation
+            _probe_read_auto_cleanup(
+                send, host, port, password, http_timeout, key, firmware_version
+            )
             armed = _probe_hygiene_armed(firmware_version, key)
             leak_prone = _probe_hygiene_armed_by_grade(firmware_version, key)
             _probe_identity_check(

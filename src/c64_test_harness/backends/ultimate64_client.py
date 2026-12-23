@@ -1608,19 +1608,46 @@ class Ultimate64Client:
         process upload without any sweep at all. Only a deliberate disarm
         lifts it: ``temp_hygiene=False`` or ``U64_AUTO_TEMP_GC=0``.
         """
+        if self._temp_hygiene_pinned():
+            why = (
+                "it is pinned as leak-prone (temp_hygiene_pin or "
+                "U64_TEMP_HYGIENE_PIN), whatever its firmware says"
+            )
+            lift = (
+                "Only removing the pin lifts it: drop temp_hygiene_pin and "
+                "unset U64_TEMP_HYGIENE_PIN (the environment pin beats an "
+                "explicit temp_hygiene=False and U64_AUTO_TEMP_GC=0)."
+            )
+        elif self._temp_ledger.auto_cleanup_off:
+            why = (
+                "its 'User Interface Settings' -> 'Temp Auto Cleanup' reads "
+                f"{self._temp_ledger.auto_cleanup}, so the firmware's own "
+                "cleanup is not known to run"
+            )
+            lift = (
+                "Turning 'Temp Auto Cleanup' on at the device lifts it, or a "
+                "deliberate disarm: temp_hygiene=False on the client, or "
+                "U64_AUTO_TEMP_GC=0 in the environment."
+            )
+        else:
+            why = (
+                "its firmware leaks a /Temp attachment for every request "
+                "that carries a body"
+            )
+            lift = (
+                "Only a deliberate disarm lifts it: temp_hygiene=False on the "
+                "client, or U64_AUTO_TEMP_GC=0 in the environment (ignored by "
+                "a client built with an explicit temp_hygiene=True)."
+            )
         message = (
-            f"refusing {operation} on {self.host}: this device's firmware leaks "
-            "a /Temp attachment for every request that carries a body, and "
+            f"refusing {operation} on {self.host}: {why}, and "
             "this process does not hold its DeviceLock. The harness sweeps "
             "/Temp (and may enable FTP File Service) only for the process "
             "whose turn it is in the device queue. Hold the DeviceLock -- "
             "create_manager(backend=\"u64\"), DeviceLock(host), or "
             "scripts/_u64_host.py hold_device_lock(host) -- for the whole run. "
-            "U64_TEMP_GC_REQUIRED=0 does not lift this refusal; only a "
-            "deliberate disarm does: temp_hygiene=False on the client, or "
-            "U64_AUTO_TEMP_GC=0 in the environment (ignored by a client "
-            "built with an explicit temp_hygiene=True). See "
-            "docs/device_locking.md."
+            "U64_TEMP_GC_REQUIRED=0 does not lift this refusal. "
+            f"{lift} See docs/device_locking.md."
         )
         raise Ultimate64TempHygieneError(message)
 

@@ -50,6 +50,10 @@ class _FakeFTP:
         _FakeFTP.logins.append((user, password))
 
     def cwd(self, path: str) -> None:
+        if path != "/Temp":
+            # A 1.1.0-style device has no /Temp/cache/upload (#674 review).
+            import ftplib
+            raise ftplib.error_perm("550 no such directory")
         _FakeFTP.cwd_path = path
 
     def nlst(self) -> list[str]:

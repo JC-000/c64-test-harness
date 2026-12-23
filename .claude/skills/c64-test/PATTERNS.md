@@ -868,9 +868,11 @@ So on a leak-prone device **`run_prg_via_sys(target, prg)` is the low-risk way t
    That guard is in place: `Ultimate64Client`
    arms a `/Temp` hygiene pass on its own when the device's capabilities say the
    firmware is leak-prone — `client.temp_hygiene_armed`
-   (`backends/ultimate64_client.py`) decides from `temp_hygiene=` first, then
+   (`backends/ultimate64_client.py`) decides from a pin (`temp_hygiene_pin=` or
+   `$U64_TEMP_HYGIENE_PIN`, #674) first, then `temp_hygiene=`, then
    `$U64_AUTO_TEMP_GC` (truthy forces on for *any* device, falsy forces off), then
-   `DeviceCapabilities.runner_wedge_possible is not False`. Armed, the client
+   `DeviceCapabilities.runner_wedge_possible is not False`, then, on a post-safe
+   grade, the one-time read of `Temp Auto Cleanup` (off, missing or unreadable arms it). Armed, the client
    sweeps `/Temp` before its process's first attachment-creating request after
    each `DeviceLock` acquire (the *handover*, #511), and before every further one
    once one attachment is pending. `client.temp_gc_budget` is

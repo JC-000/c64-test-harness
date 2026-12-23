@@ -102,7 +102,7 @@ class Ultimate64Transport(HardwareTransportBase):
                 password=password,
                 port=port,
                 timeout=timeout,
-                temp_hygiene_pin=temp_hygiene_pin,
+                **({"temp_hygiene_pin": True} if temp_hygiene_pin else {}),
             )
         self._client = client
         self._screen_base = screen_base
@@ -256,7 +256,14 @@ class Ultimate64Transport(HardwareTransportBase):
         without the accessor — is treated as leak-prone.
         """
         caps = getattr(self._client, "cached_capabilities", None)
-        return getattr(caps, "writemem_post_safe", None) is True
+        if getattr(caps, "writemem_post_safe", None) is not True:
+            return False
+        # A pinned device, or one whose Temp Auto Cleanup reads off (#674),
+        # is leak-prone for hygiene: bodyless PUT chunks, not POST. The
+        # accessor does no I/O; the setting itself is read at the first
+        # attachment-creating request.
+        leak_prone = getattr(self._client, "_leak_prone_grade", None)
+        return not (callable(leak_prone) and leak_prone() is True)
 
     @property
     def rest_put_chunk_size(self) -> int | None:

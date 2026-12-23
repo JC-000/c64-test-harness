@@ -48,10 +48,11 @@ FTP against ``/Temp`` worked with the same defaults as the U64E.
 Upstream root cause and fix: GideonZ/1541ultimate#686 (auto-cleanup of
 managed ``/Temp`` files, oldest-first, keep youngest 10). The merge is an
 ancestor of the ``v3.15`` tag, so every Ultimate-line 3.15 build has it;
-on such firmware this module finds nothing to delete: it lists ``/Temp``
-only, and #686 uploads go under ``/Temp/cache/<kind>/`` (a 2026-09-02 reading
-of 0 managed files after 15 ``run_prg`` uploads is not evidence, because how
-it was taken is not recorded). It still matters on a C64 Ultimate below 1.2.1 (1.1.0
+on such firmware the firmware's own cleanup keeps the files at ten; with
+that cleanup off (#674) the sweep still has to reach them, so it lists
+``/Temp`` and ``/Temp/cache/upload`` (#686 uploads go under
+``/Temp/cache/<kind>/``; a 2026-09-02 reading of 0 managed files after 15
+``run_prg`` uploads is not evidence, because how it was taken is not recorded). It still matters on a C64 Ultimate below 1.2.1 (1.1.0
 predates the fix; later releases are graded leak-prone until 1.2.1); ``u64_capabilities.writemem_post_safe``
 is the per-device switch.
 
@@ -125,6 +126,10 @@ FTP_PASSWORD_ENV = "U64_TEMP_GC_FTP_PASSWORD"
 #: uploads that also live in /Temp must never match. Images uploaded
 #: unnamed (harness ``mount_disk`` since #427) do match; a mounted one is
 #: protected by the ``GET /v1/drives`` exclusion, not by this pattern.
+#: Where post-safe firmware writes its REST upload attachments
+#: (``/Temp/cache/<kind>/``, ``attachment_writer.h`` kind ``upload``).
+UPLOAD_DIR = "/Temp/cache/upload"
+
 _MANAGED_ATTACHMENT_RE = re.compile(r"^temp([0-9a-fA-F]+)$")
 
 #: How many of the youngest managed attachments a sweep leaves in place.
@@ -916,6 +921,21 @@ def gc_temp_folder(
                 m = _MANAGED_ATTACHMENT_RE.match(basename)
                 if m:
                     managed.append((int(m.group(1), 16), name))
+            # Post-safe firmware keeps its attachments one level down
+            # (upstream ``filemanager.cc``, ``Temp Subfolders``): look there
+            # too, by absolute path, then return to ``/Temp`` (#674 review).
+            try:
+                ftp.cwd(UPLOAD_DIR)
+                upload_names = ftp.nlst()
+            except _FTP_ALL_ERRORS:
+                upload_names = []
+            else:
+                ftp.cwd("/Temp")
+            for name in upload_names:
+                basename = name.rsplit("/", 1)[-1]
+                m = _MANAGED_ATTACHMENT_RE.match(basename)
+                if m:
+                    managed.append((int(m.group(1), 16), f"{UPLOAD_DIR}/{basename}"))
             managed.sort(key=lambda pair: pair[0])
             managed_names = [name for _, name in managed]
 

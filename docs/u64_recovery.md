@@ -80,8 +80,9 @@ who wants the hygiene whatever the grade says pins it:
 `UnifiedManager(..., u64_temp_hygiene_pin=cfg.u64_temp_hygiene_pin)`
 (`HarnessConfig.u64_temp_hygiene_pin`, TOML or `C64TEST_U64_TEMP_HYGIENE_PIN`),
 or `U64_TEMP_HYGIENE_PIN=1` read at call time. The pin survives the first
-probe and any regrade, beats `U64_AUTO_TEMP_GC=0`, and is refused together
-with `temp_hygiene=False`. Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
+probe and any regrade, beats `U64_AUTO_TEMP_GC=0` and, for the environment
+form, an explicit `temp_hygiene=False` (the constructor pin together with
+`temp_hygiene=False` is refused). Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
 have it; releases between are unmeasured and merely *graded* leak-prone.
 Everything below applies as written to the leak-prone grades: C64 Ultimate
 below 1.2.1, and any Ultimate-line device still on 3.14.
@@ -383,8 +384,18 @@ device follows one FTP session: connect, login, `CWD /Temp`, `NLST`, quit.
 From the third upload of a hold on, that session also sends one `DELE`
 and one bodyless `GET /v1/drives` (the mounted-image probe, asked only
 when something would be deleted). None of it costs a `/Temp` attachment.
-A post-safe device (the U64E, a C64 Ultimate ≥ 1.2.1) is disarmed and sees **no** new request:
-no epoch probe, no FTP.
+A post-safe device (the U64E, a C64 Ultimate ≥ 1.2.1) whose `Temp Auto Cleanup`
+reads on, and that is not pinned, is disarmed and sees one new request: the
+single bodyless `GET` of that setting (no epoch probe, no FTP). With the setting
+off, or a pin, it is armed like a leak-prone grade. The sweep then also lists
+`/Temp/cache/upload`, where post-safe firmware writes its upload attachments
+(`Temp Subfolders` on, the default), by absolute path, besides the top-level
+`/Temp` of 1.1.0. The wire form follows too: `Ultimate64Transport` sends bulk
+writes as bodyless `PUT` chunks, not POST. A direct `Ultimate64Client.write_mem`
+above the query threshold still POSTs, as it does on any grade, and is counted
+against the budget. An unreadable setting is remembered for the process: it
+arms hygiene until the process ends (a transient read failure is not retried).
+The free `liveness_probe` reads the setting itself after its `/v1/info`.
 
 **The residual across processes** (it narrows
 [#433](https://github.com/JC-000/c64-test-harness/issues/433), which

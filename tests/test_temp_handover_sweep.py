@@ -33,6 +33,7 @@ No device: HTTP and FTP are faked.
 """
 from __future__ import annotations
 
+import ftplib
 import json
 import threading
 import time
@@ -107,6 +108,11 @@ class FakeDevice:
         self.deleted_in_flight: list[str] = []
         self.ram = bytearray(0x10000)
         self.temp: list[str] = []
+        #: Post-safe layout (upstream ``filemanager.cc``: ``Temp Subfolders``
+        #: on): uploads land in ``/Temp/cache/upload`` and ``/Temp`` itself
+        #: lists only ``cache``.  ``cwd`` is tracked per fake FTP session.
+        self.cache_layout = False
+        self.upload: list[str] = []
         self.counter = 0
         self.mounted: dict[str, str] = {}
         self.log: list[tuple[str, str, str]] = []
@@ -116,8 +122,8 @@ class FakeDevice:
     def attach(self) -> str:
         name = f"temp{self.counter:04x}"
         self.counter += 1
-        self.temp.append(name)
-        self.peak = max(self.peak, len(self.temp))
+        (self.upload if self.cache_layout else self.temp).append(name)
+        self.peak = max(self.peak, len(self.temp) + len(self.upload))
         return name
 
     def posts(self) -> list[str]:
@@ -222,25 +228,45 @@ class FakeDevice:
             def login(self, user, password):
                 device.log.append(("FTP", "login", user))
 
+            cwd_path = "/"
+
             def cwd(self, path):
                 device.log.append(("FTP", "cwd", path))
+                if path not in ("/Temp", "/Temp/cache/upload"):
+                    raise ftplib.error_perm("550 no such directory")
+                if path == "/Temp/cache/upload" and not device.cache_layout:
+                    raise ftplib.error_perm("550 no such directory")
+                self.cwd_path = path
 
             def nlst(self):
                 device.log.append(("FTP", "nlst", ""))
+                if self.cwd_path == "/Temp/cache/upload":
+                    return list(device.upload)
+                if device.cache_layout:
+                    return ["cache"] + list(device.temp)
                 return list(device.temp)
 
             def delete(self, name):
                 device.log.append(("FTP", "delete", name))
-                if name in device.in_flight:
-                    device.deleted_in_flight.append(name)
-                device.temp.remove(name)
+                base = name.rsplit("/", 1)[-1]
+                if base in device.in_flight:
+                    device.deleted_in_flight.append(base)
+                if name.startswith("/Temp/cache/upload/") or (
+                    "/" not in name and self.cwd_path == "/Temp/cache/upload"
+                ):
+                    device.upload.remove(base)
+                else:
+                    device.temp.remove(name)
 
         return _FTP()
 
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch):
-    for var in (gc_mod.AUTO_GC_ENV, gc_mod.BUDGET_ENV, gc_mod.REQUIRED_ENV, gc_mod.KEEP_ENV):
+    for var in (
+        gc_mod.AUTO_GC_ENV, gc_mod.BUDGET_ENV, gc_mod.REQUIRED_ENV,
+        gc_mod.KEEP_ENV, gc_mod.PIN_ENV,
+    ):
         monkeypatch.delenv(var, raising=False)
     gc_mod._reset_temp_ledgers()
     yield
@@ -1047,6 +1073,9 @@ def test_the_pin_survives_the_capability_probe_and_a_regrade(device, host):
     assert c._leak_prone_grade()
     c._capabilities = DeviceCapabilities.from_info(dict(POST_SAFE))
     assert c._leak_prone_grade()
+    c._capabilities = None  # an unanswered grade, then the settle point
+    c._settle_temp_grade()
+    assert c._leak_prone_grade()
     assert c.temp_hygiene_armed
 
 
@@ -1103,3 +1132,148 @@ def test_the_unified_manager_hands_the_pin_to_the_device_pool():
     inner = lambda m: getattr(m, "_inner", m)  # noqa: E731 - locked wrapper or bare pool
     assert inner(pinned)._temp_hygiene_pin is True
     assert inner(plain)._temp_hygiene_pin is False
+
+
+# ------------------------------------------------- #674 review r1, finding 1
+def test_the_sweep_reaches_the_post_safe_upload_directory(device, host, tmp_path):
+    """Positive control: the firmware's uploads sit in /Temp/cache/upload."""
+    _off_device(device, "Disabled")
+    device.cache_layout = True
+    device.upload[:] = ["temp0000", "temp0001", "temp0002"]
+    device.counter = 3
+    lock = _lock(host, tmp_path)
+    try:
+        _client(host).run_prg(PRG)
+    finally:
+        lock.release()
+    # The handover sweep (keep 1) ran before the POST; the upload made by the
+    # POST itself is the one left beside the youngest kept.
+    first_post = device.log.index(("REST", "POST", "/v1/runners:run_prg"))
+    deleted_before = [
+        e for e in device.log[:first_post] if e[:2] == ("FTP", "delete")
+    ]
+    assert [e[2] for e in deleted_before] == [
+        "/Temp/cache/upload/temp0000", "/Temp/cache/upload/temp0001",
+    ]
+    assert "temp0000" not in device.upload and "temp0001" not in device.upload
+
+
+# ------------------------------------------------- #674 review r1, finding 2
+def _write_paths(device, method):
+    return [p for k, m, p in device.log if k == "REST" and m == method
+            and p == "/v1/machine:writemem"]
+
+
+@pytest.mark.parametrize("how", ["plain", "pinned", "cleanup_off"])
+def test_the_transport_chunks_onto_put_when_hygiene_treats_the_device_as_leaky(
+    device, host, tmp_path, how
+):
+    from c64_test_harness.backends.ultimate64 import Ultimate64Transport
+
+    device.info = dict(POST_SAFE)
+    device.auto_cleanup = "Disabled" if how == "cleanup_off" else "Enabled"
+    lock = _lock(host, tmp_path)
+    try:
+        client = _client(host, temp_hygiene_pin=(how == "pinned"))
+        transport = Ultimate64Transport(host, client=client)
+        if how == "cleanup_off":
+            client.run_prg(PRG)  # the first attachment request reads the setting
+        n_post_before = len(_write_paths(device, "POST"))
+        transport.write_memory(0x2000, bytes(200))
+    finally:
+        lock.release()
+    posts = len(_write_paths(device, "POST")) - n_post_before
+    if how == "plain":
+        assert posts == 1  # positive control: POST is the post-safe wire form
+    else:
+        assert posts == 0
+        assert len(_write_paths(device, "PUT")) >= 2
+
+
+# ------------------------------------------------- #674 review r1, finding 3
+@pytest.mark.parametrize("pin", [True, None])
+def test_unified_manager_pin_reaches_the_acquired_transports_client(
+    host, monkeypatch, pin
+):
+    """The documented entry point, end to end: UnifiedManager(...) -> pool
+    -> acquired transport -> the client's pin."""
+    from types import SimpleNamespace
+
+    from c64_test_harness.backends import ultimate64_manager as mgr_mod
+    from c64_test_harness.backends.unified_manager import UnifiedManager
+
+    monkeypatch.setattr(
+        mgr_mod, "probe_u64", lambda *a, **k: SimpleNamespace(reachable=True, error=None)
+    )
+    um = UnifiedManager(backend="u64", u64_hosts=host, u64_temp_hygiene_pin=pin)
+    pool = getattr(um._manager, "_inner", um._manager)
+    inst = pool.acquire()
+    try:
+        assert inst.transport.client._temp_hygiene_pinned() is bool(pin)
+    finally:
+        pool.release(inst)
+
+
+# ------------------------------------------------- #674 review r1, finding 4
+@pytest.mark.parametrize("state", ["Disabled", None, "raise"])
+def test_the_free_liveness_probe_reads_the_setting_and_is_refused_unlocked(
+    device, host, monkeypatch, state
+):
+    from types import SimpleNamespace
+
+    from c64_test_harness.backends import ultimate64_probe as probe_mod
+
+    monkeypatch.setattr(
+        probe_mod, "probe_u64", lambda *a, **k: SimpleNamespace(reachable=True, error=None)
+    )
+    _off_device(device, state)
+    with pytest.raises(Ultimate64TempHygieneError):
+        probe_mod.liveness_probe(host)
+    assert device.posts() == []
+    assert ("REST", "GET", AUTO_CLEANUP_PATH) in device.log
+
+
+def test_the_free_liveness_probe_on_a_protected_device_is_not_refused(
+    device, host, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from c64_test_harness.backends import ultimate64_probe as probe_mod
+
+    monkeypatch.setattr(
+        probe_mod, "probe_u64", lambda *a, **k: SimpleNamespace(reachable=True, error=None)
+    )
+    _off_device(device, "Enabled")
+    probe_mod.liveness_probe(host)  # positive control: setting on, no refusal
+    assert len(device.posts()) == 2
+
+
+# --------------------------------------- #674 review r1, findings 5 and 6
+def test_the_environment_pin_beats_an_explicit_hygiene_false_and_says_so(
+    device, host, monkeypatch
+):
+    device.info = dict(POST_SAFE)
+    monkeypatch.setenv(gc_mod.PIN_ENV, "1")
+    c = _client(host, temp_hygiene=False)
+    assert c.temp_hygiene_armed
+    with pytest.raises(Ultimate64TempHygieneError) as ei:
+        c.run_prg(PRG)
+    assert "U64_TEMP_HYGIENE_PIN" in str(ei.value)
+    assert "leaks a /Temp attachment" not in str(ei.value)
+    assert device.posts() == []
+
+
+def test_a_cleanup_off_refusal_names_the_setting(device, host):
+    _off_device(device, "Disabled")
+    with pytest.raises(Ultimate64TempHygieneError) as ei:
+        _client(host).run_prg(PRG)
+    assert "Temp Auto Cleanup" in str(ei.value)
+
+
+@pytest.mark.parametrize("value", ["On", "", 1])
+def test_an_unexpected_setting_value_is_not_protection(device, host, value):
+    _off_device(device, value)
+    c = _client(host)
+    with pytest.raises(Ultimate64TempHygieneError):
+        c.run_prg(PRG)
+    assert gc_mod.temp_ledger_for(c._device_key).auto_cleanup == "unreadable"

@@ -25,7 +25,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **A post-safe device whose `Temp Auto Cleanup` is off is treated as leak-prone, and `/Temp` hygiene can be pinned (#674).** On a post-safe grade the client reads `User Interface Settings` -> `Temp Auto Cleanup` once per device per process (one bodyless GET, before the first attachment-creating request, never on the lock path). `Disabled`, a missing item or an unreadable answer arms hygiene, requires the DeviceLock for attachment-creating requests, runs the handover sweep and the one FTP-enable attempt, and logs one WARNING. New supported pin: `Ultimate64Client(temp_hygiene_pin=True)`, `Ultimate64Transport(temp_hygiene_pin=True)`, `UnifiedManager(u64_temp_hygiene_pin=...)` with `HarnessConfig.u64_temp_hygiene_pin`, and `U64_TEMP_HYGIENE_PIN=1` read at call time; it survives the capability probe and beats `U64_AUTO_TEMP_GC=0`. *Who is affected:* post-safe devices now see one extra bodyless GET before their first upload.
+- **A post-safe device whose `Temp Auto Cleanup` is off is treated as leak-prone, and `/Temp` hygiene can be pinned (#674).** On a post-safe grade the client reads `User Interface Settings` -> `Temp Auto Cleanup` once per device per process (one bodyless GET, before the first attachment-creating request, never on the lock path). `Disabled`, a missing item or an unreadable answer arms hygiene, requires the DeviceLock for attachment-creating requests, runs the handover sweep and the one FTP-enable attempt, and logs one WARNING. New supported pin: `Ultimate64Client(temp_hygiene_pin=True)`, `Ultimate64Transport(temp_hygiene_pin=True)`, `UnifiedManager(u64_temp_hygiene_pin=...)` with `HarnessConfig.u64_temp_hygiene_pin`, and `U64_TEMP_HYGIENE_PIN=1` read at call time; it survives the capability probe and beats `U64_AUTO_TEMP_GC=0`. The handover and budget sweeps now also list `/Temp/cache/upload`, where post-safe firmware keeps its attachments, so the armed pass reaches them; `Ultimate64Transport` sends bulk writes as bodyless PUT chunks on a pinned or cleanup-off device; the free `liveness_probe` reads the setting itself; a refusal names the pin or the setting. *Who is affected:* post-safe devices now see one extra bodyless GET before their first upload.
 
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments
@@ -133,9 +133,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     version, not that setting, and files written to `/Temp` by path are never
     covered. Other routes and a flashed unit were not measured.
   - *Who is affected / what to do:* suites on a C64 Ultimate at 1.2.1+ lose the
-    harness's `/Temp` sweeps and gain the 48-byte POST path. There is no
-    supported way yet to force the harness hygiene on a post-safe grade;
-    that, and reading `Temp Auto Cleanup`, is tracked in #674.
+    harness's `/Temp` sweeps and gain the 48-byte POST path, unless the
+    `Temp Auto Cleanup` read or a pin arms them (#674).
 
 - **`DeviceLock(allow_nested=True)` joins a verified lock shell's hold instead of queueing behind it (#661).**
   - *What changed:* an `acquire` with `allow_nested=True` that finds no hold in
