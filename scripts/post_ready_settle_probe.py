@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does anything rewrite ``$0801/$0802`` after the new ``READY.`` following a reset? (#664)
 
-``run_prg_via_sys`` waits ``_U64_POST_READY_SETTLE`` (6 s) after the post-reset
+``run_prg_via_sys`` waits ``_U64_POST_READY_SETTLE`` (2 s since #664, 6 s before) after the post-reset
 ``READY.`` before it trusts a PRG head written at ``$0801``, because an early
 measurement saw ``$0801/$0802`` zeroed once, 2-5 s after the banner.  The reset
 wait has since been fixed (#633): it now returns only once the new screen is
