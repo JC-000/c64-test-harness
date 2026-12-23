@@ -293,6 +293,9 @@ PREREQ = [
     (_backup_exists, "file-name"),
 ]
 IDS = [f.__name__.lstrip("_") for f, _ in PREREQ]
+# auto enables a Disabled Command Interface itself (#678); every other row falls back.
+PREREQ_AUTO = [(f, slug) for f, slug in PREREQ if f is not _ci_off]
+IDS_AUTO = [f.__name__.lstrip("_") for f, _ in PREREQ_AUTO]
 
 
 @pytest.fixture(autouse=True)
@@ -302,7 +305,7 @@ def _restore_unique_name():
     rfmod._unique_name = saved
 
 
-@pytest.mark.parametrize("breaker,slug", PREREQ, ids=IDS)
+@pytest.mark.parametrize("breaker,slug", PREREQ_AUTO, ids=IDS_AUTO)
 def test_auto_falls_back_to_staging_naming_the_prerequisite(
         sleeps, held, fx, caplog, breaker, slug):
     dev, transport = fx["make"]()
@@ -706,3 +709,263 @@ def test_a_workdir_with_no_leftover_reu_files_says_nothing(sleeps, held, fx, cap
     dev.files[WORK + "/notes.txt"] = b"mine"
     snap.extract_reu_contents(transport, SIZES["512 KB"])
     assert "already holds" not in _reasons(caplog)
+
+
+# --------------------------------------------------------------------------- #
+# #678: auto enables a Disabled Command Interface for the save and puts it back #
+# --------------------------------------------------------------------------- #
+
+CI = "Command Interface"
+
+
+def _ci_watch(rf, monkeypatch, dev):
+    """Record the Command Interface value the firmware sees when the SAVE_REU
+    routine is started."""
+    seen = []
+    real = rf.uci_reu_save
+
+    def save(t, **kw):
+        seen.append(dev.config[CI])
+        return real(t, **kw)
+
+    monkeypatch.setattr(rf, "uci_reu_save", save)
+    return seen
+
+
+def test_auto_enables_a_disabled_command_interface_for_the_save_and_puts_it_back(
+        sleeps, held, fx, rf, monkeypatch):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    seen = _ci_watch(rf, monkeypatch, dev)
+    before = _snapshot_of(dev)
+
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
+
+    assert out == bytes(dev.reu) and fx["staging_calls"] == []
+    assert seen == ["Enabled"]                       # on when the routine ran
+    assert dev.config[CI] == "Disabled" and _snapshot_of(dev) == before
+    ci_puts = [v for k, v in dev.config_puts if k == CI]
+    assert ci_puts == ["Enabled", "Disabled"]        # one on, one back
+
+
+def test_an_enabled_command_interface_is_not_written(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert [k for k, _ in dev.config_puts if k == CI] == []
+
+
+ENV = "C64TEST_REU_EXTRACT_STAGING"
+
+
+@pytest.mark.parametrize("ci", ["Disabled", "Enabled"])
+def test_the_opt_out_makes_auto_stage_and_change_no_config_whatever_the_device_state(
+        sleeps, held, fx, monkeypatch, caplog, ci):
+    monkeypatch.setenv(ENV, "1")
+    dev, transport = fx["make"]()
+    dev.config[CI] = ci
+    before = _snapshot_of(dev)
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert out == b"STAGING" and len(fx["staging_calls"]) == 1
+    assert dev.config_puts == [] and dev.commands == [] and dev.files == {}
+    assert _snapshot_of(dev) == before and dev.config[CI] == ci
+    assert ENV in _reasons(caplog)
+
+
+def test_the_opt_out_is_read_at_each_call(sleeps, held, fx, monkeypatch):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    monkeypatch.setenv(ENV, "1")
+    assert snap.extract_reu_contents(transport, SIZES["512 KB"]) == b"STAGING"
+    monkeypatch.delenv(ENV)
+    assert snap.extract_reu_contents(transport, SIZES["512 KB"]) == bytes(dev.reu)
+    monkeypatch.setenv(ENV, "0")
+    assert snap.extract_reu_contents(transport, SIZES["512 KB"]) == bytes(dev.reu)
+
+
+def test_the_opt_out_does_not_touch_an_explicit_file_request(sleeps, held, fx, monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    dev, transport = fx["make"]()
+    out = snap.extract_reu_contents(transport, SIZES["512 KB"], method="file")
+    assert out == bytes(dev.reu) and fx["staging_calls"] == []
+
+
+def test_explicit_file_never_enables_the_command_interface(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    with pytest.raises(REUFileUnavailableError) as info:
+        snap.extract_reu_contents(transport, SIZES["512 KB"], method="file")
+    assert info.value.prerequisite == "command-interface"
+    assert dev.config_puts == [] and dev.config[CI] == "Disabled"
+
+
+def test_a_command_interface_that_reads_neither_value_is_not_overwritten(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Garbage"
+    assert snap.extract_reu_contents(transport, SIZES["512 KB"]) == b"STAGING"
+    assert dev.config_puts == [] and dev.config[CI] == "Garbage"
+
+
+def test_an_ordinary_fallback_after_the_checks_never_enables_it(sleeps, held, fx):
+    """A prerequisite that fails keeps auto from writing anything, the
+    Command Interface included: the enable comes after every check."""
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    dev.config["Cartridge Preference"] = "External"
+    assert snap.extract_reu_contents(transport, SIZES["512 KB"]) == b"STAGING"
+    assert dev.config_puts == [] and dev.config[CI] == "Disabled"
+
+
+def test_a_failure_after_the_enable_raises_and_the_item_is_put_back(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    dev.save_limit = 1000
+    with pytest.raises(Exception, match="1000"):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Disabled" and fx["staging_calls"] == []   # no fallback
+
+
+@pytest.mark.parametrize("make_exc,kind", NO_ANSWER)
+def test_a_save_that_did_not_answer_still_puts_the_command_interface_back(
+        sleeps, held, fx, rf, monkeypatch, make_exc, kind):
+    dev, transport = _starts_a_save_then(fx, rf, monkeypatch, make_exc())
+    dev.config[CI] = "Disabled"
+    with pytest.raises(kind):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Disabled"
+
+
+def test_a_failed_put_back_raises_when_the_save_succeeded(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    dev.fail_put_number = 4          # PUTs: CI on, image, image back, CI back
+    with pytest.raises(rfmod.Ultimate64ReuFileError, match="Command Interface"):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Enabled"               # the failure is loud, not hidden
+    assert fx["staging_calls"] == [] and dev.files == {}   # the save itself was cleaned up
+
+
+def test_a_failed_enable_runs_no_command(sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    dev.fail_put_number = 1
+    with pytest.raises(Ultimate64Error):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.commands == [] and dev.config[CI] == "Disabled" and dev.files == {}
+
+
+def test_a_put_back_the_firmware_did_not_keep_is_caught_by_the_read_back(
+        sleeps, held, fx):
+    """The restore is verified: a PUT that answers 200 and stores nothing
+    (so the item still reads Enabled) fails the call."""
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+    cls = type(dev)
+
+    class Stuck(cls):
+        def __call__(self, method, path, **kw):
+            q = kw.get("query") or {}
+            if (method == "PUT" and "Command%20Interface" in path
+                    and q.get("value") == "Disabled"):
+                self.config_puts.append((CI, "Disabled"))
+                return 200, b'{"errors": []}'
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = Stuck
+    with pytest.raises(rfmod.Ultimate64ReuFileError, match="Command Interface"):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Enabled"
+
+
+def test_a_put_back_the_firmware_did_not_keep_after_a_failed_save_is_noted(
+        sleeps, held, fx, rf, monkeypatch):
+    """The failure path's restore is verified too: the save raises, the
+    put-back PUT answers 200 and stores nothing, the original exception
+    propagates and carries the note about the item left Enabled."""
+    dev, transport = _starts_a_save_then(
+        fx, rf, monkeypatch, HarnessTimeout("no answer"))
+    dev.config[CI] = "Disabled"
+
+    class Stuck(type(dev)):
+        def __call__(self, method, path, **kw):
+            q = kw.get("query") or {}
+            if (method == "PUT" and "Command%20Interface" in path
+                    and q.get("value") == "Disabled"):
+                self.config_puts.append((CI, "Disabled"))
+                return 200, b'{"errors": []}'
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = Stuck
+    with pytest.raises(HarnessTimeout) as info:
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Enabled"
+    assert any("NOT put back" in n for n in getattr(info.value, "__notes__", []))
+
+
+def test_a_failed_put_back_does_not_mask_the_saves_own_exception(
+        sleeps, held, fx, rf, monkeypatch):
+    """The save raises AND the put-back fails: the save's exception type
+    propagates and carries the note about the item left Enabled."""
+    dev, transport = _starts_a_save_then(
+        fx, rf, monkeypatch, HarnessTimeout("no answer"))
+    dev.config[CI] = "Disabled"
+
+    class NoPutBack(type(dev)):
+        def __call__(self, method, path, **kw):
+            q = kw.get("query") or {}
+            if (method == "PUT" and "Command%20Interface" in path
+                    and q.get("value") == "Disabled"):
+                raise Ultimate64Error("HTTP 500 (model): put-back refused")
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = NoPutBack
+    with pytest.raises(HarnessTimeout) as info:
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Enabled"
+    assert any("NOT put back" in n for n in getattr(info.value, "__notes__", []))
+
+
+def test_an_enable_that_was_stored_but_not_read_back_is_put_back_and_runs_no_command(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+
+    class LostReadBack(type(dev)):
+        armed = False
+
+        def __call__(self, method, path, **kw):
+            q = kw.get("query") or {}
+            if method == "PUT" and "Command%20Interface" in path \
+                    and q.get("value") == "Enabled":
+                self.armed = True
+            elif method == "GET" and self.armed and "Command%20Interface" in path:
+                self.armed = False                     # fail the read-back once
+                raise Ultimate64Error("HTTP 500 (model): read-back lost")
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = LostReadBack
+    with pytest.raises(Ultimate64Error, match="read-back lost"):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.commands == [] and dev.config[CI] == "Disabled"
+    assert [v for k, v in dev.config_puts if k == CI] == ["Enabled", "Disabled"]
+
+
+def test_an_enable_the_firmware_did_not_keep_raises_before_any_command(
+        sleeps, held, fx):
+    dev, transport = fx["make"]()
+    dev.config[CI] = "Disabled"
+
+    class Ignores(type(dev)):
+        def __call__(self, method, path, **kw):
+            q = kw.get("query") or {}
+            if method == "PUT" and "Command%20Interface" in path \
+                    and q.get("value") == "Enabled":
+                self.config_puts.append((CI, "Enabled"))
+                return 200, b'{"errors": []}'          # answers, stores nothing
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = Ignores
+    with pytest.raises(Exception):
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.commands == [] and dev.config[CI] == "Disabled"
