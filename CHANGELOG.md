@@ -25,6 +25,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`REUExtractUnstableError` message no longer says the U64 zeroes `$0801/$0802` 2-5 s after the banner (#664).** The advice (reset, wait for the new `READY.`, settle about 5 s) is unchanged; it is now given as a conservative margin.
 - **`scripts/setup-dev-env.sh` targets Ubuntu 26.04 LTS and prefers the distro's `python3` on Linux (#512).**
   - *What changed:* 26.04 passes the OS check cleanly; 25.04 and 25.10 (both past end of life) are now refused without `--force`, which still lets them through with an end-of-life caution; any other Ubuntu release is refused without `--force` as before. Stage 3 on Linux now tries plain `python3` before `python3.14` ... `python3.10`, so a stray versioned interpreter on PATH no longer beats the distro's.
   - *Who is affected:* Users on Ubuntu 25.04 / 25.10 (now need `--force`); Linux users of the installer whose PATH holds a newer `python3.1x` than the distro `python3`: the new venv is built on the distro's. An existing venv is reused as before.
