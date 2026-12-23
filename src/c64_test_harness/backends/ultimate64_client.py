@@ -1161,7 +1161,7 @@ class Ultimate64Client:
     def log_device_grading(self) -> None:
         """Say at INFO which device this is and how it graded.
 
-        Emitted once per client, whether or not anything acts on the
+        Emitted at construction and again after a re-grade, whether or not anything acts on the
         grade. That "whether or not" is the point. The hazard this whole
         mechanism exists for is structurally invisible from a machine
         carrying the firmware fix: a script issuing hundreds of leaking
