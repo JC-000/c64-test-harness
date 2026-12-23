@@ -280,7 +280,7 @@ def test_linux_hints_follow_the_distro(tmp_path, body, iproute_hint, iptables_hi
 
 
 # ---------------------------------------------------------------------------
-# #500 item 3: setup-dev-env.sh's Ubuntu-25 gate reads the (faked) os-release
+# #500 item 3: setup-dev-env.sh's Ubuntu version gate reads the (faked) os-release
 # ---------------------------------------------------------------------------
 
 
@@ -299,15 +299,18 @@ def _setup_program(osr: Path, force: int, then: str = "") -> str:
 @pytest.mark.parametrize(
     ("body", "force", "rc"),
     [
-        pytest.param('ID=ubuntu\nVERSION_ID="25.10"\n', 0, 0, id="ubuntu-25.10"),
-        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', 0, 0, id="ubuntu-25.04"),
+        pytest.param('ID=ubuntu\nVERSION_ID="26.04"\n', 0, 0, id="ubuntu-26.04"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.10"\n', 0, 2, id="ubuntu-25.10-refused"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.10"\n', 1, 0, id="ubuntu-25.10-forced"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', 0, 2, id="ubuntu-25.04-refused"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', 1, 0, id="ubuntu-25.04-forced"),
         pytest.param('ID=ubuntu\nVERSION_ID="24.04"\n', 0, 2, id="ubuntu-24.04-refused"),
         pytest.param('ID=ubuntu\nVERSION_ID="24.04"\n', 1, 0, id="ubuntu-24.04-forced"),
         pytest.param("ID=fedora\nVERSION_ID=42\n", 0, 2, id="fedora-refused"),
         pytest.param("ID=fedora\nVERSION_ID=42\n", 1, 0, id="fedora-forced"),
     ],
 )
-def test_setup_ubuntu_25_gate(tmp_path, body, force, rc):
+def test_setup_ubuntu_version_gate(tmp_path, body, force, rc):
     osr = _os_release(tmp_path, body)
     proc = _run(_setup_program(osr, force), {"C64H_OS_RELEASE": str(osr)})
     assert proc.returncode == rc, proc.stdout + proc.stderr
@@ -325,17 +328,43 @@ def test_setup_forced_non_apt_distro_skips_apt_get(tmp_path):
     assert "apt-get install" not in proc.stdout, proc.stdout
 
 
+def test_setup_ubuntu_26_04_is_the_target_without_a_warning(tmp_path):
+    osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="26.04"\n')
+    proc = _run(_setup_program(osr, 0), {"C64H_OS_RELEASE": str(osr)})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "no longer the target" not in out, out
+    assert "Ubuntu 26.04 LTS confirmed" in out, out
+
+
+def test_setup_ubuntu_25_forced_prints_the_end_of_life_caution(tmp_path):
+    osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="25.10"\n')
+    proc = _run(_setup_program(osr, 1), {"C64H_OS_RELEASE": str(osr)})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "past end of life" in out, out
+    assert "no longer resolve" in out, out
+
+
+def test_setup_ubuntu_25_refusal_names_end_of_life_and_force(tmp_path):
+    osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="25.04"\n')
+    proc = _run(_setup_program(osr, 0), {"C64H_OS_RELEASE": str(osr)})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 2, out
+    assert "past end of life; pass --force" in out, out
+
+
 @pytest.mark.parametrize(
-    "body",
+    ("body", "force"),
     [
-        pytest.param('ID=ubuntu\nID_LIKE=debian\nVERSION_ID="25.10"\n', id="with-id-like"),
-        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', id="id-only"),
+        pytest.param('ID=ubuntu\nID_LIKE=debian\nVERSION_ID="25.10"\n', 1, id="with-id-like"),
+        pytest.param('ID=ubuntu\nVERSION_ID="26.04"\n', 0, id="id-only-26.04"),
     ],
 )
-def test_setup_ubuntu_runs_apt_get(tmp_path, body):
+def test_setup_ubuntu_runs_apt_get(tmp_path, body, force):
     osr = _os_release(tmp_path, body)
     proc = _run(
-        _setup_program(osr, 0, "stage_system_packages\n"),
+        _setup_program(osr, force, "stage_system_packages\n"),
         {"C64H_OS_RELEASE": str(osr)},
     )
     assert proc.returncode == 0, proc.stderr
@@ -688,9 +717,16 @@ def test_stage3_builds_the_venv_with_a_python_that_meets_requires_python(tmp_pat
     assert venv_calls == [f"python3.13 -m venv --system-site-packages {venv}"], venv_calls
 
 
-def test_stage3_prefers_the_newest_python_over_a_qualifying_python3(tmp_path):
+def test_stage3_prefers_the_distro_python3_over_a_newer_versioned_one(tmp_path):
     _proc, venv, venv_calls = _stage3_with(tmp_path, {"python3": "3, 11, 9", "python3.13": "3, 13, 16"})
-    assert venv_calls == [f"python3.13 -m venv --system-site-packages {venv}"], venv_calls
+    assert venv_calls == [f"python3 -m venv --system-site-packages {venv}"], venv_calls
+
+
+def test_stage3_distro_python3_beats_every_newer_versioned_name(tmp_path):
+    fakes = {"python3": "3, 11, 9"}
+    fakes.update({f"python3.{m}": f"3, {m}, 0" for m in (14, 13, 12)})
+    _proc, venv, venv_calls = _stage3_with(tmp_path, fakes)
+    assert venv_calls == [f"python3 -m venv --system-site-packages {venv}"], venv_calls
 
 
 def test_stage3_accepts_python_3_10(tmp_path):

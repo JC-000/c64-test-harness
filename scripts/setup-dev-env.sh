@@ -21,7 +21,10 @@
 # stages. set -o pipefail for pipeline error propagation.
 #
 # Supported platforms:
-#   - Ubuntu Desktop 25 (25.04 / 25.10): full apt-get + VICE source build path.
+#   - Ubuntu 26.04 LTS: full apt-get + VICE source build path (target, #512).
+#     Ubuntu 25.04 / 25.10 are refused without --force (both are past end of
+#     life, so their stock apt sources may no longer resolve; last verified
+#     25.10, 2026-09-28); --force lets them through with a caution.
 #   - macOS (Darwin): Homebrew-based install of the `vice` bottle; bridge
 #     setup dispatches to setup-bridge-feth-macos.sh.
 # Other distros are warned against via check_os() but can proceed with --force.
@@ -114,14 +117,14 @@ run_sudo() {
 
 usage() {
     cat <<'EOF'
-setup-dev-env.sh -- dev-env installer for c64-test-harness (Ubuntu 25 / macOS)
+setup-dev-env.sh -- dev-env installer for c64-test-harness (Ubuntu 26.04 LTS / macOS)
 
 USAGE:
   setup-dev-env.sh [OPTIONS]
 
 OPTIONS:
   --dry-run             Print actions without executing (safe; still runs verify)
-  --force               Skip the Ubuntu 25 version check (ignored on macOS)
+  --force               Skip the Ubuntu 26.04 version check (ignored on macOS)
   --no-system-packages  Skip the apt-get / brew install step
   --no-vice             Skip VICE source build (no-op on macOS: brew-installed)
   --no-harness          Skip pip install -e '.[dev]'
@@ -225,7 +228,7 @@ check_os() {
     DISTRO_PKG_MGR="$(detect_linux_pkg_manager "$os_release")"
     log_ok "detected: ID=$id VERSION_ID=$ver package manager=${DISTRO_PKG_MGR:-unknown}"
     if [ "$id" != "ubuntu" ]; then
-        log_warn "target is Ubuntu Desktop 25; found $id $ver"
+        log_warn "target is Ubuntu 26.04 LTS; found $id $ver"
         if [ "$DISTRO_PKG_MGR" != "apt-get" ]; then
             log_warn "stage 1 installs Ubuntu package names with apt-get; with --force it is skipped here -- install the equivalents with ${DISTRO_PKG_MGR:-your package manager} (docs/development.md, Other distros)"
         fi
@@ -233,14 +236,22 @@ check_os() {
             log_fail "non-Ubuntu system; pass --force to override"
             exit 2
         fi
-    elif [ "$ver" != "25.04" ] && [ "$ver" != "25.10" ]; then
-        log_warn "target is Ubuntu 25.04 or 25.10; found $ver"
+    elif [ "$ver" = "25.04" ] || [ "$ver" = "25.10" ]; then
+        # Not the target: refused without --force (#512 says 26.04 instead of
+        # 25.x; both are past end of life).  25.10 passed a real run (#500).
+        log_warn "Ubuntu $ver is past end of life and no longer the target (Ubuntu 26.04 LTS); stage 1's stock apt sources may no longer resolve"
+        if [ "$FORCE" = "0" ]; then
+            log_fail "Ubuntu $ver is past end of life; pass --force to override"
+            exit 2
+        fi
+    elif [ "$ver" != "26.04" ]; then
+        log_warn "target is Ubuntu 26.04 LTS; found $ver"
         if [ "$FORCE" = "0" ]; then
             log_fail "Ubuntu version mismatch; pass --force to override"
             exit 2
         fi
     else
-        log_ok "Ubuntu Desktop 25 confirmed"
+        log_ok "Ubuntu 26.04 LTS confirmed"
     fi
 }
 
@@ -347,7 +358,7 @@ stage_system_packages() {
     # Package list derived from:
     #   - VICE 3.10 configure.ac requirements for --enable-ethernet +
     #     --enable-gtk3ui + audio codecs
-    #   - Ubuntu 25 package names (best-effort mapping -- some names may have
+    #   - Ubuntu package names (26.04 lookups incomplete, #512; best-effort mapping -- some names may have
     #     drifted from earlier Ubuntu releases). If apt-get install fails on a
     #     specific package, grep for its base name with `apt-cache search` and
     #     update the list below.
@@ -375,7 +386,7 @@ stage_system_packages() {
         libglew-dev           # GLEW for VICE GL backend
         # NOTE: libgtkglext1-dev was in the original list as conservative
         # coverage for legacy GtkGLExt GL bindings. It was deprecated on
-        # Ubuntu 24.04 and is not reliably available on Ubuntu 25 -- and
+        # Ubuntu 24.04 and is not reliably available on Ubuntu 25 or 26.04 -- and
         # VICE 3.10's native GTK3 UI does not need it (the modern GTK3 GL
         # path uses GtkGLArea via GDK, not the legacy GtkGLExt library).
         # Dropped here; add it back if a 25.x apt index resurrects it and
@@ -634,7 +645,11 @@ pick_venv_python() {
         fi
         return 1
     fi
-    for py in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+    # Linux: the distro's own python3 first (#512). --system-site-packages
+    # exposes apt modules built for that interpreter, and a stray python3.1x
+    # on PATH must not beat it.  Versioned names are the fallback for a
+    # python3 below the floor.
+    for py in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
         command -v "$py" >/dev/null 2>&1 || continue
         if python_meets_floor "$py"; then
             printf '%s\n' "$py"
@@ -652,7 +667,7 @@ stage_harness_install() {
     fi
 
     # PEP 668 / externally-managed-environment: Ubuntu 23+ ships
-    # /usr/lib/python3*/EXTERNALLY-MANAGED and Ubuntu 25 enforces it, so
+    # /usr/lib/python3*/EXTERNALLY-MANAGED and Ubuntu 25+ enforces it, so
     # `pip install --user` against system Python errors out. We create a
     # dedicated venv at $VENV_DIR and install into it with plain
     # `pip install -e` instead.
