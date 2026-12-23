@@ -843,7 +843,7 @@ def extract_reu_via_file(
     the save is over, also when it raised or was interrupted; a failed
     put-back raises :class:`Ultimate64ReuFileError`, or is noted on the
     exception already propagating; ``extract_reu_contents(method="auto")``
-    passes it unless ``C64H_REU_EXTRACT_NO_ENABLE`` is set); the REU enabled, ``REU Preload Offset`` at
+    passes it unless ``C64TEST_REU_EXTRACT_STAGING`` is set, which makes it stage instead); the REU enabled, ``REU Preload Offset`` at
     ``0 KB`` and ``REU Size`` equal to *size_bytes*; ``Cartridge Preference``
     not ``External``; the transport's ``MemoryPolicy`` accepting the
     routine's writes (``"memory-policy"``, asked of the policy's own

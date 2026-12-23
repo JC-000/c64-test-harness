@@ -3,7 +3,7 @@ state, ``Command Interface`` Disabled (#678).
 
 On Ultimate hardware and a REU of 512 KB or more ``auto`` enables the Command
 Interface in RAM for the save and puts it back; with
-``C64H_REU_EXTRACT_NO_ENABLE=1`` it does not and stages. Each round runs the
+``C64TEST_REU_EXTRACT_STAGING=1`` it stages and changes no config. Each round runs the
 three arms in one go (file path, staging, opt-out), the order of the first
 two alternating from round to round, so an order effect shows up as a
 difference between even and odd rounds. After every arm the Command
@@ -68,7 +68,7 @@ pytestmark = [
 ]
 
 _CI = "Command Interface"
-_OPT_OUT = "C64H_REU_EXTRACT_NO_ENABLE"
+_OPT_OUT = "C64TEST_REU_EXTRACT_STAGING"
 _OWNED = ["RAM Expansion Unit", "REU Size", _CI, REU_IMAGE_ITEM]
 
 
@@ -179,7 +179,7 @@ def test_auto_from_command_interface_disabled(rig, caplog, monkeypatch, size_lab
             if name == "file":
                 assert "file path used" in text or not on_threshold, text
             if name == "opt-out":
-                assert "command-interface" in text and "staging window used" in text, text
+                assert _OPT_OUT in text and "staging window used" in text, text
             assert len(data) == size_bytes and type(data) is bytes
             for offset, pat in marks.items():
                 assert data[offset:offset + 256] == pat, (name, hex(offset))
