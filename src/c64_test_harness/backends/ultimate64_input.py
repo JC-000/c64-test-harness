@@ -18,7 +18,7 @@ and is on upstream master.  Nothing here depends on ``mouse`` being there.
 
 **Evidence grade.**  The route's shape and rules were read from upstream
 master (``software/api/route_input.cc``, ``software/api/input_api.h`` and
-upstream's own client in ``tests/e2e/api/input_test.py``).  Two sets of
+upstream's own client in ``tests/e2e/api/input_test.py``).  Three sets of
 device rows stand behind what is called *measured* below:
 
 * by hand, before this module ran: on a U64E, 2026-11-30, n=1 run (3
@@ -34,12 +34,24 @@ device rows stand behind what is called *measured* below:
   ports; taps accepted and not left in the state; ``fire2`` / ``fire3``
   pulling their POT lines on both ports (:func:`read_joystick_pots`); a
   held key shown in the state until released; tapped keys typed at the
-  BASIC prompt.  The port-specific tests ran and were not skipped.
+  BASIC prompt.  The port-specific tests ran and were not skipped;
+* the released v3.15a application (upstream's public ``v3.15a`` tag, commit
+  ``dddd29b2``; the updater package's application record, loaded into RAM
+  with nothing written to flash, on the bench's FPGA core 1.51, not the
+  core image shipped in that package): ``tests/test_input_route_live.py``
+  and ``tests/test_input_tap_observer_live.py`` on an Ultimate 64 Elite,
+  2026-12-23, n=1 run, 33 passed, 11 skipped, none failed.  They covered
+  the keyboard, joystick and ``release_all`` tests above and the two
+  tap-observer tests (a port 2 fire tap and a keyboard ``A`` tap), plus the
+  refusal below: a mouse event answered HTTP 400 and the client raised
+  ``Ultimate64InputMouseUnsupportedError``.  The 11 mouse tests skipped,
+  because that application's state has no ``mouse`` member (members:
+  ``errors``, ``joysticks``, ``keyboard``).
 
 Mouse events were measured separately (2026-12-15, see "Mouse" below).
 
-Still not measured: any released firmware build (``v3.15`` / ``v3.15a`` as
-shipped); swapped ports; the width or latency of a tap as the C64 sees it;
+Still not measured: ``v3.15``; ``v3.15a`` with the release's own FPGA core
+(flashed from the stock updater); swapped ports; the width or latency of a tap as the C64 sees it;
 a running program reading the ports; a build without the route (what it
 answers stays source-read); a reset releasing the holds; and ``/Temp``
 across a POST.
@@ -247,8 +259,9 @@ settle), the two devices giving identical rows:
   a joystick port 1 fire tap through the route, with no mouse attached, typed
   5 characters there too (the Elite typed none).  Cause of both not
   established; such characters are one source of stray text on a screen read
-  after route input.  Not measured: the released firmware, a physical
-  keyboard for WASD, a real paddle.
+  after route input.  Not measured: a physical
+  keyboard for WASD, a real paddle.  (The released v3.15a application has no
+  mouse events to measure.)
 * **Mouse Sensitivity** (1..16, default 8).  Measured on both devices
   (dates and builds as above, n=3 per cell, ``Mouse Mode`` ``Mouse``, 5 of
   the 16 values sampled: 1, 5, 9, 13, 16; the same counts on both): the pointer moves ``count * sensitivity / 8``
@@ -283,10 +296,11 @@ JSON envelope, and the client raises ``Ultimate64RouteUnavailableError``
 (the same error, by the same test, as for any other missing route).
 Hardware without the block that drives the lines answers 501, and the client
 raises ``Ultimate64InputUnavailableError``.  The two are separate classes
-because a 501 is not a missing route.  A build of the upstream ``v3.15a``
-tag source has the route with keyboard, joystick and ``release_all`` only
-(measured 2026-12-16 (UTC) on an Ultimate 64 Elite running a build of that source,
-not the shipped binary) and answers a mouse event HTTP 400 with
+because a 501 is not a missing route.  The upstream ``v3.15a``
+application has the route with keyboard, joystick and ``release_all`` only
+(measured 2026-12-16 (UTC) on an Ultimate 64 Elite running a build of the
+tag source, and 2026-12-23 on the released application loaded into RAM, on
+FPGA core 1.51) and answers a mouse event HTTP 400 with
 ``events[0]: `kind` must be one of `keyboard`, `joystick`, or
 `release_all`.``; the client raises ``Ultimate64InputMouseUnsupportedError``
 for that (its docstring gives the match rule).
