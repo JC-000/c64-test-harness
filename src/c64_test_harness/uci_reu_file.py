@@ -545,8 +545,14 @@ def reu_load_from_file(
 #: vs 4.19-4.23 s) and by about 5% on C64 Ultimate hardware (3.97-4.22 s vs
 #: 4.38 s), a margin that is not separated from an order effect: every run
 #: timed the file first and staging second. 256 KB was not measured, so it
-#: stages. Above 512 KB the file path was measured at 16 MB only (n=1 per device: 42.8 s Elite, 84.2 s C64
-#: Ultimate); staging was not measured above 512 KB. An explicit
+#: stages. A second run (#678, alternating the order of the two methods, n=3 per cell, from
+#: Command Interface Disabled) gave 256 KB: file 2.2-2.5 s vs staging 2.2-2.4 s
+#: (Elite), 2.8-2.9 s vs 2.3 s (C64 Ultimate), so no gain below 512 KB; 512 KB:
+#: file 2.9-3.5 s vs 4.3-4.5 s (Elite), 4.2-4.3 s vs 4.3 s (C64 Ultimate, no
+#: order effect, a gain of about 2%); 1 MB: file 4.2-5.3 s vs 8.3-9.0 s (Elite),
+#: 6.6-6.9 s vs 8.4-8.5 s (C64 Ultimate). Above 1 MB the file path was measured
+#: at 16 MB only (n=1 per device: 42.8 s Elite, 84.2 s C64
+#: Ultimate); staging was not measured above 1 MB. An explicit
 #: ``method="file"`` ignores this.
 REU_FILE_AUTO_MIN_BYTES = 512 * 1024
 
@@ -675,19 +681,28 @@ def _warn_about_leftovers(host: str, workdir: str) -> None:
 
 
 class _FilePlan:
-    """What the checks found; nothing here has been written."""
+    """What the checks found; nothing here has been written.
 
-    def __init__(self, client, size, volumes):
+    :ivar enable_ci: the value ``Command Interface`` read (``"Disabled"``)
+        when the caller allowed the extract to enable it for the save, else
+        ``None``: the save must put that value back.
+    """
+
+    def __init__(self, client, size, volumes, enable_ci=None):
         self.client = client
         self.host = client.host
         self.size = size
         self.volumes = volumes
+        self.enable_ci = enable_ci
 
 
-def _check_extract(transport: C64Transport, size_bytes: int) -> _FilePlan:
+def _check_extract(transport: C64Transport, size_bytes: int, *,
+                   enable_command_interface: bool = False) -> _FilePlan:
     """Check every prerequisite of :func:`extract_reu_via_file` that can be
     checked by reading. Raises :class:`REUFileUnavailableError`; writes
-    nothing."""
+    nothing. With *enable_command_interface* a ``Command Interface`` that
+    reads ``Disabled`` is not a failure (the caller enables it for the save
+    and restores it); any other value but ``Enabled`` still is."""
     if not isinstance(transport, Ultimate64Transport):
         raise _unavailable("transport", f"{type(transport).__name__} is not an "
                            "Ultimate64Transport; the file path exists only on Ultimate hardware")
@@ -697,10 +712,14 @@ def _check_extract(transport: C64Transport, size_bytes: int) -> _FilePlan:
         raise _unavailable("lock", str(exc)) from None
     client = transport.client
     items = _unwrap(client.get_config_category(CAT_CART), CAT_CART)
-    if items.get(_ITEM_COMMAND_INTERFACE) != "Enabled":
+    enable_ci = None
+    ci = items.get(_ITEM_COMMAND_INTERFACE)
+    if ci == "Disabled" and enable_command_interface:
+        enable_ci = ci
+    elif ci != "Enabled":
         raise _unavailable("command-interface", f"{_ITEM_COMMAND_INTERFACE!r} reads "
-                           f"{items.get(_ITEM_COMMAND_INTERFACE)!r}; it is the caller's to enable "
-                           "and this extract leaves every config item as it found it")
+                           f"{ci!r}; it is the caller's to enable (or the extract is told "
+                           "to, with enable_command_interface=True, when it reads 'Disabled')")
     if items.get(_ITEM_REU_ENABLED) != "Enabled":
         raise _unavailable("reu-enabled", f"{_ITEM_REU_ENABLED!r} reads "
                            f"{items.get(_ITEM_REU_ENABLED)!r}")
@@ -735,7 +754,36 @@ def _check_extract(transport: C64Transport, size_bytes: int) -> _FilePlan:
                            ) from None
     if not volumes:
         raise _unavailable("volume", "the device lists no writable volume")
-    return _FilePlan(client, size, volumes)
+    return _FilePlan(client, size, volumes, enable_ci)
+
+
+def _with_command_interface(client, prior: str, command):
+    """Set ``Command Interface`` to ``Enabled`` (bodyless PUT, read back),
+    run *command*, put *prior* back (read back) whatever *command* did.
+
+    A failed put-back raises :class:`Ultimate64ReuFileError`, unless
+    *command* is already raising: then it is logged at WARNING, noted on
+    that exception and that exception propagates (the contract of
+    :func:`_run_with_image`). If the enabling itself fails nothing is run;
+    the item is put back when the failed write may have changed it.
+    """
+    try:
+        client.set_config_item(CAT_CART, _ITEM_COMMAND_INTERFACE, "Enabled", verify=True)
+        result = command()
+    except BaseException as exc:
+        try:
+            client.set_config_item(CAT_CART, _ITEM_COMMAND_INTERFACE, prior, verify=True)
+        except Exception as restore_exc:  # noqa: BLE001 - reported, not swallowed
+            _note(exc, f"{_ITEM_COMMAND_INTERFACE!r} was NOT put back to {prior!r}: "
+                       f"{restore_exc!r}")
+        raise
+    try:
+        client.set_config_item(CAT_CART, _ITEM_COMMAND_INTERFACE, prior, verify=True)
+    except Exception as restore_exc:
+        raise Ultimate64ReuFileError(
+            f"the save finished, but {_ITEM_COMMAND_INTERFACE!r} was not put back to "
+            f"{prior!r} (it reads 'Enabled'): {restore_exc!r}") from restore_exc
+    return result
 
 
 def _best_effort(what: str, call) -> None:
@@ -762,6 +810,7 @@ def extract_reu_via_file(
     size_bytes: int,
     *,
     timeout: float | None = None,
+    enable_command_interface: bool = False,
 ) -> bytes:
     """Read the whole REU by having the firmware save it to a file (#607).
 
@@ -786,9 +835,15 @@ def extract_reu_via_file(
     Every prerequisite is checked before anything is written (raising
     :class:`REUFileUnavailableError` with ``.prerequisite``): an
     ``Ultimate64Transport``; the ``DeviceLock``; ``Command Interface``
-    enabled (never enabled here: a device acquired through a manager with the
-    entry baseline on has it Disabled, and stays on the staging path until
-    the caller enables it); the REU enabled, ``REU Preload Offset`` at
+    enabled (by default never enabled here: a device acquired through a
+    manager with the entry baseline on has it Disabled. With
+    ``enable_command_interface=True`` a ``Disabled`` item is not a failure:
+    it is set to ``Enabled`` in RAM by a bodyless PUT, read back, just
+    before the save starts, and put back to the value read, read back, when
+    the save is over, also when it raised or was interrupted; a failed
+    put-back raises :class:`Ultimate64ReuFileError`, or is noted on the
+    exception already propagating; ``extract_reu_contents(method="auto")``
+    passes it unless ``C64H_REU_EXTRACT_NO_ENABLE`` is set); the REU enabled, ``REU Preload Offset`` at
     ``0 KB`` and ``REU Size`` equal to *size_bytes*; ``Cartridge Preference``
     not ``External``; the transport's ``MemoryPolicy`` accepting the
     routine's writes (``"memory-policy"``, asked of the policy's own
@@ -809,7 +864,9 @@ def extract_reu_via_file(
     ``"volume"``.
 
     The configuration is as it was afterwards (the helper puts ``REU Preload
-    Image`` back, also on an interrupt; nothing else is written). **The file
+    Image`` back, also on an interrupt, and ``Command Interface`` when
+    *enable_command_interface* made the call enable it; nothing else is
+    written). **The file
     and directory are removed only once the save is finished**: it returned,
     or the firmware answered with a failure (a :class:`UCIError`), or it was
     never started. When it was started and did not answer (a
@@ -821,7 +878,8 @@ def extract_reu_via_file(
 
     :returns: ``bytes`` of length *size_bytes*, as the staging extract does.
     """
-    plan = _check_extract(transport, size_bytes)
+    plan = _check_extract(transport, size_bytes,
+                          enable_command_interface=enable_command_interface)
     host = plan.host
     stem = _unique_name()
     last: REUFileUnavailableError | None = None
@@ -860,8 +918,14 @@ def extract_reu_via_file(
                 continue
         progress = _SaveProgress()
         try:
-            data = _save_to_file(transport, path, timeout=timeout, turbo_safe=False,
-                                 keep_file=False, progress=progress)
+            def save():
+                return _save_to_file(transport, path, timeout=timeout, turbo_safe=False,
+                                     keep_file=False, progress=progress)
+
+            if plan.enable_ci is not None:
+                data = _with_command_interface(plan.client, plan.enable_ci, save)
+            else:
+                data = save()
         except BaseException as exc:
             if progress.started and not progress.answered:
                 # Timeout, interrupt, REST/transport error: the firmware may

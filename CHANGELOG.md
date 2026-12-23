@@ -25,6 +25,11 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`extract_reu_contents(method="auto")` enables `Command Interface` for the save and puts it back (#678; the choice is the owner's to confirm).**
+  - *What changed:* on Ultimate hardware, for a REU of 512 KB or more, a device whose `Command Interface` reads `Disabled` (the factory default, and what a manager with the entry baseline on leaves) used to make `auto` stage. Now, once every other prerequisite has passed and just before the save, `auto` writes `Command Interface` = `Enabled` in RAM (a bodyless per-item PUT, read back) and after the save, finished, failed or interrupted, writes the value it read and reads it back. A failed put-back raises `Ultimate64ReuFileError` (or is noted on the exception already propagating); a failure after the enable keeps raising, there is no fallback to staging once the save has started. New `extract_reu_via_file(..., enable_command_interface=False)`; `method="file"` never enables it. The environment variable `C64H_REU_EXTRACT_NO_ENABLE` (`1`/`true`/`yes`/`on`, read at each call; `snapshot.REU_EXTRACT_NO_ENABLE_ENV`) keeps `auto` from enabling it: with the item Disabled `auto` stages as before. It does not stop the file path's `REU Preload Image` write on a device whose Command Interface is already enabled.
+  - *Who is affected:* anything that extracts a 512 KB or larger REU on Ultimate hardware from the default state: it takes the file path now (one more transient config write, and the file path's C64-side effects listed below), where it staged before. Set `C64H_REU_EXTRACT_NO_ENABLE=1` to keep the old behaviour.
+  - *Measured* (`tests/test_reu_extract_auto_live.py`, 3.15a development builds based on upstream master, from Command Interface Disabled, n=3 rounds per size with the first two arms alternating in order, bytes equal in every arm, config and the volume's top-level listing equal after every arm): at 512 KB `auto` 2.9-3.5 s against staging 4.3-4.5 s on an Ultimate 64 Elite, and 4.2-4.3 s against 4.3 s on C64 Ultimate hardware (about 2%, no order effect: file first or second gave the same); at 1 MB 4.2-5.3 s against 8.3-9.0 s (Elite) and 6.6-6.9 s against 8.4-8.5 s (C64 Ultimate); at 256 KB the file path is not faster (2.2-2.5 s against 2.2-2.4 s on the Elite, 2.8-2.9 s against 2.3 s on C64 Ultimate), so the 512 KB threshold stands. The opt-out arm staged in every round (4.3-4.6 s at 512 KB).
+
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments
     `method="auto"` and `file_timeout=None`; `extract_snapshot` has
@@ -34,12 +39,13 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     (`uci_reu_file.REU_FILE_AUTO_MIN_BYTES`; below it `auto` stages exactly as
     before, so nothing changes for a 128 KB or 256 KB REU) and its
     prerequisites hold: `DeviceLock` held,
-    `Command Interface` already enabled, FTP File Service already enabled, a
+    `Command Interface` enabled (or Disabled, which `auto` enables for the save
+    and puts back, #678), FTP File Service already enabled, a
     writable volume, the machine at a BASIC prompt, the REU enabled at the
     requested size with `REU Preload Offset` `0 KB`, `Cartridge Preference`
     not `External`. Otherwise it uses the staging window as before and logs
-    at INFO which prerequisite failed. Nothing is enabled for it and every
-    config item reads the same afterwards; it creates `/<volume>/c64h-reu/`
+    at INFO which prerequisite failed. Every config item reads the same
+    afterwards (`Command Interface` is enabled only for the save, #678); it creates `/<volume>/c64h-reu/`
     and one file in it and removes both again. It does not touch
     `$0800-$87FF` and does not park the CPU. Measured as
     `extract_reu_contents(method="file")` against `method="staging"` on the
@@ -55,10 +61,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     and 84.2 s (C64 Ultimate), n=1 each, staging not measured at 16 MB. VICE
     and other transports are unchanged.
   - *Who is affected:* callers on Ultimate hardware that extract the REU
-    with the Command Interface already enabled and FTP on. `auto` never
-    enables the Command Interface: a device acquired through a manager with
-    the entry baseline on has it Disabled, and there `auto` stages until the
-    caller enables it. Bytes and length are the same as the staging path
+    with FTP on (a Disabled Command Interface is enabled for the save, #678). Bytes and length are the same as the staging path
     returns. **What the file path does to the C64 that staging did not:** it
     overwrites `$C000-$C3FF` (the UCI routine's scratch) and does not restore
     it, writes the keyboard buffer (`$0277`, `$C6`) and the UCI registers, and

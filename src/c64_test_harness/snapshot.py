@@ -710,8 +710,11 @@ def extract_reu_contents(
     staging window, which is the way to get the pre-0.16 behaviour. Any
     other transport (VICE, fakes) has no file path and always stages. The
     file path needs a BASIC prompt on a running machine, the Command
-    Interface already enabled (``auto`` never enables it, so a device
-    acquired with the entry baseline on stages until the caller does), FTP
+    Interface enabled (``auto`` enables a ``Disabled`` item in RAM just for
+    the save and puts it back, read back; set the environment variable
+    ``C64H_REU_EXTRACT_NO_ENABLE=1``, read at each call, to stop ``auto``
+    doing that, and it then stages while the item is Disabled;
+    ``method="file"`` never enables it), FTP
     File Service enabled, a writable volume and a ``MemoryPolicy`` that
     accepts the routine's writes; it leaves the device configuration, files
     and directories as found, and does not use the staging window or park
@@ -846,7 +849,9 @@ def extract_reu_contents(
 
         try:
             data = extract_reu_via_file(
-                transport, size_bytes, timeout=file_timeout
+                transport, size_bytes, timeout=file_timeout,
+                enable_command_interface=(
+                    method == "auto" and not _reu_extract_enable_opted_out()),
             )
         except REUFileUnavailableError as exc:
             if method == "file":
@@ -864,6 +869,19 @@ def extract_reu_contents(
         transport, size_bytes, settle=settle, pause=pause,
         check_stable=check_stable,
     )
+
+
+#: Set (``1``/``true``/``yes``/``on``), read at every call, to keep
+#: ``extract_reu_contents(method="auto")`` from enabling ``Command Interface``
+#: itself: with the item Disabled ``auto`` then stages. Does not affect
+#: ``method="file"``, which never enables it.
+REU_EXTRACT_NO_ENABLE_ENV = "C64H_REU_EXTRACT_NO_ENABLE"
+
+
+def _reu_extract_enable_opted_out() -> bool:
+    from .config import env_flag
+
+    return bool(env_flag(REU_EXTRACT_NO_ENABLE_ENV))
 
 
 def _extract_via_staging(
