@@ -90,13 +90,17 @@ def record_for(
     categories: list[str] | None = None,
     *,
     c64u_allowed: bool,
+    firmware_version: Any = None,
+    item_counts: dict[str, int] | None = None,
 ) -> tuple[RecordedCategorySet | None, str]:
     """The record to compare a device of *generation* against, or why not.
 
     *categories* is the device's ``GET /v1/configs`` list: the Ultimate line
     has two records (the Elite and C64 Ultimate hardware, told apart by
     their category lists), so the generation alone does not pick one --
-    see :func:`recorded_set_for`.
+    see :func:`recorded_set_for`.  The C64 Ultimate has a record per
+    firmware (1.1.0, official 1.2.1): *firmware_version* (``GET /v1/info``)
+    picks it, and *item_counts* breaks a tie when the version is unknown.
 
     Pure (no I/O) so the gating is unit-tested without a device.
     """
@@ -105,7 +109,8 @@ def record_for(
             f"device answers as the C64 Ultimate (generation 'cbm'); set "
             f"{C64U_ENV}=1 as well to compare it"
         )
-    record = recorded_set_for(generation, categories)
+    version = None if firmware_version is None else str(firmware_version).strip()
+    record = recorded_set_for(generation, categories, version, item_counts)
     if record is None:
         if generation and len(recorded_set_for_candidates(generation)) > 1:
             return None, (
@@ -188,7 +193,8 @@ def listed(client: Ultimate64Client) -> list[str]:
 def record(info: dict[str, Any], listed: list[str]) -> RecordedCategorySet:
     generation = DeviceCapabilities.from_info(info).generation
     rec, why = record_for(
-        generation, listed, c64u_allowed=bool(os.environ.get(C64U_ENV))
+        generation, listed, c64u_allowed=bool(os.environ.get(C64U_ENV)),
+        firmware_version=info.get("firmware_version"),
     )
     if rec is None:
         if why.startswith("ambiguous"):
