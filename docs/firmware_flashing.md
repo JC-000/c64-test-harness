@@ -440,10 +440,12 @@ confirm_module_flash=False, ...)` chooses the file browser's
 included, flashes the module, shows a result popup, and only then restarts
 the module. The driver answers that popup with exactly one `o`, and only
 when its text is one of the firmware's exact strings: `Flashing ESP32
-Success!`, `Flashing Error -4`, `Flashing Error -5`, `Could not read
+Success!`, `Flashing Error -4`, `Flashing Error -5`, `Flashing Error -7`,
+`Flashing Error -8`, `File is empty.`, `File is truncated.`, `Could not read
+file.`, `Could not read segment.`, `Could not read
 header.`, `Incorrect signature in file.`, `Couldn't alloc mem to load
 segment.` or `Could not switch to download mode.`, with an `Ok`-only button
-row. Anything else (the popups of upstream #1122 among them, below) raises
+row. Anything else raises
 `RemoteMenuUnexpectedScreenError` without a key. By source (not tested live), a
 session that dies does not leave the module in download mode: the popup
 loop ends with the socket and the module restarts. Only "Could not switch to download mode." skips the
@@ -456,10 +458,10 @@ whole: a truncated upload still ends in "Success!". Firmware that carries
 empty.", "File is truncated.", "Could not read file.", "Could not read
 segment."; read from the PR's diff, not run here), and after writing it
 compares the flash's MD5 with the image ("Flashing Error -7" for no answer,
-"-8" for a mismatch). **The driver does not know those six popups yet**: its list is the exact strings above, so on firmware with
-#1122 a rejected image raises `RemoteMenuUnexpectedScreenError` ("unexpected
-popup", `enter_sent=True`, no key sent to the popup, popup left unanswered) rather than
-`EspFlashFailedError`. Neither the ident nor the chip is checked in either
+"-8" for a mismatch). The driver knows those six popups: each raises
+`EspFlashFailedError`, answered once; the first three come before the
+module is touched, so `module_restarted` is False for them. A popup text not
+listed still raises `RemoteMenuUnexpectedScreenError` with no key sent. Neither the ident nor the chip is checked in either
 case, and an image identical to the one running looks exactly like nothing
 written. So:
 - check the image before uploading it (the CLI runs an external

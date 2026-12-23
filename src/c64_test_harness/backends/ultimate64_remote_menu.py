@@ -232,13 +232,25 @@ _ESP_SUCCESS = "Flashing ESP32 Success!"
 _ESP_NO_DOWNLOAD = "Could not switch to download mode."
 _ESP_FAILURES = ("Could not read header.", "Incorrect signature in file.",
                  "Couldn't alloc mem to load segment.")
+#: Popups of upstream GideonZ/1541ultimate PR #1122. The first four are
+#: drawn before the ESP32 is touched (``esp_image_check`` walks the whole
+#: file first, ``esp_image.h``) or on a failed read of a segment, and the
+#: module's application keeps running after the first three, so the firmware
+#: has no restart to do. "Could not read segment." comes after ``StopApp``
+#: and is not in that set.
+_ESP_PRECHECK_REFUSALS = ("File is empty.", "File is truncated.", "Could not read file.")
+_ESP_FAILURES_1122 = (*_ESP_PRECHECK_REFUSALS, "Could not read segment.")
 #: Every popup text this driver will answer: exact strings only (owner rule,
 #: #543), never a prefix. ``Esp32::Flash`` returns 0, -4 or -5 (its -6 is
 #: commented out; Download's codes surface as "Could not switch to download
-#: mode."), so "Flashing Error -4" and "-5" are the only two it can emit.
+#: mode."); from upstream #1122 on, ``Esp32::VerifyFlash`` adds -7 (no answer
+#: from the loader, or an image segment that cannot be read again) and -8
+#: (the flash's MD5 differs). So the codes are "Flashing Error -4", "-5",
+#: "-7" and "-8" and no others.
 _ESP_POPUPS = frozenset(
-    (_ESP_SUCCESS, _ESP_NO_DOWNLOAD, *_ESP_FAILURES,
-     "Flashing Error -4", "Flashing Error -5"))
+    (_ESP_SUCCESS, _ESP_NO_DOWNLOAD, *_ESP_FAILURES, *_ESP_FAILURES_1122,
+     "Flashing Error -4", "Flashing Error -5",
+     "Flashing Error -7", "Flashing Error -8"))
 #: Popup texts with which ``FileTypeUpdate::load_format_1`` refuses a ``.cfw``
 #: (from the build D on). A ``.u64``/``.ue2`` is never checked; its one refusal
 #: is a file-open error string.
@@ -366,7 +378,9 @@ class EspFlashError(Ultimate64RemoteMenuError):
 class EspFlashFailedError(EspFlashError):
     """The firmware reported a failure popup (``popup`` is its text). The
     popup was answered once; the module was restarted by the firmware (except
-    after "Could not switch to download mode.", where it is not: see
+    after "Could not switch to download mode." and the three refusals that
+    come before the module is touched, "File is empty.", "File is truncated."
+    and "Could not read file.", where there is no restart: see
     ``module_restarted``)."""
 
     popup: str = ""
@@ -1936,7 +1950,8 @@ class Ultimate64RemoteMenu:
                 f"flash_esp {path}: the firmware reported {popup!r}; answered once. Not retried.",
                 enter_sent=True)
             err.popup = popup
-            err.module_restarted = popup != _ESP_NO_DOWNLOAD
+            err.module_restarted = (popup != _ESP_NO_DOWNLOAD
+                                    and popup not in _ESP_PRECHECK_REFUSALS)
             err.result = make(popup=popup, sent=True)
             raise err
 

@@ -334,7 +334,7 @@ def test_same_ident_as_before_is_refused_before_the_enter(make, held):
 @pytest.mark.parametrize("text", [
     "Flashing ESP32 Success!!", "Flashing ESP32 Success", "Flashing Error 3 extra",
     "Flashing Error", "Flashing Error 999", "Flashing Error 3", "Flashing Error 0",
-    "Flashing Error -6", "Flashing Error -64", "Flashing Error 64", "flashing error 3", "Flashing Error 3\nmore"])
+    "Flashing Error -6", "Flashing Error -9", "Flashing Error -64", "File is empty", "File is truncated", "Flashing Error 64", "flashing error 3", "Flashing Error 3\nmore"])
 def test_only_an_exact_popup_text_is_answered(make, held, text):
     from c64_test_harness.backends.ultimate64_remote_menu import RemoteMenuUnexpectedScreenError
     fake, menu = make(esp=f"popup:{text}")
@@ -639,12 +639,24 @@ def test_the_method_refuses_temp_and_flash_paths(make, held, path):
     assert fake.sessions == []
 
 
-@pytest.mark.parametrize("n", [-4, -5])
-def test_exactly_the_two_emitted_error_codes_are_answered(make, held, n):
+@pytest.mark.parametrize("n", [-4, -5, -7, -8])
+def test_exactly_the_emitted_error_codes_are_answered(make, held, n):
     fake, menu = make(esp=f"error:{n}")
     with pytest.raises(EspFlashFailedError) as exc:
         _flash(menu)
     assert exc.value.popup == f"Flashing Error {n}" and _oks(fake) == 1
+
+
+@pytest.mark.parametrize("text,restarted", [
+    ("File is empty.", False), ("File is truncated.", False), ("Could not read file.", False),
+    ("Could not read segment.", True)])
+def test_upstream_1122_failure_popups_are_answered_once(make, held, text, restarted):
+    fake, menu = make(esp=f"popup:{text}")
+    with pytest.raises(EspFlashFailedError) as exc:
+        _flash(menu)
+    assert exc.value.popup == text and exc.value.enter_sent is True
+    assert exc.value.module_restarted is restarted
+    assert _oks(fake) == 1 and fake.esp_restarts == (1 if restarted else 0)
 
 
 def test_cli_keyboard_interrupt_after_the_enter_keeps_the_upload(tmp_path, make, held, capsys):

@@ -1117,7 +1117,8 @@ class _Session:
         else:
             text = f"Flashing Error {dev.esp.split(':', 1)[1]}"
         self.popup = (text, ["Ok"])
-        self.popup_esp = dev.esp != "nodownload"
+        self.popup_esp = dev.esp != "nodownload" and text not in (
+            "File is empty.", "File is truncated.", "Could not read file.")
         self.redraw()
 
     def _flood(self) -> None:

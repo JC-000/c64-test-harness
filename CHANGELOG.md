@@ -25,6 +25,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`flash_esp` answers the failure popups of upstream GideonZ/1541ultimate PR #1122 (#635).** "File is empty.", "File is truncated.", "Could not read file.", "Could not read segment." and "Flashing Error -7" / "-8" now raise `EspFlashFailedError` (popup answered once with `o`) instead of `RemoteMenuUnexpectedScreenError`; `module_restarted` is False for the first three, which the firmware draws before it touches the module. Any other unknown popup still raises with no key sent.
+
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments
     `method="auto"` and `file_timeout=None`; `extract_snapshot` has
