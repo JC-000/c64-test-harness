@@ -201,6 +201,10 @@ from .backends.ultimate64_flash import (
 )
 from .backends.ultimate64_time import (
     RECOMMENDED_UTC_TIME_ZONE,
+    DeviceTimeError,
+    DeviceTimeMismatchError,
+    DeviceTimeOffsetError,
+    DeviceTimeSetResult,
     TIME_ZONE_CATEGORY,
     TIME_ZONE_ITEM,
     TimeZoneDeviceChangedError,
@@ -214,6 +218,7 @@ from .backends.ultimate64_time import (
     set_time_zone,
     time_zone,
     uci_get_device_time,
+    uci_set_device_time,
 )
 from .backends.ultimate64_firmware_flash import (
     FirmwareFlashError,
@@ -814,6 +819,11 @@ __all__ = [
     "set_time_zone",
     "time_zone",
     "uci_get_device_time",
+    "uci_set_device_time",
+    "DeviceTimeError",
+    "DeviceTimeMismatchError",
+    "DeviceTimeOffsetError",
+    "DeviceTimeSetResult",
     # Ultimate persistent storage (FTP put/delete under the DeviceLock)
     "WRITE_REFUSED_VOLUMES",
     "StoragePutResult",
