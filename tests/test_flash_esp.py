@@ -115,11 +115,11 @@ def test_error_popup_is_answered_once_reported_and_not_retried(make, held):
     assert _oks(fake) == 1 and fake.esp_restarts == 1
 
 
-def test_download_mode_failure_is_reported_as_not_restarted(make, held):
+def test_download_mode_failure_reports_restart_as_unknown(make, held):
     fake, menu = make(esp="nodownload")
     with pytest.raises(EspFlashFailedError) as exc:
         _flash(menu)
-    assert exc.value.module_restarted is False
+    assert exc.value.module_restarted is None
     assert fake.esp_restarts == 0
 
 
@@ -648,7 +648,8 @@ def test_exactly_the_emitted_error_codes_are_answered(make, held, n):
 
 
 @pytest.mark.parametrize("text,restarted", [
-    ("File is empty.", False), ("File is truncated.", False), ("Could not read file.", False),
+    ("File is empty.", False), ("File is truncated.", False), ("Could not read file.", None),
+    ("Could not read header.", None), ("Incorrect signature in file.", None),
     ("Could not read segment.", True)])
 def test_upstream_1122_failure_popups_are_answered_once(make, held, text, restarted):
     fake, menu = make(esp=f"popup:{text}")
@@ -656,7 +657,9 @@ def test_upstream_1122_failure_popups_are_answered_once(make, held, text, restar
         _flash(menu)
     assert exc.value.popup == text and exc.value.enter_sent is True
     assert exc.value.module_restarted is restarted
-    assert _oks(fake) == 1 and fake.esp_restarts == (1 if restarted else 0)
+    assert _oks(fake) == 1
+    if restarted is not None:
+        assert fake.esp_restarts == (1 if restarted else 0)
 
 
 def test_cli_keyboard_interrupt_after_the_enter_keeps_the_upload(tmp_path, make, held, capsys):

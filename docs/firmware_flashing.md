@@ -448,8 +448,11 @@ segment.` or `Could not switch to download mode.`, with an `Ok`-only button
 row. Anything else raises
 `RemoteMenuUnexpectedScreenError` without a key. By source (not tested live), a
 session that dies does not leave the module in download mode: the popup
-loop ends with the socket and the module restarts. Only "Could not switch to download mode." skips the
-restart.
+loop ends with the socket and the module restarts. A refusal drawn before the module is touched ("File is empty.", "File is
+truncated.") restarts nothing; whether the module restarts after "Could not
+switch to download mode.", "Could not read file.", "Could not read header." and
+"Incorrect signature in file." depends on the firmware generation or on which of
+two sites drew the text, so `module_restarted` is `None` for them.
 
 **Before upstream PR #1122 (merged) the firmware checks nothing.** It does not
 check the ident or the chip, and it does not check that the file was read
@@ -459,8 +462,10 @@ empty.", "File is truncated.", "Could not read file.", "Could not read
 segment."; read from the PR's diff, not run here), and after writing it
 compares the flash's MD5 with the image ("Flashing Error -7" for no answer,
 "-8" for a mismatch). The driver knows those six popups: each raises
-`EspFlashFailedError`, answered once; the first three come before the
-module is touched, so `module_restarted` is False for them. A popup text not
+`EspFlashFailedError`, answered once; "File is empty." and "File is
+truncated." come before the module is touched, so `module_restarted` is False
+for them; "Could not read file." is drawn at two sites (one before the module
+is touched, one after every segment was written), so it is `None`. A popup text not
 listed still raises `RemoteMenuUnexpectedScreenError` with no key sent. Neither the ident nor the chip is checked in either
 case, and an image identical to the one running looks exactly like nothing
 written. So:
