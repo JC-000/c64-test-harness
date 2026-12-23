@@ -106,11 +106,11 @@ requires_mutate = pytest.mark.skipif(
     reason="U64_ALLOW_MUTATE not set — skipping mutating SocketDMA/REU test",
 )
 
-# Reset, wait for the new READY., then settle about 5 s: the U64 has been
-# observed to zero $0801/$0802 2-5 s after the banner (#216), inside this
-# window.  On an Ultimate 64 Elite (3.15a development build, n=10 resets) the
-# zeroing came 2.33 s after the reset call, once, and 13 later writes never
-# changed; that is one device and one firmware, so the figure stays at 5 s.
+# Reset, wait for the new READY., then settle about 5 s as a conservative idle
+# margin.  On an Ultimate 64 Elite (3.15a development build, n=10 resets) bytes
+# written before 2.33 s after the reset call were zeroed then and later writes
+# never changed (#664); that is one device and one firmware, so the figure
+# stays at 5 s.
 _IDLE_SETTLE_SECONDS = 5.0
 _CAT_CART = "C64 and Cartridge Settings"
 

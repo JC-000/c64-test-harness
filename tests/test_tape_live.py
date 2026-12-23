@@ -195,7 +195,7 @@ def _ready(transport, timeout: float = 25.0) -> None:
     if wait_for_text(transport, "READY.", timeout=timeout, poll_interval=0.3,
                      verbose=False) is None:
         pytest.fail(f"machine did not reach READY. within {timeout}s")
-    time.sleep(5.0)   # the U64 rewrites $0801 a few seconds after the banner
+    time.sleep(5.0)   # conservative idle settle after the new READY. (#664)
 
 
 class _Made:
