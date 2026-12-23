@@ -605,7 +605,7 @@ def test_session_is_closed_and_uses_timeout_and_credentials(server, monkeypatch)
 @pytest.mark.parametrize(
     "missing",
     ["501 Syntax error in parameters or arguments.", "550 File not found."],
-    ids=["1.1.0-501", "deadbee1-550"],
+    ids=["1.1.0-501", "build-D-550"],
 )
 def test_mlst_missing_codes_of_both_firmwares(server, missing):
     server.mlst_missing = missing

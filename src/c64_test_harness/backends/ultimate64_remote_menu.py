@@ -1183,7 +1183,7 @@ class Ultimate64RemoteMenu:
             if "Too many connections" in text:
                 raise RemoteMenuConnectError(
                     f"{operation}: {self.host} answered 'Too many connections' "
-                    "(from build D on the firmware allows four telnet sessions)")
+                    "(upstream #713, in v3.15 and later, allows four telnet sessions)")
             if sess.received == 0:
                 raise RemoteMenuConnectError(
                     f"{operation}: {self.host} accepted the connection but drew nothing")
