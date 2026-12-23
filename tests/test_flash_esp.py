@@ -645,12 +645,13 @@ def test_exactly_the_emitted_error_codes_are_answered(make, held, n):
     with pytest.raises(EspFlashFailedError) as exc:
         _flash(menu)
     assert exc.value.popup == f"Flashing Error {n}" and _oks(fake) == 1
+    assert exc.value.module_restarted is True and fake.esp_restarts == 1
 
 
 @pytest.mark.parametrize("text,restarted", [
     ("File is empty.", False), ("File is truncated.", False), ("Could not read file.", None),
     ("Could not read header.", None), ("Incorrect signature in file.", None),
-    ("Could not read segment.", True)])
+    ("Could not read segment.", True), ("Couldn't alloc mem to load segment.", True)])
 def test_upstream_1122_failure_popups_are_answered_once(make, held, text, restarted):
     fake, menu = make(esp=f"popup:{text}")
     with pytest.raises(EspFlashFailedError) as exc:
