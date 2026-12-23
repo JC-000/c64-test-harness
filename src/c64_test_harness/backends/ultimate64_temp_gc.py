@@ -324,6 +324,16 @@ def auto_gc_override() -> bool | None:
     return _truthy_env(AUTO_GC_ENV)
 
 
+#: Environment variable that pins a device as leak-prone for ``/Temp``
+#: hygiene whatever its grade says (#674).  Read at call time.
+PIN_ENV = "U64_TEMP_HYGIENE_PIN"
+
+
+def pin_env_enabled() -> bool:
+    """Whether ``U64_TEMP_HYGIENE_PIN`` pins every device as leak-prone."""
+    return _truthy_env(PIN_ENV)
+
+
 def hygiene_required() -> bool:
     """Whether an unrunnable hygiene pass should block further uploads.
 
@@ -422,6 +432,10 @@ class TempLedger:
         self.blocked: str | None = None
         #: One attempt per device per process at enabling FTP File Service.
         self.ftp_enable_attempted = False
+        #: ``User Interface Settings`` -> ``Temp Auto Cleanup`` as read once
+        #: on a post-safe grade (#674): ``None`` (not read), ``"enabled"``,
+        #: ``"disabled"``, ``"missing"`` or ``"unreadable"``.
+        self.auto_cleanup: str | None = None
         #: Whether an **armed** client counted any of :attr:`pending`. Lets a
         #: lock release sweep the device after every client that leaked has
         #: been garbage-collected, without sweeping for a disarmed or
@@ -448,6 +462,11 @@ class TempLedger:
         #: :meth:`handover_sweep_due` (#511).
         self.swept_epoch: int | None = None
         self._clients: weakref.WeakSet = weakref.WeakSet()
+
+    @property
+    def auto_cleanup_off(self) -> bool:
+        """The firmware cleanup was read and is not known to run (#674)."""
+        return self.auto_cleanup in ("disabled", "missing", "unreadable")
 
     def attach(self, client: object) -> None:
         """Remember *client* weakly, so a lock release can pick a drainer."""

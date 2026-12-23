@@ -25,6 +25,8 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **A post-safe device whose `Temp Auto Cleanup` is off is treated as leak-prone, and `/Temp` hygiene can be pinned (#674).** On a post-safe grade the client reads `User Interface Settings` -> `Temp Auto Cleanup` once per device per process (one bodyless GET, before the first attachment-creating request, never on the lock path). `Disabled`, a missing item or an unreadable answer arms hygiene, requires the DeviceLock for attachment-creating requests, runs the handover sweep and the one FTP-enable attempt, and logs one WARNING. New supported pin: `Ultimate64Client(temp_hygiene_pin=True)`, `Ultimate64Transport(temp_hygiene_pin=True)`, `UnifiedManager(u64_temp_hygiene_pin=...)` with `HarnessConfig.u64_temp_hygiene_pin`, and `U64_TEMP_HYGIENE_PIN=1` read at call time; it survives the capability probe and beats `U64_AUTO_TEMP_GC=0`. *Who is affected:* post-safe devices now see one extra bodyless GET before their first upload.
+
 - **`extract_reu_contents` and `extract_snapshot(include_reu=True)` use the firmware's REU-as-a-file path on Ultimate hardware by default (#607).**
   - *What changed:* `extract_reu_contents` has new keyword-only arguments
     `method="auto"` and `file_timeout=None`; `extract_snapshot` has

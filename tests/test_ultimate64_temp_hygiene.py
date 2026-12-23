@@ -62,6 +62,9 @@ def _client(caps: DeviceCapabilities = LEAKY, **kwargs) -> Ultimate64Client:
     kwargs.setdefault("write_mem_query_threshold", 128)
     c = Ultimate64Client("fake-host", **kwargs)
     c._capabilities = caps
+    # A post-safe grade reads Temp Auto Cleanup once per device (#674); these
+    # tests are about the grade, so the setting reads as on.
+    c._temp_ledger.auto_cleanup = "enabled"
     return c
 
 
@@ -74,7 +77,9 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch):
         gc_mod.KEEP_ENV,
     ):
         monkeypatch.delenv(var, raising=False)
+    gc_mod._reset_temp_ledgers()
     yield
+    gc_mod._reset_temp_ledgers()
 
 
 # --------------------------------------------------------------- arming rule

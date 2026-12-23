@@ -150,6 +150,12 @@ class UnifiedManager:
         pass ``lock_timeout=1800.0`` (30 min) or higher, or set the
         variable.  It bounds waits on wedged or dead holders; a live,
         progressing holder extends the deadline indefinitely.
+    u64_temp_hygiene_pin:
+        U64 only (#674).  ``True`` pins every device as leak-prone for
+        ``/Temp`` hygiene whatever its firmware grade says (see
+        ``Ultimate64Client(temp_hygiene_pin=...)``); pass
+        ``HarnessConfig.u64_temp_hygiene_pin``.  ``U64_TEMP_HYGIENE_PIN=1``
+        pins too.
     baseline_on_entry:
         U64 only (issue #227).  ``True`` runs
         :func:`~c64_test_harness.backends.ultimate64_baseline.apply_factory_baseline`
@@ -188,6 +194,7 @@ class UnifiedManager:
         lock_timeout: float | None = None,
         memory_policy: "MemoryPolicy | None" = None,
         baseline_on_entry: bool | None = None,
+        u64_temp_hygiene_pin: bool | None = None,
     ) -> None:
         self._backend = self._resolve_backend(backend)
         self._manager: BackendManager
@@ -239,9 +246,10 @@ class UnifiedManager:
                 config=vice_config, **kw,
             )
         elif self._backend == "u64":
+            pin_kw = {"temp_hygiene_pin": True} if u64_temp_hygiene_pin else {}
             self._manager = self._build_u64_manager(
                 u64_hosts, u64_password, lock_timeout=lock_timeout,
-                baseline_on_entry=self._baseline_on_entry,
+                baseline_on_entry=self._baseline_on_entry, **pin_kw,
             )
         else:
             raise ValueError(
@@ -346,6 +354,7 @@ class UnifiedManager:
         password: str | None,
         lock_timeout: float | None = None,
         baseline_on_entry: bool | None = None,
+        temp_hygiene_pin: bool = False,
     ) -> Any:
         """Build an Ultimate64InstanceManager from host/password config.
 
@@ -378,7 +387,11 @@ class UnifiedManager:
             for h in parsed_hosts
         ]
 
-        inner = Ultimate64InstanceManager(devices)
+        inner = (
+            Ultimate64InstanceManager(devices, temp_hygiene_pin=True)
+            if temp_hygiene_pin
+            else Ultimate64InstanceManager(devices)
+        )
 
         if _HAS_DEVICE_LOCK:
             logger.debug("DeviceLock available — cross-process locking enabled")

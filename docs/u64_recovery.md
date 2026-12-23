@@ -66,9 +66,22 @@ of the image. Anything below 1.2.1 on the C64 Ultimate line stays graded
 leak-prone, including releases nobody measured. The firmware's cleanup is a
 cap of 10 managed files, only while `Temp Auto Cleanup`
 (`User Interface Settings`) is on, and it never tracks a file written to
-`/Temp` by path; the grade reads the version, not that setting, so a unit
-with it switched off is graded post-safe and is not protected (an open gap,
-#674). Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
+`/Temp` by path. The version alone does not settle it, so on a post-safe
+grade the client reads `User Interface Settings` -> `Temp Auto Cleanup` once
+per device per process (one bodyless GET, before the first
+attachment-creating request, never on the lock path; upstream
+`software/userinterface/userinterface.cc`, `CFG_USERIF_TEMP_AUTO_CLEANUP`).
+`Disabled`, a missing item and an unreadable answer all grade the device
+leak-prone for hygiene (hygiene armed, DeviceLock required, handover sweep,
+the one FTP-enable attempt), with one WARNING naming the setting. A caller
+who wants the hygiene whatever the grade says pins it:
+`Ultimate64Client(..., temp_hygiene_pin=True)`,
+`Ultimate64Transport(..., temp_hygiene_pin=True)`,
+`UnifiedManager(..., u64_temp_hygiene_pin=cfg.u64_temp_hygiene_pin)`
+(`HarnessConfig.u64_temp_hygiene_pin`, TOML or `C64TEST_U64_TEMP_HYGIENE_PIN`),
+or `U64_TEMP_HYGIENE_PIN=1` read at call time. The pin survives the first
+probe and any regrade, beats `U64_AUTO_TEMP_GC=0`, and is refused together
+with `temp_hygiene=False`. Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
 have it; releases between are unmeasured and merely *graded* leak-prone.
 Everything below applies as written to the leak-prone grades: C64 Ultimate
 below 1.2.1, and any Ultimate-line device still on 3.14.

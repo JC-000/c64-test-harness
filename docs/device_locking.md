@@ -456,7 +456,11 @@ attachment-creating requests to a leak-prone device are refused. Only lock
 holders are in the queue (#513 review). The sweep waits for the first upload,
 not for `acquire()`, because at acquire time there is often no client and
 so no grade to decide with. A post-safe device (the U64E, a C64 Ultimate ≥ 1.2.1) therefore sees
-no new traffic at all. Every locked path takes the flock through
+no sweep, no FTP-enable and no lock refusal. Its one extra request is a bodyless GET of
+`User Interface Settings` -> `Temp Auto Cleanup`, once per device per process, before the
+first attachment-creating request; if that reads `Disabled`, missing or unreadable, or the
+caller pinned the device (`temp_hygiene_pin=True`, `U64_TEMP_HYGIENE_PIN=1`), the device is
+treated as leak-prone and everything above applies (#674). Every locked path takes the flock through
 `DeviceLock._try_acquire_once`: the manager, the conftest guard,
 `hold_device_lock` and a bare `DeviceLock`. That is why the epoch lives
 there.

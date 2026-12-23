@@ -141,12 +141,16 @@ class Ultimate64InstanceManager:
         self,
         devices: list[Ultimate64Device],
         acquire_timeout: float = 30.0,
+        *,
+        temp_hygiene_pin: bool = False,
     ) -> None:
         if not devices:
             raise ValueError("Ultimate64InstanceManager requires at least one device")
         # Defensive copy — caller can't mutate the pool.
         self._devices: list[Ultimate64Device] = list(devices)
         self._acquire_timeout = acquire_timeout
+        #: Pin every device as leak-prone for /Temp hygiene (#674).
+        self._temp_hygiene_pin = bool(temp_hygiene_pin)
         # Available devices (pool).  Items are removed on acquire,
         # returned on release.
         self._available: list[Ultimate64Device] = list(self._devices)
@@ -232,6 +236,7 @@ class Ultimate64InstanceManager:
                         password=device.password,
                         port=device.port,
                         timeout=device.timeout,
+                        **({"temp_hygiene_pin": True} if self._temp_hygiene_pin else {}),
                     )
                     instance = Ultimate64Instance(device=device, transport=transport)
                     self._in_flight.append(instance)

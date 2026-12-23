@@ -161,6 +161,14 @@ class HarnessConfig:
     # question before any device is in hand.
     u64_baseline_on_entry: bool | None = None
 
+    # Ultimate 64: pin the device as leak-prone for /Temp hygiene whatever
+    # its firmware grade (and its ``Temp Auto Cleanup`` setting) says (#674).
+    # TOML ``[u64] temp_hygiene_pin = true``; env
+    # ``C64TEST_U64_TEMP_HYGIENE_PIN``; pass it on as
+    # ``UnifiedManager(..., u64_temp_hygiene_pin=cfg.u64_temp_hygiene_pin)``.
+    # ``U64_TEMP_HYGIENE_PIN=1`` pins independently of this field.
+    u64_temp_hygiene_pin: bool = False
+
     # Memory policy enforced at the transport boundary.  Default is
     # permissive (no checks) so existing configs see no behaviour
     # change; consumers opt in by declaring a ``[memory]`` section in

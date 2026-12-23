@@ -712,7 +712,9 @@ def _wire_format_result(
 # whichever spelling spent it.
 
 
-def _probe_hygiene_armed(firmware_version: str | None) -> bool:
+def _probe_hygiene_armed(
+    firmware_version: str | None, key: str | None = None
+) -> bool:
     """Whether this device's ``/Temp`` needs collecting, from *firmware_version*.
 
     The free function holds no client and so no cached capability grade --
@@ -736,27 +738,44 @@ def _probe_hygiene_armed(firmware_version: str | None) -> bool:
     ``DeviceCapabilities.from_info(None).runner_wedge_possible`` is ``True``,
     so arming is also what the capability grade itself says.
     """
-    from .ultimate64_temp_gc import auto_gc_override
+    from .ultimate64_temp_gc import (
+        auto_gc_override,
+        pin_env_enabled,
+        temp_ledger_for,
+    )
 
+    if pin_env_enabled():
+        return True
     override = auto_gc_override()
     if override is not None:
         return override
     from .u64_capabilities import DeviceCapabilities
 
     caps = DeviceCapabilities.from_info({"firmware_version": firmware_version})
-    return caps.runner_wedge_possible is not False
+    if caps.runner_wedge_possible is not False:
+        return True
+    return key is not None and temp_ledger_for(key).auto_cleanup_off
 
 
-def _probe_hygiene_armed_by_grade(firmware_version: str | None) -> bool:
+def _probe_hygiene_armed_by_grade(
+    firmware_version: str | None, key: str | None = None
+) -> bool:
     """Whether the grade alone (no ``U64_AUTO_TEMP_GC`` override) is leak-prone.
 
     Gates the handover sweep and the lock requirement, so that a forced arm
     on a post-safe device changes neither (#513 review, finding 2).
     """
     from .u64_capabilities import DeviceCapabilities
+    from .ultimate64_temp_gc import pin_env_enabled, temp_ledger_for
 
+    if pin_env_enabled():
+        return True
     caps = DeviceCapabilities.from_info({"firmware_version": firmware_version})
-    return caps.runner_wedge_possible is not False
+    if caps.runner_wedge_possible is not False:
+        return True
+    # A client's read of Temp Auto Cleanup on this device (#674); the free
+    # probe reads nothing itself.
+    return key is not None and temp_ledger_for(key).auto_cleanup_off
 
 
 #: Identity-check WARNINGs already given by the free probe (#519).
@@ -1071,8 +1090,8 @@ def liveness_probe(
 
         def on_firmware(firmware_version: str | None) -> None:  # noqa: F811
             nonlocal reservation
-            armed = _probe_hygiene_armed(firmware_version)
-            leak_prone = _probe_hygiene_armed_by_grade(firmware_version)
+            armed = _probe_hygiene_armed(firmware_version, key)
+            leak_prone = _probe_hygiene_armed_by_grade(firmware_version, key)
             _probe_identity_check(
                 key, host, state.get("unique_id"),  # type: ignore[arg-type]
                 operation=f"liveness_probe on {host}",

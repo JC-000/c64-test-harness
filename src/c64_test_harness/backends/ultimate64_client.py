@@ -675,6 +675,7 @@ class Ultimate64Client:
         warn_unlocked: bool = True,
         temp_hygiene: bool | None = None,
         temp_gc_budget: int | None = None,
+        temp_hygiene_pin: bool = False,
     ) -> None:
         """Construct an Ultimate64 REST client.
 
@@ -711,6 +712,16 @@ class Ultimate64Client:
             (the default) means *decide from the device*: see
             :attr:`temp_hygiene_armed`.  Beats the ``U64_AUTO_TEMP_GC``
             environment variable either way.
+        :param temp_hygiene_pin: pin the device as leak-prone for ``/Temp``
+            hygiene whatever its grade says (#674).  The client then
+            behaves as it does on a leak-prone grade: hygiene armed, the
+            DeviceLock required for attachment-creating requests, a
+            handover sweep and the one FTP-enable attempt.  The firmware
+            grade, the ``User Interface Settings`` -> ``Temp Auto Cleanup``
+            read and the first capabilities probe cannot switch it off.
+            ``$U64_TEMP_HYGIENE_PIN`` (truthy) pins too, read at call
+            time.  It is refused together with ``temp_hygiene=False``;
+            ``U64_AUTO_TEMP_GC=0`` does not lift it.
         :param temp_gc_budget: how many attachment-creating requests may
             go out between hygiene passes.  Defaults to
             ``$U64_TEMP_GC_BUDGET`` or
@@ -752,6 +763,13 @@ class Ultimate64Client:
         if temp_hygiene is not None and not isinstance(temp_hygiene, bool):
             raise TypeError("temp_hygiene must be True, False or None")
         self._temp_hygiene_force: bool | None = temp_hygiene
+        if not isinstance(temp_hygiene_pin, bool):
+            raise TypeError("temp_hygiene_pin must be a bool")
+        if temp_hygiene_pin and temp_hygiene is False:
+            raise ValueError(
+                "temp_hygiene_pin=True contradicts temp_hygiene=False"
+            )
+        self._temp_hygiene_pin: bool = temp_hygiene_pin
         if temp_gc_budget is not None:
             if not isinstance(temp_gc_budget, int) or temp_gc_budget <= 0:
                 raise ValueError(
@@ -1245,6 +1263,8 @@ class Ultimate64Client:
         in ``tests/test_ultimate64_temp_hygiene.py`` by
         ``test_a_device_that_answered_late_is_regraded_after_a_successful_request``.
         """
+        if self._temp_hygiene_pinned():
+            return True
         if self._temp_hygiene_force is not None:
             return self._temp_hygiene_force
         from .ultimate64_temp_gc import auto_gc_override as _auto_gc_override
@@ -1268,7 +1288,11 @@ class Ultimate64Client:
         # write load". ``is not False`` keeps the tri-state conservative
         # — True arms, and so does None (a version string that cannot
         # settle the question).
-        return caps.runner_wedge_possible is not False
+        if caps.runner_wedge_possible is not False:
+            return True
+        # A post-safe grade protects only while the firmware's own cleanup
+        # runs (#674); a read that says otherwise arms the pass.
+        return self._temp_ledger.auto_cleanup_off
 
     @property
     def temp_gc_budget(self) -> int:
@@ -1380,7 +1404,7 @@ class Ultimate64Client:
             # thread's re-probe is in flight and check with no unique_id yet:
             # the same one-upload residue the re-probe already accepts for
             # the grade.
-            self._maybe_reprobe_capabilities()
+            self._settle_temp_grade()
             self._check_device_identity(operation)
         ledger = self._temp_ledger
         with ledger.lock:
@@ -1422,7 +1446,7 @@ class Ultimate64Client:
         """
         if self._in_temp_hygiene:
             return
-        self._maybe_reprobe_capabilities()
+        self._settle_temp_grade()
         if not self.temp_hygiene_armed:
             return
         if self._temp_hygiene_blocked is not None:
@@ -1491,8 +1515,90 @@ class Ultimate64Client:
         ``U64_AUTO_TEMP_GC=1`` on a post-safe device changes none of them
         (#513 review, finding 2).
         """
+        if self._temp_hygiene_pinned():
+            return True
         caps = self.cached_capabilities
-        return caps is None or caps.runner_wedge_possible is not False
+        if caps is None or caps.runner_wedge_possible is not False:
+            return True
+        return self._temp_ledger.auto_cleanup_off
+
+    def _temp_hygiene_pinned(self) -> bool:
+        """The caller pinned this device as leak-prone (#674); no I/O.
+
+        The constructor option or ``$U64_TEMP_HYGIENE_PIN``, read at call
+        time.  Checked before the cached grade, so the first probe and any
+        regrade cannot switch it off.
+        """
+        if self._temp_hygiene_pin:
+            return True
+        from .ultimate64_temp_gc import pin_env_enabled as _pin_env_enabled
+
+        return _pin_env_enabled()
+
+    def _settle_temp_grade(self) -> None:
+        """Re-probe if the grade is unreadable, then read ``Temp Auto Cleanup``.
+
+        Called where the grade decides something (before an
+        attachment-creating request or a drain), never on the lock path.
+        """
+        self._maybe_reprobe_capabilities()
+        self._read_auto_cleanup_once()
+
+    #: Item the firmware's #686 cleanup is gated on (upstream
+    #: ``software/userinterface/userinterface.cc``, ``CFG_USERIF_TEMP_AUTO_CLEANUP``).
+    _AUTO_CLEANUP_CATEGORY = "User Interface Settings"
+    _AUTO_CLEANUP_ITEM = "Temp Auto Cleanup"
+
+    def _read_auto_cleanup_once(self) -> None:
+        """On a post-safe grade, read ``Temp Auto Cleanup`` once per device (#674).
+
+        One bodyless GET, cached on the device's ledger for the process.
+        ``Disabled``, a missing item and an unreadable answer all count as
+        not protected (the grade then reads leak-prone), with one WARNING.
+        Skipped for a pinned device, an unprobed or unanswered grade, and a
+        grade that is already leak-prone.
+        """
+        ledger = self._temp_ledger
+        if ledger.auto_cleanup is not None or self._in_temp_hygiene:
+            return
+        if self._temp_hygiene_pinned() or self._probing:
+            return
+        caps = self.cached_capabilities
+        if (
+            caps is None
+            or caps.firmware_version is None
+            or caps.runner_wedge_possible is not False
+        ):
+            return
+        with ledger.lock:
+            if ledger.auto_cleanup is not None:
+                return
+            detail = ""
+            try:
+                value = self.get_config_value(
+                    self._AUTO_CLEANUP_CATEGORY, self._AUTO_CLEANUP_ITEM
+                )
+                text = str(value).strip().lower()
+                if text == "enabled":
+                    state = "enabled"
+                elif text == "disabled":
+                    state = "disabled"
+                else:
+                    state, detail = "unreadable", f"unexpected value {value!r}"
+            except Ultimate64ProtocolError as exc:
+                state, detail = "missing", str(exc)
+            except Exception as exc:  # noqa: BLE001 - never fail the request
+                state, detail = "unreadable", f"{type(exc).__name__}: {exc}"
+            ledger.auto_cleanup = state
+        if state != "enabled":
+            _log.warning(
+                "U64 %s: '%s' -> '%s' reads %s%s; the firmware's /Temp "
+                "cleanup is not known to run, so this device is treated as "
+                "leak-prone for /Temp hygiene (lock required, handover sweep). "
+                "See docs/u64_recovery.md (#674).",
+                self.host, self._AUTO_CLEANUP_CATEGORY, self._AUTO_CLEANUP_ITEM,
+                state, f" ({detail})" if detail else "",
+            )
 
     def _refuse_unlocked(self, operation: str) -> None:
         """Always raises: ``U64_TEMP_GC_REQUIRED=0`` does **not** lift this.
@@ -1744,7 +1850,7 @@ class Ultimate64Client:
                     # it. Deliberately not done on a zero count -- that would
                     # put a /v1/info GET into close() for every client that
                     # ever completed a request, fake hosts included.
-                    self._maybe_reprobe_capabilities()
+                    self._settle_temp_grade()
                 if not self.temp_hygiene_armed:
                     return False
                 if (

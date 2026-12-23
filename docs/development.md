@@ -812,7 +812,7 @@ official 1.2.1 and later post-safe (`_CBM_WRITEMEM_FIXED_FROM`, #622; one
 behavioural run, see `docs/u64_recovery.md`), so a diff on a post-safe grade
 still gets the question where its hygiene comes from: the firmware's cap of
 10 managed files holds only while `Temp Auto Cleanup` is on and never covers
-a file written to `/Temp` by path (reading that setting is open: #674). No count of uploads before that crash is
+a file written to `/Temp` by path (the client reads that setting once per device and pins are available: #674). No count of uploads before that crash is
 known, and none is kept (#256), so the harness sweeps before every upload to a
 leak-prone device and refuses the upload if that sweep fails (#511). So a change that adds, moves, or widens such a call
 must show where its hygiene comes from and must not be reachable in an

@@ -71,6 +71,9 @@ class _Resp:
         return self._body
 
 
+AUTO_CLEANUP_PATH = "/v1/configs/User Interface Settings/Temp Auto Cleanup"
+
+
 class FakeDevice:
     """One Ultimate: REST routes that leave ``/Temp/temp%04x`` like 1.1.0
     (``attachment_writer.h``: a static hex counter per body-carrying POST),
@@ -90,6 +93,10 @@ class FakeDevice:
         #: What ``GET /v1/configs/Network Settings/FTP File Service`` reports
         #: as ``current``; the PUT sets it, a power-cycle puts it back.
         self.ftp_config = "Disabled"
+        #: What ``GET /v1/configs/User Interface Settings/Temp Auto Cleanup``
+        #: reports as ``current`` (#674); ``None`` answers HTTP 404, and
+        #: ``"raise"`` an HTTP 500.
+        self.auto_cleanup: str | None = "Enabled"
         #: ``GET /v1/drives`` answers HTTP 500 when set.
         self.drives_fail = False
         #: POSTs to these paths hold their attachment "in flight" until
@@ -159,6 +166,24 @@ class FakeDevice:
             if query.get("value") == "Enabled" and self.ftp_enable_works:
                 self.ftp_up = True
             return _Resp(b"{}")
+        if method == "GET" and path == AUTO_CLEANUP_PATH:
+            if self.auto_cleanup is None:
+                return _Resp(b"", status=404)
+            if self.auto_cleanup == "raise":
+                return _Resp(b"", status=500)
+            if self.auto_cleanup == "absent":
+                # Answers 200 with the category but not the item.
+                return _Resp(json.dumps({
+                    "User Interface Settings": {}, "errors": [],
+                }).encode())
+            return _Resp(json.dumps({
+                "User Interface Settings": {"Temp Auto Cleanup": {
+                    "current": self.auto_cleanup,
+                    "values": ["Disabled", "Enabled"],
+                    "default": "Enabled",
+                }},
+                "errors": [],
+            }).encode())
         if method == "GET" and path == "/v1/configs/Network Settings/FTP File Service":
             return _Resp(json.dumps({
                 "Network Settings": {"FTP File Service": {
@@ -865,7 +890,12 @@ def test_a_post_safe_device_sees_no_new_traffic(device, host, tmp_path):
         c.run_prg(PRG)
         c.write_mem(0xC000, b"x" * 200)
         lock.release()
-    assert device.log == [("REST", "GET", "/v1/info")] + [
+    # One bodyless GET of Temp Auto Cleanup per device per process (#674),
+    # before the first upload; nothing else beyond the uploads themselves.
+    assert device.log == [
+        ("REST", "GET", "/v1/info"),
+        ("REST", "GET", AUTO_CLEANUP_PATH),
+    ] + [
         ("REST", "POST", "/v1/runners:run_prg")
     ] + [
         ("REST", "POST", "/v1/runners:run_prg"),
@@ -889,3 +919,187 @@ def test_the_acquire_epoch_counts_handovers_not_nested_joins(tmp_path):
     assert outer.acquire(timeout=1.0)
     assert acquire_epoch(h) == before + 2
     outer.release()
+
+
+# ------------------------------------------------- #674: grade follows reality
+# A post-safe grade protects only while the firmware's own cleanup runs.  Two
+# ways to say "this device is leak-prone anyway": the setting reads off
+# (missing and unreadable count as off), or the caller pins it.
+def _off_device(device, state):
+    device.info = dict(POST_SAFE)
+    device.auto_cleanup = state
+
+
+@pytest.mark.parametrize("state", ["Disabled", None, "raise", "absent"])
+def test_cleanup_off_post_safe_device_refuses_an_unlocked_upload(device, host, state):
+    _off_device(device, state)
+    c = _client(host)
+    with pytest.raises(Ultimate64TempHygieneError):
+        c.run_prg(PRG)
+    assert device.posts() == []
+    assert c.temp_hygiene_armed
+
+
+@pytest.mark.parametrize("state", ["Disabled", None, "raise", "absent"])
+def test_cleanup_off_post_safe_device_gets_the_handover_sweep(
+    device, host, tmp_path, state
+):
+    _off_device(device, state)
+    device.temp[:] = ["temp0000", "temp0001", "temp0002"]
+    lock = _lock(host, tmp_path)
+    try:
+        _client(host).run_prg(PRG)
+    finally:
+        lock.release()
+    assert ("FTP", "nlst", "") in device.log
+    assert device.log.index(("FTP", "nlst", "")) < device.log.index(
+        ("REST", "POST", "/v1/runners:run_prg")
+    )
+
+
+def test_cleanup_off_post_safe_device_gets_the_ftp_enable(device, host, tmp_path):
+    _off_device(device, "Disabled")
+    device.ftp_up = False
+    device.ftp_enable_works = True
+    lock = _lock(host, tmp_path)
+    try:
+        _client(host).run_prg(PRG)
+    finally:
+        lock.release()
+    assert device.ftp_enables() == ["/v1/configs/Network Settings/FTP File Service"]
+
+
+def test_cleanup_is_read_once_per_device_and_warned_once(device, host, tmp_path, caplog):
+    _off_device(device, "Disabled")
+    lock = _lock(host, tmp_path)
+    try:
+        c = _client(host)
+        with caplog.at_level("WARNING"):
+            for _ in range(3):
+                c.run_prg(PRG)
+            _client(host).run_prg(PRG)
+    finally:
+        lock.release()
+    reads = [e for e in device.log if e == ("REST", "GET", AUTO_CLEANUP_PATH)]
+    assert len(reads) == 1
+    assert sum("Temp Auto Cleanup" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_leak_prone_grade_never_reads_the_setting(device, host, tmp_path):
+    device.auto_cleanup = "Disabled"
+    lock = _lock(host, tmp_path)
+    try:
+        _client(host).run_prg(PRG)
+    finally:
+        lock.release()
+    assert ("REST", "GET", AUTO_CLEANUP_PATH) not in device.log
+
+
+def test_constructing_a_client_never_reads_the_setting(device, host):
+    device.info = dict(POST_SAFE)
+    c = _client(host)
+    assert not c.temp_hygiene_armed
+    assert ("REST", "GET", AUTO_CLEANUP_PATH) not in device.log
+
+
+# ---- the pin
+@pytest.mark.parametrize("how", ["ctor", "env"])
+def test_pinned_post_safe_device_refuses_an_unlocked_upload(
+    device, host, monkeypatch, how
+):
+    device.info = dict(POST_SAFE)
+    if how == "env":
+        monkeypatch.setenv(gc_mod.PIN_ENV, "1")
+    c = _client(host, temp_hygiene_pin=(how == "ctor"))
+    assert c.temp_hygiene_armed
+    with pytest.raises(Ultimate64TempHygieneError):
+        c.run_prg(PRG)
+    assert device.posts() == []
+    # The pin makes the setting irrelevant: it is not even read.
+    assert ("REST", "GET", AUTO_CLEANUP_PATH) not in device.log
+
+
+@pytest.mark.parametrize("how", ["ctor", "env"])
+def test_pinned_post_safe_device_gets_sweep_and_ftp_enable(
+    device, host, tmp_path, monkeypatch, how
+):
+    device.info = dict(POST_SAFE)
+    device.ftp_up = False
+    device.ftp_enable_works = True
+    if how == "env":
+        monkeypatch.setenv(gc_mod.PIN_ENV, "1")
+    lock = _lock(host, tmp_path)
+    try:
+        _client(host, temp_hygiene_pin=(how == "ctor")).run_prg(PRG)
+    finally:
+        lock.release()
+    assert device.ftp_enables() == ["/v1/configs/Network Settings/FTP File Service"]
+    assert ("FTP", "nlst", "") in device.log
+
+
+def test_the_pin_survives_the_capability_probe_and_a_regrade(device, host):
+    """Probe says post-safe, then a regrade replaces the caps: still pinned."""
+    from c64_test_harness.backends.u64_capabilities import DeviceCapabilities
+
+    device.info = dict(POST_SAFE)
+    c = _client(host, temp_hygiene_pin=True)
+    assert c.cached_capabilities.runner_wedge_possible is False
+    assert c._leak_prone_grade()
+    c._capabilities = DeviceCapabilities.from_info(dict(POST_SAFE))
+    assert c._leak_prone_grade()
+    assert c.temp_hygiene_armed
+
+
+def test_the_pin_is_read_from_the_environment_at_call_time(device, host, monkeypatch):
+    device.info = dict(POST_SAFE)
+    c = _client(host)
+    assert not c._leak_prone_grade()
+    monkeypatch.setenv(gc_mod.PIN_ENV, "1")
+    assert c._leak_prone_grade()
+    monkeypatch.setenv(gc_mod.PIN_ENV, "0")
+    assert not c._leak_prone_grade()
+
+
+def test_the_pin_beats_auto_gc_off_and_contradicts_hygiene_false(
+    device, host, monkeypatch
+):
+    device.info = dict(POST_SAFE)
+    monkeypatch.setenv(gc_mod.AUTO_GC_ENV, "0")
+    assert _client(host, temp_hygiene_pin=True).temp_hygiene_armed
+    with pytest.raises(ValueError):
+        _client(host, temp_hygiene_pin=True, temp_hygiene=False)
+
+
+def test_the_transport_and_manager_carry_the_pin_to_the_client(device):
+    from c64_test_harness.backends.ultimate64 import Ultimate64Transport
+
+    device.info = dict(POST_SAFE)
+    assert Ultimate64Transport("pin-host", temp_hygiene_pin=True).client._temp_hygiene_pin
+    assert not Ultimate64Transport("pin-host").client._temp_hygiene_pin
+
+
+def test_the_free_probe_grades_with_the_read_setting_and_the_pin(host, monkeypatch):
+    """liveness_probe has no client: it follows the ledger's read and the env pin."""
+    from c64_test_harness.backends import ultimate64_probe as probe_mod
+
+    grade, armed = (
+        probe_mod._probe_hygiene_armed_by_grade,
+        probe_mod._probe_hygiene_armed,
+    )
+    assert not grade("3.15", host) and not armed("3.15", host)
+    gc_mod.temp_ledger_for(host).auto_cleanup = "disabled"
+    assert grade("3.15", host) and armed("3.15", host)
+    gc_mod._reset_temp_ledgers()
+    assert not grade("3.15", host)
+    monkeypatch.setenv(gc_mod.PIN_ENV, "1")
+    assert grade("3.15", host) and armed("3.15", host)
+
+
+def test_the_unified_manager_hands_the_pin_to_the_device_pool():
+    from c64_test_harness.backends.unified_manager import UnifiedManager
+
+    pinned = UnifiedManager._build_u64_manager("10.0.0.9", None, temp_hygiene_pin=True)
+    plain = UnifiedManager._build_u64_manager("10.0.0.9", None)
+    inner = lambda m: getattr(m, "_inner", m)  # noqa: E731 - locked wrapper or bare pool
+    assert inner(pinned)._temp_hygiene_pin is True
+    assert inner(plain)._temp_hygiene_pin is False

@@ -93,6 +93,7 @@ class Ultimate64Transport(HardwareTransportBase):
         *,
         socket_dma: bool = False,
         socket_dma_min_bytes: int = 8192,
+        temp_hygiene_pin: bool = False,
     ) -> None:
         super().__init__(screen_cols=cols, screen_rows=rows)
         if client is None:
@@ -101,6 +102,7 @@ class Ultimate64Transport(HardwareTransportBase):
                 password=password,
                 port=port,
                 timeout=timeout,
+                temp_hygiene_pin=temp_hygiene_pin,
             )
         self._client = client
         self._screen_base = screen_base
