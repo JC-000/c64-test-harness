@@ -183,7 +183,7 @@ screen. Someone at the keyboard answers the prompts (`prompts_visible` is
 always `False`).
 
 **The firmware does not check a `.u64` or `.ue2` image.** It loads the
-records and jumps to them. Only a `.cfw` (from the build D on; 1.1.0 has no
+records and jumps to them. Only a `.cfw` (in v3.15 and later, upstream 094d1674f; 1.1.0 has no
 `.cfw` loader) is checked. So check the image on the host before
 uploading it; `flash_firmware` does.
 
