@@ -878,6 +878,31 @@ def test_a_put_back_the_firmware_did_not_keep_is_caught_by_the_read_back(
     assert dev.config[CI] == "Enabled"
 
 
+def test_a_put_back_the_firmware_did_not_keep_after_a_failed_save_is_noted(
+        sleeps, held, fx, rf, monkeypatch):
+    """The failure path's restore is verified too: the save raises, the
+    put-back PUT answers 200 and stores nothing, the original exception
+    propagates and carries the note about the item left Enabled."""
+    dev, transport = _starts_a_save_then(
+        fx, rf, monkeypatch, HarnessTimeout("no answer"))
+    dev.config[CI] = "Disabled"
+
+    class Stuck(type(dev)):
+        def __call__(self, method, path, **kw):
+            q = kw.get("query") or {}
+            if (method == "PUT" and "Command%20Interface" in path
+                    and q.get("value") == "Disabled"):
+                self.config_puts.append((CI, "Disabled"))
+                return 200, b'{"errors": []}'
+            return super().__call__(method, path, **kw)
+
+    dev.__class__ = Stuck
+    with pytest.raises(HarnessTimeout) as info:
+        snap.extract_reu_contents(transport, SIZES["512 KB"])
+    assert dev.config[CI] == "Enabled"
+    assert any("NOT put back" in n for n in getattr(info.value, "__notes__", []))
+
+
 def test_a_failed_put_back_does_not_mask_the_saves_own_exception(
         sleeps, held, fx, rf, monkeypatch):
     """The save raises AND the put-back fails: the save's exception type
