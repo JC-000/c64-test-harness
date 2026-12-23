@@ -22,9 +22,9 @@
 #
 # Supported platforms:
 #   - Ubuntu 26.04 LTS: full apt-get + VICE source build path (target, #512).
-#     Ubuntu 25.04 / 25.10 still run, with a warning (both are past end of
+#     Ubuntu 25.04 / 25.10 are refused without --force (both are past end of
 #     life, so their stock apt sources may no longer resolve; last verified
-#     25.10, 2026-09-28).
+#     25.10, 2026-09-28); --force lets them through with a caution.
 #   - macOS (Darwin): Homebrew-based install of the `vice` bottle; bridge
 #     setup dispatches to setup-bridge-feth-macos.sh.
 # Other distros are warned against via check_os() but can proceed with --force.
@@ -237,8 +237,13 @@ check_os() {
             exit 2
         fi
     elif [ "$ver" = "25.04" ] || [ "$ver" = "25.10" ]; then
-        # Accepted, not the target: the 2026-09-28 run (#500) passed on 25.10.
-        log_warn "Ubuntu $ver is accepted but no longer the target; the target is Ubuntu 26.04 LTS"
+        # Not the target: refused without --force (#512 says 26.04 instead of
+        # 25.x; both are past end of life).  25.10 passed a real run (#500).
+        log_warn "Ubuntu $ver is past end of life and no longer the target (Ubuntu 26.04 LTS); stage 1's stock apt sources may no longer resolve"
+        if [ "$FORCE" = "0" ]; then
+            log_fail "Ubuntu $ver is past end of life; pass --force to override"
+            exit 2
+        fi
     elif [ "$ver" != "26.04" ]; then
         log_warn "target is Ubuntu 26.04 LTS; found $ver"
         if [ "$FORCE" = "0" ]; then

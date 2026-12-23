@@ -300,8 +300,10 @@ def _setup_program(osr: Path, force: int, then: str = "") -> str:
     ("body", "force", "rc"),
     [
         pytest.param('ID=ubuntu\nVERSION_ID="26.04"\n', 0, 0, id="ubuntu-26.04"),
-        pytest.param('ID=ubuntu\nVERSION_ID="25.10"\n', 0, 0, id="ubuntu-25.10"),
-        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', 0, 0, id="ubuntu-25.04"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.10"\n', 0, 2, id="ubuntu-25.10-refused"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.10"\n', 1, 0, id="ubuntu-25.10-forced"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', 0, 2, id="ubuntu-25.04-refused"),
+        pytest.param('ID=ubuntu\nVERSION_ID="25.04"\n', 1, 0, id="ubuntu-25.04-forced"),
         pytest.param('ID=ubuntu\nVERSION_ID="24.04"\n', 0, 2, id="ubuntu-24.04-refused"),
         pytest.param('ID=ubuntu\nVERSION_ID="24.04"\n', 1, 0, id="ubuntu-24.04-forced"),
         pytest.param("ID=fedora\nVERSION_ID=42\n", 0, 2, id="fedora-refused"),
@@ -335,24 +337,34 @@ def test_setup_ubuntu_26_04_is_the_target_without_a_warning(tmp_path):
     assert "Ubuntu 26.04 LTS confirmed" in out, out
 
 
-def test_setup_ubuntu_25_is_accepted_with_a_warning(tmp_path):
+def test_setup_ubuntu_25_forced_prints_the_end_of_life_caution(tmp_path):
     osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="25.10"\n')
+    proc = _run(_setup_program(osr, 1), {"C64H_OS_RELEASE": str(osr)})
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "past end of life" in out, out
+    assert "no longer resolve" in out, out
+
+
+def test_setup_ubuntu_25_refusal_names_end_of_life_and_force(tmp_path):
+    osr = _os_release(tmp_path, 'ID=ubuntu\nVERSION_ID="25.04"\n')
     proc = _run(_setup_program(osr, 0), {"C64H_OS_RELEASE": str(osr)})
-    assert proc.returncode == 0, proc.stderr
-    assert "no longer the target" in proc.stdout + proc.stderr
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 2, out
+    assert "past end of life; pass --force" in out, out
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "force"),
     [
-        pytest.param('ID=ubuntu\nID_LIKE=debian\nVERSION_ID="25.10"\n', id="with-id-like"),
-        pytest.param('ID=ubuntu\nVERSION_ID="26.04"\n', id="id-only-26.04"),
+        pytest.param('ID=ubuntu\nID_LIKE=debian\nVERSION_ID="25.10"\n', 1, id="with-id-like"),
+        pytest.param('ID=ubuntu\nVERSION_ID="26.04"\n', 0, id="id-only-26.04"),
     ],
 )
-def test_setup_ubuntu_runs_apt_get(tmp_path, body):
+def test_setup_ubuntu_runs_apt_get(tmp_path, body, force):
     osr = _os_release(tmp_path, body)
     proc = _run(
-        _setup_program(osr, 0, "stage_system_packages\n"),
+        _setup_program(osr, force, "stage_system_packages\n"),
         {"C64H_OS_RELEASE": str(osr)},
     )
     assert proc.returncode == 0, proc.stderr

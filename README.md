@@ -48,7 +48,7 @@ The Homebrew bottle already carries ethernet support, so you do not need a sourc
 
 ### Ubuntu 26.04 LTS: secondary, not yet run on 26.04
 
-> Ubuntu 26.04 LTS is the target (#512) and has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 are still accepted, with a warning. The 25.10 record follows.
+> Ubuntu 26.04 LTS is the target (#512) and has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 (both past end of life) are refused without `--force`. The 25.10 record follows.
 
 > **Last run 2026-09-28: passed** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): install, idempotent re-run and `verify-dev-env.sh --smoke` all READY. That run first found six missing VICE build dependencies and a headless `--help` probe failure, now fixed ([#500](https://github.com/JC-000/c64-test-harness/issues/500)). A display-backed Ubuntu Desktop run is not recorded.
 
