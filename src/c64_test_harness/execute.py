@@ -916,10 +916,16 @@ def parse_basic_sys_address(prg: bytes, *, basic_start: int = 0x0801) -> int | N
 #: How much of the program head :func:`_write_prg_body_verified` re-checks.
 _PRG_HEAD_VERIFY_BYTES = 64
 
-#: Seconds after ``READY.`` before a U64 can be trusted not to zero the
-#: BASIC program pointer.  The event lands between ~2 s and ~5 s after the
-#: banner (see :func:`_write_prg_body_verified`); 6 s leaves a margin.
-_U64_POST_READY_SETTLE = 6.0
+#: Seconds after ``READY.`` that a U64 is given to finish its post-reset
+#: work before the program head is trusted.  The zeroing of ``$0801/$0802``
+#: that this once covered (2-5 s after the banner, n=4) was seen while the
+#: ``READY.`` wait could still match the old prompt; since #633 the wait
+#: returns only for the new screen, and nothing rewrote the span afterwards
+#: in 60 of 60 trials on two devices (``scripts/post_ready_settle_probe.py``,
+#: watched 8-10 s, #664).  The head is re-verified and rewritten anyway
+#: (:func:`_write_prg_body_verified`), so this is only a margin: 2 s keeps it
+#: against a device slower than those measured.
+_U64_POST_READY_SETTLE = 2.0
 
 #: Zero-page byte the reset wait plants before ``transport.reset()``.  The
 #: KERNAL RAM test zeroes ``$0002-$0101`` first thing, so reading it back as
@@ -1267,7 +1273,7 @@ def run_prg_via_sys(
     :param settle_after_ready: Seconds after ``READY.`` before the
         program head is trusted.  ``None`` (default) picks
         :data:`_U64_POST_READY_SETTLE` on an Ultimate 64 after a reset --
-        the U64 zeroes ``$0801/$0802`` once, 2-5 s after the banner --
+        the old 6 s value covered a zeroing of ``$0801/$0802`` seen 2-5 s after the banner (#664) --
         and ``0`` otherwise.  The setting also decides when the bytes under
         ROM are written the second time.  With ``reset=True`` the first
         write already comes after the reset has been seen to finish (#633),
