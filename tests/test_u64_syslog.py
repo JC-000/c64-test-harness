@@ -255,7 +255,7 @@ def test_configure_device_calls_set_config_item() -> None:
     client = MagicMock()
     listener.configure_device(client, host="10.0.0.5", port=12345)
     client.set_config_item.assert_called_once_with(
-        "Network", "REMOTE_SYSLOG_SERVER", "10.0.0.5:12345"
+        "Network Settings", "Log to Syslog Server", "10.0.0.5:12345"
     )
 
 
@@ -264,7 +264,7 @@ def test_configure_device_default_port_514() -> None:
     client = MagicMock()
     listener.configure_device(client, host="192.168.1.10")
     client.set_config_item.assert_called_once_with(
-        "Network", "REMOTE_SYSLOG_SERVER", "192.168.1.10:514"
+        "Network Settings", "Log to Syslog Server", "192.168.1.10:514"
     )
 
 
@@ -274,6 +274,17 @@ def test_configure_device_rejects_empty_host() -> None:
     with pytest.raises(ValueError):
         listener.configure_device(client, host="", port=514)
     client.set_config_item.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_host", ["logger.local", "::1", "0.0.0.0", "10.0.5", "10.0.0.5:514"]
+)
+def test_configure_device_rejects_a_host_the_firmware_cannot_use(bad_host) -> None:
+    listener = U64SyslogListener()
+    client = MagicMock()
+    with pytest.raises(ValueError):
+        listener.configure_device(client, host=bad_host)
+    assert not client.method_calls
 
 
 @pytest.mark.parametrize("bad_port", [0, -1, 65536, "514"])

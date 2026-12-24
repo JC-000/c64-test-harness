@@ -3572,10 +3572,11 @@ class Ultimate64Client:
     def create_d64(self, path: str, tracks: int = 35, diskname: str = "") -> None:
         """PUT /v1/files/<path>:create_d64 — create an empty .d64 image (DESTRUCTIVE).
 
-        `tracks` must be 35 or 40.
+        `tracks` is 35..41, the range the firmware route accepts; anything
+        past 35 is the extended area that not every program can read.
         """
-        if tracks not in (35, 40):
-            raise ValueError(f"tracks must be 35 or 40, got {tracks!r}")
+        if tracks not in range(35, 42):
+            raise ValueError(f"tracks must be 35..41, got {tracks!r}")
         if not isinstance(diskname, str):
             raise TypeError("diskname must be a string")
         self._put_no_body(

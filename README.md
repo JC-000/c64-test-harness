@@ -1067,7 +1067,7 @@ data = uci_socket_read(transport, sock_id)
 uci_socket_close(transport, sock_id)
 ```
 
-The module also supports UDP sockets (`uci_udp_connect`), TCP listeners (`uci_tcp_listen_start`/`uci_tcp_listen_state`/`uci_tcp_listen_socket`/`uci_tcp_listen_stop`), and low-level assembly builders (`build_uci_probe`, `build_tcp_connect`, etc.) for custom 6502 routines. DNS resolution is handled by the firmware — hostnames work directly.
+The module also supports UDP sockets (`uci_udp_connect`), and low-level assembly builders (`build_uci_probe`, `build_tcp_connect`, etc.) for custom 6502 routines. DNS resolution is handled by the firmware — hostnames work directly. Upstream firmware defines no TCP listener commands, so the `uci_tcp_listen_*` calls raise `UCIError`.
 
 `uci_socket_read` takes `max_len` up to 1472 (above 253 it drains the firmware's Data More blocks; above 893 it needs firmware carrying upstream #802, and refuses locally otherwise — see [docs/uci_networking.md](docs/uci_networking.md#datagram-size-limits)). A multi-block reply shorter than its header raises `UCISocketReadTruncatedError`. A C64 reset closes every UCI socket, and a read, write or close on a handle the firmware does not own raises `UCISocketNotOwnedError`; both are `UCIError`s exported at the package root.
 

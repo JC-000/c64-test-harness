@@ -803,10 +803,10 @@ class's docstring and `REFERENCE.md`; e.g. the joystick methods of
 | `uci_socket_write` | function | Write *data* to a UCI socket. |
 | `uci_status_peek` | function | Non-blocking read of the UCI status register ($DF1C). |
 | `uci_tcp_connect` | function | Open a TCP connection to *host*:*port*. |
-| `uci_tcp_listen_socket` | function | Get the accepted socket ID from the TCP listener. |
-| `uci_tcp_listen_start` | function | Start a TCP listener on *port*. |
-| `uci_tcp_listen_state` | function | Query the TCP listener state. |
-| `uci_tcp_listen_stop` | function | Stop the TCP listener. |
+| `uci_tcp_listen_socket` | function | Raises `UCIError`: upstream has no listener socket command. |
+| `uci_tcp_listen_start` | function | Raises `UCIError`: upstream has no listener start command. |
+| `uci_tcp_listen_state` | function | Raises `UCIError`: upstream has no listener state command. |
+| `uci_tcp_listen_stop` | function | Raises `UCIError`: upstream has no listener stop command. |
 | `uci_udp_connect` | function | Open a UDP socket to *host*:*port*. |
 | `uci_wedge_probe` | function | Sample $DF1C *samples* times and classify the UCI state. |
 
