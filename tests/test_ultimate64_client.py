@@ -1080,18 +1080,22 @@ def test_create_d64_default_tracks_and_query():
     assert "diskname=MYDISK" in url
 
 
-def test_create_d64_accepts_40_tracks():
+@pytest.mark.parametrize("tracks", [36, 40, 41])
+def test_create_d64_accepts_the_firmware_track_range(tracks):
     mock, captured = _capture(b"")
     c = Ultimate64Client("h")
     with patch("urllib.request.urlopen", mock):
-        c.create_d64("foo.d64", tracks=40)
-    assert "tracks=40" in captured[0][0].get_full_url()
+        c.create_d64("foo.d64", tracks=tracks)
+    assert f"tracks={tracks}" in captured[0][0].get_full_url()
 
 
-def test_create_d64_rejects_bad_tracks():
+@pytest.mark.parametrize("tracks", [34, 42])
+def test_create_d64_rejects_bad_tracks(tracks):
+    mock, captured = _capture(b"")
     c = Ultimate64Client("h")
-    with pytest.raises(ValueError):
-        c.create_d64("foo.d64", tracks=42)
+    with patch("urllib.request.urlopen", mock), pytest.raises(ValueError):
+        c.create_d64("foo.d64", tracks=tracks)
+    assert not captured
 
 
 def test_create_d71_url():

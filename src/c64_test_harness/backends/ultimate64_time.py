@@ -67,9 +67,9 @@ zone never reaches the C library (``start_sntp()`` returns before ``setenv("TZ")
 and, on the models that build the dummy RTC driver (C64 Ultimate, Elite II),
 ``Rtc::set_time`` runs ``mktime`` under UTC. Writing zone-local wall time then
 sets the device's epoch (``RTC_TIMER_SECONDS``) off by the zone offset, while
-the wall clock the menu shows is right. The setter writes the zone-local wall
-time in both cases; which notion it should target with SNTP off is an open
-owner decision (#638). The state read is returned as
+the wall clock the menu shows is right. The harness targets the firmware's
+defaults, which have ``SNTP Enable`` on; with SNTP off the setter still writes
+zone-local wall time (#638). The state read is returned as
 :attr:`DeviceTimeSetResult.sntp_enabled`.
 
 Runtime calls (:func:`get_time_zone`, :func:`set_time_zone`,

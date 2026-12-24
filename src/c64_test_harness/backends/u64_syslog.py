@@ -1,9 +1,8 @@
 """UDP listener for Ultimate 64 raw-line syslog feed.
 
-The Ultimate 64 firmware can be configured (via the
-``CFG_NETWORK_REMOTE_SYSLOG_SERVER`` config resource, exposed in the
-config tree as the ``Network`` / ``REMOTE_SYSLOG_SERVER`` item) to emit
-diagnostic log lines to a remote UDP server on port 514.
+The Ultimate 64 firmware can be configured (the ``Log to Syslog Server``
+item of the ``Network Settings`` config category) to emit diagnostic log
+lines to a remote UDP server, port 514 by default.
 
 The wire format is *raw line transmission* — each UDP datagram payload is
 one (or sometimes several newline-separated) log line(s).  It is **not**
@@ -46,13 +45,12 @@ if TYPE_CHECKING:  # pragma: no cover - type-only import
 __all__ = ["U64SyslogListener"]
 
 
-# Firmware config item that selects the remote syslog destination.
-# The CFG_NETWORK_REMOTE_SYSLOG_SERVER resource is surfaced on the
-# device's REST config tree under category "Network".  The accepted
-# value form is "ip[:port]" (port defaults to 514 on the device side
-# when omitted).
-_SYSLOG_CATEGORY = "Network"
-_SYSLOG_ITEM = "REMOTE_SYSLOG_SERVER"
+# Firmware config item that selects the remote syslog destination
+# (``CFG_NETWORK_REMOTE_SYSLOG_SERVER``, ``software/network/network_config.cc``).
+# The accepted value form is "ip[:port]", a numeric IPv4 address (port
+# defaults to 514 on the device side when omitted).
+_SYSLOG_CATEGORY = "Network Settings"
+_SYSLOG_ITEM = "Log to Syslog Server"
 
 # Receive buffer size.  Datagrams from the firmware are short log lines;
 # 8 KiB is generous and avoids truncation on chatty boots.
@@ -255,16 +253,24 @@ class U64SyslogListener:
         """Point the device's syslog feed at this listener.
 
         Convenience wrapper around
-        ``client.set_config_item("Network", "REMOTE_SYSLOG_SERVER", "<host>:<port>")``.
-        ``host`` is the address the *device* will send to (i.e. the
+        ``client.set_config_item("Network Settings", "Log to Syslog Server",
+        "<host>:<port>")``.
+        ``host`` must be a numeric IPv4 address (the firmware does not resolve
+        names; it ignores a value it cannot parse).  It is the address the *device* will send to (i.e. the
         listener's host as visible from the device's network), not the
         address the listener bound to — these usually differ when the
         listener bound on ``0.0.0.0``.
 
+        When it takes effect depends on the firmware.  Upstream applies the
+        setting at runtime from commit 09dd9fce0
+        (GideonZ/1541ultimate#1110).  The v3.14, v3.15 and v3.15a releases
+        read it once when the firmware starts, so on those the write below,
+        which is memory-only, does not start the feed.
+
         DESTRUCTIVE: this writes a config item on the device, which
         persists until overwritten.  Tests that mutate this should
         restore the previous value (read it via
-        ``client.get_config_category("Network")`` first).
+        ``client.get_config_category("Network Settings")`` first).
         """
         if not isinstance(host, str) or not host:
             raise ValueError("host must be a non-empty string")
