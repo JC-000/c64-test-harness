@@ -3060,6 +3060,20 @@ def uci_socket_close(
     _raise_if_not_owned(transport, "CLOSE_SOCKET", socket_id)
 
 
+def _raise_if_no_such_command(transport: C64Transport, command: str) -> None:
+    """Raise :class:`UCIError` on a ``21,UNKNOWN COMMAND`` status.
+
+    Upstream firmware's network target has no listener commands
+    (``software/io/network/network_target.h``) and answers this for them.
+    """
+    status = _read_status_string(transport)
+    if status.startswith("21,"):
+        raise UCIError(
+            f"UCI {command}: {status} -- this firmware's network target "
+            f"has no such command"
+        )
+
+
 def uci_tcp_listen_start(
     transport: C64Transport,
     port: int,
@@ -3067,9 +3081,10 @@ def uci_tcp_listen_start(
     timeout: float = _DEFAULT_TIMEOUT,
     turbo_safe: bool = False,
 ) -> None:
-    """Start a TCP listener on *port*.
+    """Raises :class:`UCIError`: upstream has no listener start command.
 
     :param turbo_safe: see :func:`build_uci_command`.
+    :raises UCIError: the firmware has no such command (upstream has none).
     """
     port_lo = port & 0xFF
     port_hi = (port >> 8) & 0xFF
@@ -3080,6 +3095,7 @@ def uci_tcp_listen_start(
         turbo_safe=turbo_safe,
     )
     _execute_uci_routine(transport, code, timeout=timeout)
+    _raise_if_no_such_command(transport, "TCP_LISTENER_START")
 
 
 def uci_tcp_listen_state(
@@ -3088,11 +3104,12 @@ def uci_tcp_listen_state(
     timeout: float = _DEFAULT_TIMEOUT,
     turbo_safe: bool = False,
 ) -> int:
-    """Query the TCP listener state.
+    """Raises :class:`UCIError`: upstream has no listener state command.
 
     Returns 0=idle, 1=listening, 2=connected, 3=bind_error, 4=port_in_use.
 
     :param turbo_safe: see :func:`build_uci_command`.
+    :raises UCIError: the firmware has no such command (upstream has none).
     """
     code = build_uci_command(
         target=TARGET_NETWORK,
@@ -3100,6 +3117,7 @@ def uci_tcp_listen_state(
         turbo_safe=turbo_safe,
     )
     _execute_uci_routine(transport, code, timeout=timeout)
+    _raise_if_no_such_command(transport, "GET_LISTENER_STATE")
     resp_len = transport.read_memory(_RESP_LEN_ADDR, 1)[0]
     if resp_len == 0:
         return 0
@@ -3112,11 +3130,12 @@ def uci_tcp_listen_socket(
     timeout: float = _DEFAULT_TIMEOUT,
     turbo_safe: bool = False,
 ) -> int:
-    """Get the accepted socket ID from the TCP listener.
+    """Raises :class:`UCIError`: upstream has no listener socket command.
 
     Call this after :func:`uci_tcp_listen_state` returns CONNECTED.
 
     :param turbo_safe: see :func:`build_uci_command`.
+    :raises UCIError: the firmware has no such command (upstream has none).
     """
     code = build_uci_command(
         target=TARGET_NETWORK,
@@ -3124,6 +3143,7 @@ def uci_tcp_listen_socket(
         turbo_safe=turbo_safe,
     )
     _execute_uci_routine(transport, code, timeout=timeout)
+    _raise_if_no_such_command(transport, "GET_LISTENER_SOCKET")
     return transport.read_memory(_RESP_ADDR, 1)[0]
 
 
@@ -3133,9 +3153,10 @@ def uci_tcp_listen_stop(
     timeout: float = _DEFAULT_TIMEOUT,
     turbo_safe: bool = False,
 ) -> None:
-    """Stop the TCP listener.
+    """Raises :class:`UCIError`: upstream has no listener stop command.
 
     :param turbo_safe: see :func:`build_uci_command`.
+    :raises UCIError: the firmware has no such command (upstream has none).
     """
     code = build_uci_command(
         target=TARGET_NETWORK,
@@ -3143,6 +3164,7 @@ def uci_tcp_listen_stop(
         turbo_safe=turbo_safe,
     )
     _execute_uci_routine(transport, code, timeout=timeout)
+    _raise_if_no_such_command(transport, "TCP_LISTENER_STOP")
 
 
 # ---------------------------------------------------------------------------
