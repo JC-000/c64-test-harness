@@ -276,6 +276,17 @@ def test_configure_device_rejects_empty_host() -> None:
     client.set_config_item.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "bad_host", ["logger.local", "::1", "0.0.0.0", "10.0.5", "10.0.0.5:514"]
+)
+def test_configure_device_rejects_a_host_the_firmware_cannot_use(bad_host) -> None:
+    listener = U64SyslogListener()
+    client = MagicMock()
+    with pytest.raises(ValueError):
+        listener.configure_device(client, host=bad_host)
+    assert not client.method_calls
+
+
 @pytest.mark.parametrize("bad_port", [0, -1, 65536, "514"])
 def test_configure_device_rejects_bad_port(bad_port) -> None:
     listener = U64SyslogListener()

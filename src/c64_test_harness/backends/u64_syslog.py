@@ -34,6 +34,7 @@ to send to the kernel-assigned ephemeral port instead.
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 from collections import deque
 from typing import TYPE_CHECKING, Callable, Iterator
@@ -255,25 +256,29 @@ class U64SyslogListener:
         Convenience wrapper around
         ``client.set_config_item("Network Settings", "Log to Syslog Server",
         "<host>:<port>")``.
-        ``host`` must be a numeric IPv4 address (the firmware does not resolve
-        names; it ignores a value it cannot parse).  It is the address the *device* will send to (i.e. the
-        listener's host as visible from the device's network), not the
-        address the listener bound to — these usually differ when the
-        listener bound on ``0.0.0.0``.
+        ``host`` must be a dotted IPv4 address other than ``0.0.0.0``: the
+        firmware does not resolve names, and logging stays off for a value it
+        cannot use, so anything else raises ``ValueError`` before any request.
+        It is the address the *device* will send to (i.e. the listener's host
+        as visible from the device's network), not the address the listener
+        bound to — these usually differ when the listener bound on
+        ``0.0.0.0``.
 
-        When it takes effect depends on the firmware.  Upstream applies the
-        setting at runtime from commit 09dd9fce0
-        (GideonZ/1541ultimate#1110).  The v3.14, v3.15 and v3.15a releases
-        read it once when the firmware starts, so on those the write below,
-        which is memory-only, does not start the feed.
+        When it takes effect depends on the firmware.  v3.16 is the first
+        release that applies the setting at runtime (upstream commit 09dd9fce0,
+        GideonZ/1541ultimate#1110).  Earlier releases read it once when the
+        firmware starts, so on those the write below does not start the feed.
 
-        DESTRUCTIVE: this writes a config item on the device, which
-        persists until overwritten.  Tests that mutate this should
-        restore the previous value (read it via
+        DESTRUCTIVE: this writes a config item on the device.  The write is
+        memory-only: it lasts until the item is written again or the firmware
+        reloads its configuration from flash (a power-on does).  Tests that
+        mutate this should restore the previous value (read it via
         ``client.get_config_category("Network Settings")`` first).
         """
         if not isinstance(host, str) or not host:
             raise ValueError("host must be a non-empty string")
+        if ipaddress.IPv4Address(host).is_unspecified:
+            raise ValueError("host must not be 0.0.0.0: the firmware reads it as off")
         if not isinstance(port, int) or port <= 0 or port > 65535:
             raise ValueError(f"port must be in 1..65535, got {port!r}")
         value = f"{host}:{port}"

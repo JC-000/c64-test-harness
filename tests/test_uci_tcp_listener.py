@@ -22,9 +22,10 @@ CALLS = {
 
 
 def _transport(status: bytes, reply: bytes = b"") -> MagicMock:
-    """A completed routine: *reply* at ``$C200``, *status* at ``$C300``.
+    """A routine that leaves *reply* at ``$C200`` and *status* at ``$C300``.
 
-    ``$C200`` past the reply reads ``$07``: whatever an earlier command left.
+    Until the routine's code has been written, the status is the ``00,OK`` an
+    earlier command left.  ``$C200`` with no reply reads ``$07``, likewise stale.
     """
     t = MagicMock()
     ram = {
@@ -35,7 +36,19 @@ def _transport(status: bytes, reply: bytes = b"") -> MagicMock:
         un._STATUS_ADDR: status,
         un._RESP_ADDR: reply or b"\x07",
     }
-    t.read_memory.side_effect = lambda addr, length: ram.get(addr, bytes(length))[:length]
+    before = {un._STAT_LEN_ADDR: b"\x05\x00", un._STATUS_ADDR: b"00,OK"}
+    started = []
+
+    def write_memory(addr, data, *args, **kwargs) -> None:
+        if addr == un._CODE_ADDR:
+            started.append(True)
+
+    def read_memory(addr: int, length: int) -> bytes:
+        now = ram if started else {**ram, **before}
+        return now.get(addr, bytes(length))[:length]
+
+    t.write_memory.side_effect = write_memory
+    t.read_memory.side_effect = read_memory
     return t
 
 

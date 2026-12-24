@@ -9,7 +9,8 @@ measured on the U64E unless it says otherwise.
 
 - High-level helpers: `uci_probe`, `uci_get_ip`, `uci_get_interface_count`,
   `uci_tcp_connect`, `uci_udp_connect`, `uci_socket_write`, `uci_socket_read`,
-  `uci_socket_close`, `uci_tcp_listen_*`.
+  `uci_socket_close`. The `uci_tcp_listen_*` calls raise `UCIError`: upstream
+  firmware defines no listener commands.
 - Diagnostics: `uci_status_peek`, `uci_wedge_probe` — non-blocking reads of
   `$DF1C` that never enter the unbounded wait-idle spin. See
   [`docs/u64_recovery.md`](u64_recovery.md) § "Tier 3 — UCI STATE bit".
