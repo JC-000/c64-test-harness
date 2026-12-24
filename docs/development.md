@@ -410,20 +410,17 @@ itself. Restore-on-exit stays as a courtesy; it is not the guarantee.
 
 The reason is that teardown is missing exactly when you need it. On 2026-09-10 a
 live run against the bench U64E was SIGKILLed about 30 s in.
-`tests/test_ultimate64_transport_live.py` leaves the device at 1 MHz in the
-teardown of its module-scoped `transport` fixture — the statements after its
-`yield t` — and a SIGKILL runs none of it. The device had been flashed to defaults minutes
-earlier, so the residue was unambiguous — `U64 Specific Settings / CPU Speed`
+`tests/test_ultimate64_transport_live.py` then put the device back at 1 MHz
+only in its fixture teardown, and a SIGKILL runs none of it. The device had been
+flashed to defaults minutes earlier, so the residue was unambiguous — `U64 Specific Settings / CPU Speed`
 read `' 8'` against a default of `' 1'` — and nothing in the harness noticed or
 told anyone ([#276](https://github.com/JC-000/c64-test-harness/issues/276); the
 measurement is a per-item `current`-vs-`default` comparison over 201 items on
 the U64E, 2026-09-10, and the attribution to that window is strong but
 circumstantial). An 8× device does not
 fail a test. It produces plausible, wrong timing numbers for every later run on
-a bench several projects share. That particular fixture is weaker than a
-`finally`, too: its teardown is a bare post-`yield` sequence with no
-`try`/`finally`, so an exception arriving at the `yield` skips the restore, the
-`close()` and the `lock.release()` alike.
+a bench several projects share. That module now reconciles at entry through its
+`speed_baseline` fixture.
 
 `finally` covers exceptions and normal exit. It does not cover SIGKILL, a host
 crash, or a worker reaped by a parallel launcher — which is the shape that
@@ -605,8 +602,8 @@ any live module that writes device config and never skips on
 ([#268](https://github.com/JC-000/c64-test-harness/issues/268)). Two
 harness-driven config writes are not the tests' and are **not** gated on it:
 the manager's generation-resolved entry baseline reset
-([#285](https://github.com/JC-000/c64-test-harness/pull/285)) runs on a U64E
-whenever a lane acquires the device through `create_manager`, whether or not
+([#285](https://github.com/JC-000/c64-test-harness/pull/285)) runs on either
+line (`ultimate` and `cbm`) whenever a lane acquires the device through `create_manager`, whether or not
 `U64_ALLOW_MUTATE` is set — opt out with `U64_BASELINE_ON_ENTRY=0`; and the
 `/Temp` hygiene pass enables FTP File Service on a leak-prone device after a
 failed pass (#263, owner-approved). A live test that calls

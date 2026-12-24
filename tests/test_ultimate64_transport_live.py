@@ -16,9 +16,10 @@ reconciles the device when it starts, through the merged entry-baseline
 mechanism: ``resolve_baseline_on_entry`` for the device's generation, then
 ``apply_factory_baseline`` -- on by default for the Ultimate line and the
 C64 Ultimate, as in the manager (#533, #675), off when
-``U64_BASELINE_ON_ENTRY=0``.  An unidentified device is never reset, not even
-when ``U64_BASELINE_ON_ENTRY=1`` asks.  It then sets 1 MHz, the one item
-these tests own, on every generation.  At exit it writes ``CPU Speed`` and ``Turbo
+``U64_BASELINE_ON_ENTRY=0``.  The one deliberate difference from the manager:
+a generation it does not default on (``unknown``, or one it does not list) is
+never reset here, not even when ``U64_BASELINE_ON_ENTRY=1`` asks.  It then
+sets 1 MHz, the one item these tests own, on every generation.  At exit it writes ``CPU Speed`` and ``Turbo
 Control`` back to the ``default`` each reported at entry (#360: ``set_speed(1)``
 alone left ``CPU Speed`` behind); that restore and the
 ``DeviceLock`` release are attempted on every path a live process survives
@@ -111,13 +112,15 @@ def _raise_teardown_failures(what, failures):
 def _locked_transport(host, password):
     """Lock, construct, yield; then close and release -- the lock last, always.
 
+    Under a lock shell the lock is the shell's and is joined, not queued for.
+
     The ``try`` opens immediately after the lock is taken, so a constructor
     that raises, an exception arriving at the ``yield`` (``throw``,
     ``GeneratorExit``) and a raising ``close()`` all still release it.  A
     failed ``close()`` is raised after the release when nothing else is
     already propagating.
     """
-    lock = DeviceLock(host)
+    lock = DeviceLock(host, allow_nested=True)  # join a lock shell (#661)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {host}")
     t = None
@@ -139,10 +142,10 @@ def _reconcile_on_entry(client):
 
     ``resolve_baseline_on_entry`` decides exactly as the manager's acquire
     does -- the generation default, overridden by ``U64_BASELINE_ON_ENTRY``
-    -- and ``apply_factory_baseline`` performs it (#675).  One difference: a
-    generation the manager does not default on (``unknown``, or one it does
-    not list) is never reset here, not even when the override asks, because
-    this fixture calls ``apply_factory_baseline`` by hand and must not arm a
+    -- and ``apply_factory_baseline`` performs it (#675).  The one deliberate
+    difference from the manager: a generation it does not default on
+    (``unknown``, or one it does not list) is never reset here, not even when
+    the override asks, because this fixture calls ``apply_factory_baseline`` by hand and must not arm a
     reset on a device it failed to identify.  The set of generations is the
     manager's own (``baseline_default_for_generation``).
     """
@@ -160,7 +163,7 @@ def _reconcile_on_entry(client):
     if not baseline_default_for_generation(generation):
         _log.warning(
             "entry baseline REFUSED on %s (generation=%s) although %s: this "
-            "module never resets an unidentified device at entry",
+            "module never resets a generation the manager does not default on",
             _HOST, generation, why,
         )
         return None

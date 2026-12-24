@@ -84,13 +84,19 @@ def _fixture_body(module, name: str):
 
 
 class _FakeLock:
-    def __init__(self, journal: list, host: str) -> None:
+    def __init__(
+        self, journal: list, host: str, *, allow_nested: bool = False,
+        outer_claim: bool = False,
+    ) -> None:
         self.journal = journal
+        # A lock shell already holds the device: only an ``allow_nested``
+        # acquirer joins it (#661); a plain one queues behind its own parent.
+        self.blocked = outer_claim and not allow_nested
         journal.append(("lock", host))
 
     def acquire(self, timeout=None, **_kw) -> bool:
         self.journal.append("acquire")
-        return True
+        return not self.blocked
 
     def release(self) -> None:
         self.journal.append("release")
@@ -172,6 +178,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         journal=journal,
         transport=_FakeTransport(journal),
         construct_error=None,
+        outer_claim=False,
         generators=[],
     )
 
@@ -191,7 +198,9 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                 entry["current"] = entry["default"]
         return SimpleNamespace(summary=lambda: "fake", drifted_items=lambda: [])
 
-    module.DeviceLock = lambda host, **_kw: _FakeLock(journal, host)
+    module.DeviceLock = lambda host, **kw: _FakeLock(
+        journal, host, outer_claim=state.outer_claim, **kw
+    )
     module.Ultimate64Transport = make_transport
     module.apply_factory_baseline = fake_baseline
     module._HOST = "device-under-test"
@@ -218,6 +227,14 @@ _RESTORE = [
 class TestTransportFixture:
     def _gen(self, probe):
         return _fixture_body(probe.module, "transport")()
+
+    def test_it_joins_a_lock_shell_that_already_holds_the_device(self, probe) -> None:
+        probe.outer_claim = True
+        try:
+            got = next(self._gen(probe))
+        except pytest.skip.Exception as exc:
+            pytest.fail(f"queued behind the outer holder: {exc}")
+        assert got is probe.transport
 
     def test_normal_exit_closes_and_releases_the_lock_last(self, probe) -> None:
         gen = self._gen(probe)
@@ -301,13 +318,21 @@ class TestSpeedFixture:
     @pytest.mark.parametrize("env", [None, "1"])
     @pytest.mark.parametrize("generation", ["unknown", None, "a-future-line"])
     def test_an_unidentified_device_is_never_reset_at_entry(
-        self, probe, monkeypatch, generation, env
+        self, probe, monkeypatch, caplog, generation, env
     ) -> None:
         if env is not None:
             monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, env)
         probe.transport.client = _FakeClient(generation, probe.journal)
-        next(self._gen(probe))
+        with caplog.at_level(logging.INFO):
+            next(self._gen(probe))
         assert probe.journal == [("set_speed", 1)]
+        if env == "1":  # asked for and refused: a WARNING naming the grade
+            graded = generation if isinstance(generation, str) else "unknown"
+            refused = [
+                r for r in caplog.records if "REFUSED" in r.getMessage()
+            ]
+            assert [r.levelno for r in refused] == [logging.WARNING]
+            assert f"generation={graded}" in refused[0].getMessage()
 
     @pytest.mark.parametrize("env", [None, "1"])
     def test_an_unreadable_generation_is_never_reset_at_entry(
