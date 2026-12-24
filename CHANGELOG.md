@@ -25,6 +25,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`tests/test_ultimate64_transport_live.py` now resets a `cbm`-graded device (official C64 Ultimate 1.x firmware) at entry, as the manager does (#675).**
+  - *What changed:* its `speed_baseline` fixture reset only a device graded `ultimate`. It now follows the manager's per-generation default, so `cbm` is reset too. `U64_BASELINE_ON_ENTRY=0` still opts out; an unidentified device is still never reset by this module. Not yet run on official 1.x firmware.
+  - *Who is affected:* anyone running that live module with `U64_ALLOW_MUTATE=1` against official 1.x firmware.
+  - *What to do:* set `U64_BASELINE_ON_ENTRY=0` to keep the device's config.
 - **Recorded build identifiers in data strings and messages were replaced by the labels from `docs/u64_recovery.md` (#645).** The baseline records' `firmware=` text (the version word that selects a record is unchanged), a few firmware-flash and Remote Menu messages and notes now say "build C", "build D", "bench build E" or "tag 1.1.0" instead of a git hash. Test constants and the recorded Remote Menu screens use same-length placeholders. No selection or comparison behaviour changed. *Who is affected:* callers that compare the baseline records' `firmware=` text, their notes or the changed messages. *What to do:* match the version word (`firmware.split()[0]`) or select a record with `recorded_set_for` (`backends/ultimate64_baseline.py`).
 - **`REUExtractUnstableError` message no longer says the U64 zeroes `$0801/$0802` 2-5 s after the banner (#664).** The advice (reset, wait for the new `READY.`, settle about 5 s) is unchanged; it is now given as a conservative margin.
 - **`scripts/setup-dev-env.sh` targets Ubuntu 26.04 LTS and prefers the distro's `python3` on Linux (#512).**

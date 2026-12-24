@@ -15,21 +15,18 @@ request the module-scoped ``speed_baseline`` fixture.
 reconciles the device when it starts, through the merged entry-baseline
 mechanism: ``resolve_baseline_on_entry`` for the device's generation, then
 ``apply_factory_baseline`` -- on by default for the Ultimate line and the
-C64 Ultimate (#533), off for a device that cannot be identified.  This
-module is stricter than the manager in one respect: it **never** resets a
-device that is not graded ``ultimate``, not even when
-``U64_BASELINE_ON_ENTRY=1`` asks, because ``apply_factory_baseline`` has no
-generation gate of its own.  It then sets 1 MHz, the one item these tests
-own, on every generation.  At exit it writes ``CPU Speed`` and ``Turbo
+C64 Ultimate, as in the manager (#533, #675), off when
+``U64_BASELINE_ON_ENTRY=0``.  An unidentified device is never reset, not even
+when ``U64_BASELINE_ON_ENTRY=1`` asks.  It then sets 1 MHz, the one item
+these tests own, on every generation.  At exit it writes ``CPU Speed`` and ``Turbo
 Control`` back to the ``default`` each reported at entry (#360: ``set_speed(1)``
 alone left ``CPU Speed`` behind); that restore and the
 ``DeviceLock`` release are attempted on every path a live process survives
 -- an exception at the ``yield``, a raising ``close()``, a raising
 constructor -- and a restore that fails is raised, not swallowed.  Neither
-runs on SIGKILL: a lane through the manager has its next entry reset clear
-what a killed run left (both lines default on, #533), but **this fixture
-refuses to reset a device not graded** ``ultimate`` (the difference from the
-manager is tracked in #675), so after an abnormal exit on such a device
+runs on SIGKILL: the next entry reset (this fixture's, or a lane's through
+the manager) clears what a killed run left.  Where that reset is off (opted
+out, or an unidentified device), after an abnormal exit
 read ``U64 Specific Settings`` / ``Turbo Control`` and ``CPU Speed`` with
 ``get_config_item`` (``current`` against ``default``; bodyless GETs) before
 trusting a timing measurement.  Pinned offline by
@@ -52,7 +49,10 @@ import pytest
 from c64_test_harness import apply_factory_baseline
 from c64_test_harness.backends.device_lock import DeviceLock
 from c64_test_harness.backends.ultimate64 import Ultimate64Transport
-from c64_test_harness.backends.ultimate64_baseline import resolve_baseline_on_entry
+from c64_test_harness.backends.ultimate64_baseline import (
+    baseline_default_for_generation,
+    resolve_baseline_on_entry,
+)
 from c64_test_harness.backends.ultimate64_helpers import (
     CAT_U64_SPECIFIC,
     get_turbo_mhz,
@@ -138,13 +138,13 @@ def _reconcile_on_entry(client):
     """Entry-time reconciliation through the merged mechanism (#276, #285).
 
     ``resolve_baseline_on_entry`` decides exactly as the manager's acquire
-    does -- the generation default (on for ``ultimate`` and ``cbm``),
-    overridden by ``U64_BASELINE_ON_ENTRY`` -- and ``apply_factory_baseline``
-    performs it.  One refusal the manager does not make: a device not graded
-    ``ultimate`` is never reset here, even when the default or the override
-    asks, because ``apply_factory_baseline`` itself has no generation gate and
-    this fixture keeps its original ``ultimate``-only reset; whether it
-    should follow the manager is #675.
+    does -- the generation default, overridden by ``U64_BASELINE_ON_ENTRY``
+    -- and ``apply_factory_baseline`` performs it (#675).  One difference: a
+    generation the manager does not default on (``unknown``, or one it does
+    not list) is never reset here, not even when the override asks, because
+    this fixture calls ``apply_factory_baseline`` by hand and must not arm a
+    reset on a device it failed to identify.  The set of generations is the
+    manager's own (``baseline_default_for_generation``).
     """
     try:
         generation = client.capabilities.generation
@@ -154,21 +154,15 @@ def _reconcile_on_entry(client):
     if not isinstance(generation, str):
         generation = "unknown"
     enabled, why = resolve_baseline_on_entry(generation)
-    if generation != "ultimate":
-        if enabled:
-            _log.warning(
-                "entry baseline REFUSED on %s (generation=%s) although %s: this "
-                "module never resets a device not graded 'ultimate' at entry",
-                _HOST, generation, why,
-            )
-        else:
-            _log.info(
-                "entry baseline skipped on %s (generation=%s): %s",
-                _HOST, generation, why,
-            )
-        return None
     if not enabled:
         _log.info("entry baseline skipped on %s (generation=%s): %s", _HOST, generation, why)
+        return None
+    if not baseline_default_for_generation(generation):
+        _log.warning(
+            "entry baseline REFUSED on %s (generation=%s) although %s: this "
+            "module never resets an unidentified device at entry",
+            _HOST, generation, why,
+        )
         return None
     report = apply_factory_baseline(client)
     _log.info("entry baseline ran on %s (%s): %s", _HOST, why, report.summary())
@@ -185,10 +179,10 @@ def _speed_item_defaults(client):
     """``{item: default}`` for :data:`_SPEED_ITEMS`, read at entry (#360).
 
     Bodyless GETs.  An item whose ``current`` already differs from its
-    ``default`` is logged at WARNING -- on a C64 Ultimate, where the entry
-    reset never runs, that is a predecessor's residue this module is about
-    to clear.  A map with no usable ``default`` raises: the exit restore
-    could not honour ``current == default``, so the tests do not start.
+    ``default`` is logged at WARNING -- where the entry reset did not run,
+    that is a predecessor's residue this module is about to clear.  A map
+    with no usable ``default`` raises: the exit restore could not honour
+    ``current == default``, so the tests do not start.
     """
     defaults = {}
     for item in _SPEED_ITEMS:
@@ -215,8 +209,8 @@ def _speed_session(t):
     ``set_speed(1)`` writes only ``Turbo Control = Off`` and leaves the
     ``CPU Speed`` the tests set behind (#360), so the exit writes each of
     :data:`_SPEED_ITEMS` back to the ``default`` read at entry -- not the
-    entry ``current``, which on a C64 Ultimate may be a killed run's
-    residue.
+    entry ``current``, which may be a killed run's residue where the entry
+    reset did not run.
 
     The exit is :func:`restore_speed_defaults` with ``defaults=`` the entry
     read (#370): the entry read stays, so a missing default refuses the tests
