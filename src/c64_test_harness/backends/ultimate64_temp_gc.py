@@ -521,6 +521,29 @@ class TempLedger:
             self.armed_pending = self.in_flight_armed > 0
             self.generation += 1
 
+    def power_cycled(self) -> None:
+        """A power cycle was observed: read as a new process would read it.
+
+        ``/Temp`` is a RAM disk, so nothing counted before is still there, and
+        FTP File Service is whatever flash holds, so the one enable attempt and
+        any block are forgotten. The next attachment is preceded by a sweep
+        (:meth:`handover_sweep_due`). Reservations still in flight stay
+        counted: they may arrive after the restart.
+        """
+        with self.lock:
+            self.pending = self.in_flight
+            self.armed_pending = self.in_flight_armed > 0
+            self.blocked = None
+            self.ftp_enable_attempted = False
+            self.swept_epoch = None
+            self.generation += 1
+
+    def restart_unconfirmed(self) -> None:
+        """The device may or may not have restarted: keep every count and
+        block, and require a sweep before the next attachment."""
+        with self.lock:
+            self.swept_epoch = None
+
     def begin_reservation(self, count: int, *, armed: bool) -> None:
         """Note *count* counted attachments whose request has not returned."""
         with self.lock:

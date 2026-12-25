@@ -137,6 +137,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .ultimate64_client import (
+    Ultimate64AuthError,
     Ultimate64Client,
     Ultimate64Error,
     Ultimate64TimeoutError,
@@ -147,6 +148,7 @@ from .ultimate64_temp_gc import lock_held_for, lock_shell_refusal
 __all__ = [
     "DISMISSABLE_MESSAGES",
     "POWER_CYCLE_ITEMS",
+    "PowerCycleAuthError",
     "PowerCycleError",
     "PowerCycleHighlightError",
     "PowerCycleIdentityError",
@@ -461,11 +463,17 @@ class PowerCycleHighlightError(PowerCycleError, RemoteMenuUnexpectedScreenError)
 
 class PowerCycleNotProvenError(PowerCycleError, RemoteMenuVerifyError):
     """The ENTER was sent and REST was not seen to stop answering, so nothing
-    shows that the device restarted. It was not resent."""
+    shows that the device restarted. It may have restarted unseen: read its RAM
+    config again rather than assume it was kept. It was not resent."""
 
 
 class PowerCycleNoReturnError(PowerCycleError, RemoteMenuVerifyError):
     """REST stopped answering after the ENTER and did not answer again in time."""
+
+
+class PowerCycleAuthError(PowerCycleError, RemoteMenuVerifyError):
+    """After the outage the device answers HTTP 401 or 403: it is back and
+    refuses this client's password."""
 
 
 class PowerCycleIdentityError(PowerCycleError, RemoteMenuVerifyError):
@@ -1874,8 +1882,10 @@ class Ultimate64RemoteMenu:
                     enter_sent=True)
 
     # -- power cycle (the public call is power_cycle_via_menu) ---------------
-    def _press_power_cycle(self, sess: _Session, once: _Once) -> str:
-        """On *sess*, send the one ENTER on Power Cycle; return the category."""
+    def _press_power_cycle(self, sess: _Session, once: _Once, *,
+                           dry_run: bool) -> str:
+        """On *sess*, read the highlight on Power Cycle and send the one ENTER
+        (none on a dry run); return the category."""
         allowed = dict(POWER_CYCLE_ITEMS)
         cats = _labels(self._open_tasks(sess, "power cycle"))
         present = [c for c in cats if c in allowed]
@@ -1914,7 +1924,8 @@ class Ultimate64RemoteMenu:
             raise PowerCycleHighlightError(
                 f"just before the ENTER the highlight on {self.host} reads {marked!r}, "
                 f"not {item!r}; nothing was sent", screen=view.rows)
-        once.enter(sess, f"task {category} > {item}", self.host)
+        if not dry_run:
+            once.enter(sess, f"task {category} > {item}", self.host)
         return category
 
     # -- public: ESP32 module flash --------------------------------------------
@@ -2182,12 +2193,19 @@ def _labels(menu: MenuBox) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class PowerCycleResult:
-    """A power cycle that was observed and came back as the same device."""
+    """A REST outage after the ENTER, then an answer with the same
+    ``unique_id``; or, on a dry run, the item found and read back.
+
+    The outage is what is observed, not the power cycle itself (two slow polls
+    on a loaded device would look the same). A config value set in RAM and
+    read back changed is the stronger proof.
+    """
 
     unique_id: str
     category: str           #: the task category the item was found in
-    outage_seconds: float   #: first unanswered poll to the first answer
-    info: dict              #: ``GET /v1/info`` after the restart
+    outage_seconds: float   #: first unanswered poll to the first answer; 0.0 on a dry run
+    info: dict              #: ``GET /v1/info`` after the restart (before, on a dry run)
+    dry_run: bool = False   #: the highlight read Power Cycle and nothing was pressed
 
 
 #: Unanswered polls in a row that count as "REST stopped answering"; one
@@ -2212,6 +2230,7 @@ def power_cycle_via_menu(
     poll_interval: float = 0.5,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    dry_run: bool = False,
 ) -> PowerCycleResult:
     """Power cycle the device with its Remote Menu's "Power Cycle" task item.
 
@@ -2226,6 +2245,17 @@ def power_cycle_via_menu(
     :class:`PowerCycleItemNotFoundError`). Only the pairs in
     :data:`POWER_CYCLE_ITEMS` are ever pressed, after the highlight is read
     back on the item, with one ENTER that is never resent.
+
+    With ``dry_run=True`` everything up to and including the last highlight
+    read-back is done, **no ENTER is sent**, the session (and with it the
+    menu) is closed, and the result has ``dry_run=True``. It raises what a
+    real call would raise up to that point.
+
+    After a cycle *client* is re-graded from the new ``GET /v1/info``
+    (:meth:`~c64_test_harness.backends.ultimate64_client.Ultimate64Client.regrade_after_power_cycle`);
+    after any failure once the ENTER may have gone, it is treated as
+    leak-prone until a probe answers. **Build new** client objects for any
+    other one of the same device.
 
     The call returns only after REST was seen to stop answering and then
     answered again with the ``unique_id`` it had before. REST answering does
@@ -2244,12 +2274,14 @@ def power_cycle_via_menu(
     :param outage_timeout: seconds after the ENTER within which REST must stop
         answering.
     :param poll_interval: seconds between polls.
+    :param dry_run: find and read back the item, press nothing.
     :raises RemoteMenuLockError: no ``DeviceLock``; nothing was contacted.
     :raises ValueError: *menu* is for another host; nothing was contacted.
     :raises PowerCycleItemNotFoundError: the menu has no such item.
     :raises PowerCycleHighlightError: the highlight did not read Power Cycle.
     :raises PowerCycleNotProvenError: no outage observed.
     :raises PowerCycleNoReturnError: no answer within *timeout*.
+    :raises PowerCycleAuthError: HTTP 401/403 after the outage.
     :raises PowerCycleIdentityError: no ``unique_id``, or another one.
     :raises Ultimate64Error: the first ``GET /v1/info`` failed, or the menu
         could not be used (the other Remote Menu errors).
@@ -2261,7 +2293,8 @@ def power_cycle_via_menu(
             f"menu is for {menu.host!r} and client for {client.host!r}; the device "
             "pressed and the device watched must be the same address")
     menu._require_lock("power cycle")
-    uid = _info_unique_id(client.get_info())
+    before = client.get_info()
+    uid = _info_unique_id(before)
     if uid is None:
         raise PowerCycleIdentityError(
             f"{client.host} reports no unique_id, so it could not be recognised after "
@@ -2275,54 +2308,73 @@ def power_cycle_via_menu(
         finally:
             client.timeout = original
 
-    once = _Once()
-    sess = menu._open("power cycle")
-    try:
+    def press_and_wait() -> PowerCycleResult:
+        sess = menu._open("power cycle")
         try:
-            category = menu._press_power_cycle(sess, once)
-        except Ultimate64RemoteMenuError as exc:
-            exc.enter_sent = once.sent
-            raise
-        # The session stays open while the device acts on the key.
-        deadline = clock() + outage_timeout
-        unanswered = 0
-        down_since = 0.0
-        while unanswered < _POWER_CYCLE_DOWN_POLLS:
-            if clock() >= deadline:
-                raise PowerCycleNotProvenError(
-                    f"ENTER sent once on {client.host}, but REST was not seen to stop "
-                    f"answering within {outage_timeout:.0f} s: the power cycle is not "
-                    "proven. Not resent.", enter_sent=True)
-            sleep(poll_interval)
-            started = clock()
             try:
-                poll()
-            except (Ultimate64TimeoutError, OSError):
-                if unanswered == 0:
-                    down_since = started
-                unanswered += 1
-            except Ultimate64Error:
-                unanswered = 0  # an HTTP answer: something is still up
-            else:
-                unanswered = 0
-    finally:
-        sess.close()
+                category = menu._press_power_cycle(sess, once, dry_run=dry_run)
+            except Ultimate64RemoteMenuError as exc:
+                exc.enter_sent = once.sent
+                raise
+            if dry_run:
+                return PowerCycleResult(uid, category, 0.0, before, dry_run=True)
+            # The session stays open while the device acts on the key.
+            deadline = clock() + outage_timeout
+            unanswered = 0
+            down_since = 0.0
+            while unanswered < _POWER_CYCLE_DOWN_POLLS:
+                if clock() >= deadline:
+                    raise PowerCycleNotProvenError(
+                        f"ENTER sent once on {client.host}, but REST was not seen to stop "
+                        f"answering within {outage_timeout:.0f} s: the power cycle is not "
+                        "proven. Not resent.", enter_sent=True)
+                sleep(poll_interval)
+                started = clock()
+                try:
+                    poll()
+                except (Ultimate64TimeoutError, OSError):
+                    if unanswered == 0:
+                        down_since = started
+                    unanswered += 1
+                except Ultimate64Error:
+                    unanswered = 0  # an HTTP answer: something is still up
+                else:
+                    unanswered = 0
+        finally:
+            sess.close()
 
-    deadline = clock() + timeout
-    while True:
-        sleep(poll_interval)
-        try:
-            info = poll()
-            break
-        except (Ultimate64Error, OSError) as exc:
-            if clock() >= deadline:
-                raise PowerCycleNoReturnError(
-                    f"{client.host} stopped answering after Power Cycle and did not "
-                    f"answer again within {timeout:.0f} s (last error: {exc!r})",
-                    enter_sent=True) from exc
-    after = _info_unique_id(info)
-    if after != uid:
-        raise PowerCycleIdentityError(
-            f"after Power Cycle {client.host} answers with unique_id {after!r}, not "
-            f"{uid!r}", enter_sent=True)
-    return PowerCycleResult(uid, category, clock() - down_since, info)
+        deadline = clock() + timeout
+        while True:
+            sleep(poll_interval)
+            try:
+                info = poll()
+                break
+            except Ultimate64AuthError as exc:
+                raise PowerCycleAuthError(
+                    f"{client.host} answered after Power Cycle but refused the request "
+                    f"({exc}): flash may hold a different Network Password than this "
+                    "client's", enter_sent=True) from exc
+            except (Ultimate64Error, OSError) as exc:
+                if clock() >= deadline:
+                    raise PowerCycleNoReturnError(
+                        f"{client.host} stopped answering after Power Cycle and did not "
+                        f"answer again within {timeout:.0f} s (last error: {exc!r}). It may be "
+                        "back on another address (WiFi/ethernet, DHCP)",
+                        enter_sent=True) from exc
+        after = _info_unique_id(info)
+        if after != uid:
+            raise PowerCycleIdentityError(
+                f"after Power Cycle {client.host} answers with unique_id {after!r}, not "
+                f"{uid!r}", enter_sent=True)
+        return PowerCycleResult(uid, category, clock() - down_since, info)
+
+    once = _Once()
+    try:
+        result = press_and_wait()
+    except BaseException:
+        if once.sent:  # the device may have restarted
+            client.regrade_after_power_cycle(None)
+        raise
+    if not dry_run:
+        client.regrade_after_power_cycle(result.info)
+    return result

@@ -240,6 +240,7 @@ from .backends.ultimate64_firmware_flash import (
     read_wifi_ident,
 )
 from .backends.ultimate64_remote_menu import (
+    PowerCycleAuthError,
     PowerCycleError,
     PowerCycleHighlightError,
     PowerCycleIdentityError,
@@ -874,6 +875,7 @@ __all__ = [
     "WifiIdentUnreadableError",
     "WifiLinkTimeoutError",
     # Telnet Remote Menu driver: WiFi row, Run Update, task menu (#543, #566)
+    "PowerCycleAuthError",
     "PowerCycleError",
     "PowerCycleHighlightError",
     "PowerCycleIdentityError",

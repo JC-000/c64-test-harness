@@ -150,6 +150,7 @@ from .ultimate64_client import (
     Ultimate64ProtocolError,
     _config_values_match,
 )
+from .ultimate64_remote_menu import PowerCycleIdentityError
 
 _log = logging.getLogger(__name__)
 
@@ -691,8 +692,9 @@ def save_time_zone_to_flash(
         )
     if restart_from_flash is None or not callable(restart_from_flash):
         raise TimeZoneSaveRefusedError(
-            "restart_from_flash is required: the harness has no restart of its "
-            "own, and the save is only safe when RAM equals flash by construction"
+            "restart_from_flash is required: this function does not choose a "
+            "restart (power_cycle_via_menu is one, on a device that has the menu "
+            "item), and the save is only safe when RAM equals flash by construction"
         )
     c = _BodylessVerbs(client)
     _, values = _zone_values(c)  # type: ignore[arg-type]
@@ -755,6 +757,12 @@ def save_time_zone_to_flash(
     def restart() -> None:
         try:
             restart_from_flash()  # type: ignore[misc]
+        except PowerCycleIdentityError as e:
+            raise fail(
+                TimeZoneDeviceChangedError,
+                f"the restart step found another device, or none that can be "
+                f"identified ({e}). Nothing further was sent to it",
+            ) from e
         except Exception as e:
             raise fail(TimeZoneSaveError, f"the restart step failed: {e!r}") from e
         wait()

@@ -23,6 +23,7 @@ from c64_test_harness.backends.ultimate64_client import (
     Ultimate64Client,
     Ultimate64ConfigVerifyError,
 )
+from c64_test_harness.backends.ultimate64_remote_menu import PowerCycleIdentityError
 from c64_test_harness.backends.ultimate64_time import (
     RECOMMENDED_UTC_TIME_ZONE,
     TIME_ZONE_CATEGORY as NET,
@@ -481,6 +482,22 @@ def test_save_refused_when_another_device_answers_after_the_first_restart(locked
 
 
 # ------------------------------------------------------------- guarded save: restart proof
+@pytest.mark.parametrize("failing_restart", [1, 2], ids=["before-save", "after-save"])
+def test_an_identity_error_from_the_restart_step_writes_nothing_more(locked, failing_restart):
+    """The restart step found another device at the address (#639)."""
+    dev = _FakeDevice()
+
+    def restart():
+        dev.restart()
+        if dev.restarts == failing_restart:
+            raise PowerCycleIdentityError("another unique_id", enter_sent=True)
+
+    with pytest.raises(TimeZoneDeviceChangedError) as e:
+        _save(dev, restart_from_flash=restart)
+    assert e.value.save_issued is (failing_restart == 2)
+    assert dev.events[-1] == "restart", "something was sent to the other device"
+
+
 def test_noop_restart_is_refused_and_ram_drift_is_not_persisted(locked):
     dev = _FakeDevice()
     dev.items[NET]["FTP File Service"]["current"] = "Disabled"  # RAM-only drift

@@ -54,7 +54,7 @@ Each call opens its own connections and closes them before it returns.
 | `run_update(path, *, dry_run=False, confirm_device_powers_off=False, verify_timeout=60.0)` | One state-changing ENTER (none on a dry run) | Returns `RunUpdateResult`. |
 | `task_categories()`, `task_items(category)` | F5 (F1 on the framed layout), cursor keys | Read the task menu and a category's submenu; choose nothing. |
 | `run_task(category, item, *, dry_run=False, settle_timeout=10.0, verify_timeout=15.0)` | F5/F1, cursor keys, one state-changing ENTER (none on a dry run) | Returns `TaskRunResult`. Only categories in `TASK_CATEGORIES` (Printer) are opened. |
-| `power_cycle_via_menu(client, *, menu=None, timeout=180.0, outage_timeout=30.0, poll_interval=0.5, sleep=..., clock=...)` | F5/F1, cursor keys, one ENTER on "Power Cycle" only | A function, not a method. Returns `PowerCycleResult`. See [Power cycle](#power-cycle-639). |
+| `power_cycle_via_menu(client, *, menu=None, timeout=180.0, outage_timeout=30.0, poll_interval=0.5, sleep=..., clock=..., dry_run=False)` | F5/F1, cursor keys, one ENTER on "Power Cycle" only (none on a dry run) | A function, not a method. Returns `PowerCycleResult`. See [Power cycle](#power-cycle-639). |
 
 ### What the driver will and will not send
 
@@ -137,12 +137,26 @@ flash again, and whatever was running ends. Nothing is written to flash.
   reads anything but Power Cycle at the last look
   (`PowerCycleHighlightError`). On official 1.2.1 a bench telnet driver could
   not read the highlight back below Power OFF (#639); if this driver cannot
-  either, it refuses and the device is not restarted.
+  either, it refuses and the device is not restarted. `dry_run=True` runs
+  everything up to and including that last read-back, sends no ENTER and
+  closes the session, so it answers the question without pressing anything.
 - **After the one ENTER.** REST must stop answering (two polls in a row,
   within `outage_timeout`, else `PowerCycleNotProvenError`), answer again
   within `timeout` (else `PowerCycleNoReturnError`), and report the same
-  `unique_id` (else `PowerCycleIdentityError`). All have `enter_sent=True`;
-  do not simply repeat the call.
+  `unique_id` (else `PowerCycleIdentityError`). HTTP 401 or 403 after the
+  outage stops at once with `PowerCycleAuthError`: flash may hold a different
+  Network Password. All have `enter_sent=True`; do not simply repeat the call.
+  After `PowerCycleNotProvenError` the device may still have restarted unseen,
+  so read its RAM config again.
+- **What is proven.** A REST outage and the same id, not the power cycle
+  itself. A config value set in RAM and read back changed is the stronger
+  proof.
+- **The client afterwards.** The restart can boot other firmware (a volatile
+  image gives way to the flashed one), so the helper re-grades the client it
+  was given and clears its cached lists and `/Temp` accounting; after a
+  failure once the ENTER may have gone, the client is treated as leak-prone
+  until a probe answers. Build new objects for every other client of the
+  device.
 
 REST answering again does not mean every other service is up. This driver's
 own telnet navigation of the item has been exercised against a fake only.
