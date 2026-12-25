@@ -118,11 +118,36 @@ def test_one_attempt_means_no_retry() -> None:
     assert error is not None
 
 
-@pytest.mark.parametrize("kwargs", [{"attempts": 0}, {"retry_delay": -1.0}])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"attempts": 0},
+        {"attempts": True},
+        {"attempts": 2.5},
+        {"attempts": "3"},
+        {"retry_delay": -1.0},
+        {"retry_delay": float("nan")},
+        {"retry_delay": float("inf")},
+        {"retry_delay": True},
+        {"retry_delay": "2"},
+    ],
+)
 def test_bad_retry_arguments_are_refused_before_any_request(kwargs) -> None:
     client = Ultimate64Client("h")
-    urlopen = MagicMock()
-    with patch("urllib.request.urlopen", urlopen):
+    urlopen = MagicMock(side_effect=[_fail(404, _RESOLVE_BODY), _ok()])
+    with patch("urllib.request.urlopen", urlopen), patch(
+        f"{_MODULE}._stream_retry_sleep"
+    ):
         with pytest.raises(ValueError):
             client.stream_video_start(_DEST, **kwargs)
+    urlopen.assert_not_called()
+
+
+@pytest.mark.parametrize("destination", ["", None])
+def test_empty_destination_is_refused_before_any_request(destination) -> None:
+    client = Ultimate64Client("h")
+    urlopen = MagicMock(side_effect=[_ok()])
+    with patch("urllib.request.urlopen", urlopen):
+        with pytest.raises(ValueError):
+            client.stream_video_start(destination)
     urlopen.assert_not_called()

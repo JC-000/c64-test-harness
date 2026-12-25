@@ -28,7 +28,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 - **Stream starts retry the firmware's "Network Host Resolve Error" (#693).**
   - *What changed:* `Ultimate64Client.stream_video_start`, `stream_audio_start` and `stream_debug_start` now send up to 3 requests, 2.0 s apart, when the answer is HTTP 404 with that text, and log a WARNING per retry. After the last one the same `Ultimate64Error` is raised. Any other status or body raises at once, as before. New keyword-only `attempts` and `retry_delay`.
   - *Who is affected:* callers of those methods and of what uses them (`read_framebuffer`, the audio capture helpers): a destination the firmware cannot resolve now takes at least 4 s longer to fail.
-  - *What to do:* nothing; pass `attempts=1` for the old behaviour.
+  - *What to do:* nothing. The three client methods take `attempts=1` for the old behaviour; `read_framebuffer` and the audio capture helpers do not take it.
 - **`tests/test_ultimate64_transport_live.py` now resets a `cbm`-graded device (official C64 Ultimate 1.x firmware) at entry, as the manager does (#675).**
   - *What changed:* its `speed_baseline` fixture reset only a device graded `ultimate`. It now follows the manager's per-generation default, so `cbm` is reset too. `U64_BASELINE_ON_ENTRY=0` still opts out; an unidentified device is still never reset by this module. Not yet run on official 1.x firmware.
   - *Who is affected:* anyone running that live module with `U64_ALLOW_MUTATE=1` against official 1.x firmware.

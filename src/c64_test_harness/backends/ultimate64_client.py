@@ -22,6 +22,8 @@ from .._address import refuse_bool_address
 import http.client
 import json
 import logging
+import math
+import numbers
 import re
 import socket
 import threading
@@ -93,8 +95,10 @@ _IDENTITY_SEEN_WARNED: set[str] = set()
 _IDENTITY_SEEN_GUARD = threading.Lock()
 
 
-# The firmware's 404 text when its ARP lookup for a stream destination finds
-# no entry in time (upstream master, data_streamer.cc startStream) (#693).
+# The firmware's 404 text for two failures (upstream master, data_streamer.cc
+# startStream): the host-name lookup failed, or no ARP entry for the
+# destination appeared within about 1 s. A mistyped host name is therefore
+# retried too (#693).
 _STREAM_RESOLVE_ERROR = "Network Host Resolve Error"
 _STREAM_START_ATTEMPTS = 3
 _STREAM_START_RETRY_DELAY = 2.0
@@ -2647,10 +2651,21 @@ class Ultimate64Client:
         """
         if not isinstance(destination, str) or not destination:
             raise ValueError("destination must be a non-empty string")
-        if attempts < 1:
-            raise ValueError("attempts must be at least 1")
-        if retry_delay < 0:
-            raise ValueError("retry_delay must not be negative")
+        if (
+            isinstance(attempts, bool)
+            or not isinstance(attempts, int)
+            or attempts < 1
+        ):
+            raise ValueError(f"attempts must be an int >= 1, not {attempts!r}")
+        if (
+            isinstance(retry_delay, bool)
+            or not isinstance(retry_delay, numbers.Real)
+            or not math.isfinite(retry_delay)
+            or retry_delay < 0
+        ):
+            raise ValueError(
+                f"retry_delay must be a finite number >= 0, not {retry_delay!r}"
+            )
         for attempt in range(1, attempts + 1):
             try:
                 self._put_no_body(

@@ -706,7 +706,10 @@ class Ultimate64Transport(HardwareTransportBase):
 
         Raises ``TransportError`` if no complete frame arrives within
         ``timeout`` seconds (typically means the device cannot reach the
-        host on UDP — a firewall, or wrong source IP).
+        host on UDP — a firewall, or wrong source IP).  ``timeout`` bounds
+        the wait for a frame, not the stream start, which can take several
+        seconds longer when the start is retried (see
+        :meth:`Ultimate64Client.stream_video_start`).
         """
         import time
 
