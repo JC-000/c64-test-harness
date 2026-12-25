@@ -143,7 +143,9 @@ flash again, and whatever was running ends. Nothing is written to flash.
 - **After the one ENTER.** REST must stop answering (two polls in a row,
   within `outage_timeout`, else `PowerCycleNotProvenError`), answer again
   within `timeout` (else `PowerCycleNoReturnError`), and report the same
-  `unique_id` (else `PowerCycleIdentityError`). HTTP 401 or 403 after the
+  `unique_id` (else `PowerCycleIdentityError`; discard the client then, because a
+  later upload through it goes to whatever device answers at that address).
+  HTTP 401 or 403 after the
   outage stops at once with `PowerCycleAuthError`: flash may hold a different
   Network Password. All have `enter_sent=True`; do not simply repeat the call.
   After `PowerCycleNotProvenError` the device may still have restarted unseen,
@@ -157,8 +159,10 @@ flash again, and whatever was running ends. Nothing is written to flash.
   failure once the ENTER may have gone, the client is treated as leak-prone
   until a probe answers, and `close()` and the lock release sweep `/Temp` only
   if a probe first finds the same `unique_id` there on a grade that still needs
-  it (otherwise they skip the sweep and log a WARNING). Build new objects for
-  every other client of the device.
+  it. Otherwise they skip the sweep: with a WARNING if nothing answers or
+  another device does, and with only the INFO grading line if the same device
+  answers on a grade that no longer needs it. Build new objects for every other
+  client of the device.
 
 REST answering again does not mean every other service is up. This driver's
 own telnet navigation of the item has been exercised against a fake only.

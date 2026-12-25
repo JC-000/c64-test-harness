@@ -79,8 +79,10 @@ dependencies, so the protocol is written here. 1541ultimate's
   the device. Each result's
   ``messages`` lists what this call's sessions showed, dismissed or not;
   :attr:`dismissed_messages` keeps the ones this object answered.
-* **Zero** ``/Temp`` **cost by construction:** this module makes no REST
-  or FTP request. Telnet input creates no attachment.
+* **Zero** ``/Temp`` **cost by construction:** this module sends no
+  body-carrying request and no FTP. Its only REST request is
+  :func:`power_cycle_via_menu` reading ``GET /v1/info``. Telnet input creates
+  no attachment.
 
 **Dry runs** (``dry_run=True`` on the state-changing calls) still connect,
 read, and navigate: they move the cursor, enter directories, and open the
@@ -2256,6 +2258,10 @@ def power_cycle_via_menu(
     after any failure once the ENTER may have gone, it is treated as
     leak-prone until a probe answers. **Build new** client objects for any
     other one of the same device.
+
+    **After** :class:`PowerCycleIdentityError` **for another device (the ENTER
+    was sent), discard** *client*: a later upload through it goes to whatever
+    device answers at that address.
 
     The call returns only after REST was seen to stop answering and then
     answered again with the ``unique_id`` it had before. REST answering does
