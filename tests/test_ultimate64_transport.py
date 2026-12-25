@@ -583,4 +583,3 @@ def test_read_framebuffer_streams_to_this_host_at_the_listen_port(
     sock.connect.assert_called_once_with(("device-host", 80))
     video_capture.assert_called_once_with(port=23456)
     mock_client.stream_video_start.assert_called_once_with("capture-host:23456")
-
