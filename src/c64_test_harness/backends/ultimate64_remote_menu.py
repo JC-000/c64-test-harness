@@ -2373,8 +2373,8 @@ def power_cycle_via_menu(
         result = press_and_wait()
     except BaseException:
         if once.sent:  # the device may have restarted
-            client.regrade_after_power_cycle(None)
+            client.regrade_after_power_cycle(None, expected_unique_id=uid)
         raise
     if not dry_run:
-        client.regrade_after_power_cycle(result.info)
+        client.regrade_after_power_cycle(result.info, expected_unique_id=uid)
     return result

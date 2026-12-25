@@ -155,8 +155,10 @@ flash again, and whatever was running ends. Nothing is written to flash.
   image gives way to the flashed one), so the helper re-grades the client it
   was given and clears its cached lists and `/Temp` accounting; after a
   failure once the ENTER may have gone, the client is treated as leak-prone
-  until a probe answers. Build new objects for every other client of the
-  device.
+  until a probe answers, and `close()` and the lock release sweep `/Temp` only
+  if a probe first finds the same `unique_id` there on a grade that still needs
+  it (otherwise they skip the sweep and log a WARNING). Build new objects for
+  every other client of the device.
 
 REST answering again does not mean every other service is up. This driver's
 own telnet navigation of the item has been exercised against a fake only.

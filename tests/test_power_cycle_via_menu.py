@@ -8,10 +8,16 @@ The REST side is a scripted stand-in for the client (``host``, ``timeout``,
 from __future__ import annotations
 
 import dataclasses
+import gc
 import time
+import urllib.error
+import urllib.parse
+import weakref
+from unittest.mock import patch
 
 import pytest
 
+from c64_test_harness.backends import device_lock as dl
 from c64_test_harness.backends import ultimate64_helpers as helpers
 from c64_test_harness.backends import ultimate64_remote_menu as rm
 from c64_test_harness.backends import ultimate64_temp_gc as gc_mod
@@ -22,7 +28,12 @@ from c64_test_harness.backends.ultimate64_client import (
     Ultimate64TimeoutError,
 )
 from c64_test_harness.backends.ultimate64_temp_gc import TempGCResult
+from c64_test_harness.backends.ultimate64_time import (
+    TimeZoneDeviceChangedError,
+    save_time_zone_to_flash,
+)
 from remote_menu_fake import FakeUltimate
+from test_device_time_zone import _FakeDevice, _resp
 
 FAST = rm.RemoteMenuTiming(
     connect_timeout=1.0, first_byte_timeout=0.5, idle_gap=0.03, max_drain=2.0,
@@ -67,7 +78,7 @@ class Rest:
         self.calls = 0
         self.timeouts: list[float] = []
 
-    def regrade_after_power_cycle(self, info) -> None:
+    def regrade_after_power_cycle(self, info, **kw) -> None:
         pass
 
     def get_info(self) -> dict:
@@ -650,3 +661,235 @@ def test_package_root_exports_the_auth_error():
 
     assert pkg.PowerCycleAuthError is rm.PowerCycleAuthError
     assert "PowerCycleAuthError" in pkg.__all__
+
+
+# ---------------------------------------------------------------- drains while a restart is unconfirmed
+
+#: A leak-prone device that is not the one that was cycled.
+V_OTHER = {"unique_id": "FFFFFF", "firmware_version": "1.1.0", "product": "C64 Ultimate"}
+
+
+@pytest.fixture
+def ftp(monkeypatch):
+    """Every ``/Temp`` sweep the real ``gc_temp_folder`` starts, as hosts."""
+    connects: list[str] = []
+
+    class RecordingFTP:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def connect(self, host, port, timeout=None):
+            connects.append(host)
+
+        def login(self, *a):
+            pass
+
+        def cwd(self, path):
+            pass
+
+        def nlst(self):
+            return []
+
+    monkeypatch.setattr(gc_mod, "FTP", RecordingFTP)
+    return connects
+
+
+@pytest.fixture
+def default_held(tmp_path, monkeypatch):
+    """The lock in the default lock dir, so ``close()`` sees it held."""
+    # earlier tests' clients must not drain on this test's release
+    monkeypatch.setattr(dl, "_RELEASE_CALLBACKS", {})
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    lock = DeviceLock("127.0.0.1", heartbeat_interval=None)
+    assert lock.acquire(timeout=5)
+    yield lock
+    if lock.held:
+        lock.release()
+
+
+def _leave(how, client, lock):
+    if how == "close":
+        client.close()
+    else:
+        lock.release()
+
+
+def _failed_cycle(make, before, script, error, *, leaked):
+    client, cycle = _scripted(make, script)
+    assert client.cached_capabilities.firmware_version == before["firmware_version"]
+    if leaked:
+        client._count_temp_attachments(1, armed=True)
+    with pytest.raises(error):
+        cycle(timeout=30.0, outage_timeout=10.0)
+    return client, cycle
+
+
+_FAILURES = [
+    (V_SAFE, _cycle_script(V_SAFE, V_OTHER), rm.PowerCycleIdentityError, V_OTHER),
+    (V_LEAKY, [V_LEAKY], rm.PowerCycleNotProvenError, V_SAFE),
+    (V_SAFE, [V_SAFE, V_SAFE, DOWN_], rm.PowerCycleNoReturnError, DOWN_),
+]
+_FAILURE_IDS = ["other-device", "not-proven-then-post-safe", "no-return"]
+
+
+@pytest.mark.parametrize("how", ["close", "release"])
+@pytest.mark.parametrize("leaked", [False, True], ids=["clean", "leaked"])
+@pytest.mark.parametrize("before,script,error,answers", _FAILURES, ids=_FAILURE_IDS)
+def test_an_unconfirmed_restart_is_not_swept_on_the_way_out(
+        make, default_held, ftp, before, script, error, answers, leaked, how):
+    client, _ = _failed_cycle(make, before, script, error, leaked=leaked)
+    pending = client._temp_ledger.pending
+    client.rest.script = [answers]
+    asked = client.rest.calls
+    _leave(how, client, default_held)
+    assert ftp == []
+    assert client.rest.calls > asked, "it must ask who is there first"
+    assert client._temp_ledger.pending == pending
+
+
+@pytest.mark.parametrize("leaked", [False, True], ids=["clean", "leaked"])
+@pytest.mark.parametrize("other", [V_OTHER, dict(V_SAFE, unique_id="FFFFFF")],
+                         ids=["leaky", "post-safe"])
+def test_the_skipped_sweep_says_why(make, default_held, ftp, caplog, other, leaked):
+    client, _ = _failed_cycle(
+        make, V_SAFE, _cycle_script(V_SAFE, other), rm.PowerCycleIdentityError,
+        leaked=leaked)
+    client.close()
+    assert ftp == []
+    assert any(
+        r.levelname == "WARNING" and "not sweeping" in r.getMessage()
+        and "FFFFFF" in r.getMessage() for r in caplog.records)
+
+
+def test_a_client_that_never_probed_still_knows_which_device_it_cycled(
+        make, default_held, ftp):
+    client, cycle = _scripted(make, [V_LEAKY], write_mem_query_threshold=64)
+    with pytest.raises(rm.PowerCycleNotProvenError):
+        cycle(outage_timeout=10.0)
+    client.close()
+    assert ftp == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("how", ["close", "release"])
+@pytest.mark.parametrize("leaked", [False, True], ids=["clean", "leaked"])
+def test_the_same_device_still_arming_is_swept(make, default_held, ftp, leaked, how):
+    client, _ = _failed_cycle(
+        make, V_LEAKY, [V_LEAKY], rm.PowerCycleNotProvenError, leaked=leaked)
+    _leave(how, client, default_held)
+    assert ftp == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("how", ["close", "release"])
+def test_the_same_device_now_post_safe_is_not_swept(make, default_held, ftp, how):
+    client, _ = _failed_cycle(
+        make, V_LEAKY, [V_LEAKY], rm.PowerCycleNotProvenError, leaked=True)
+    client.rest.script = [V_SAFE]
+    _leave(how, client, default_held)
+    assert ftp == []
+
+
+def test_an_upload_probe_finding_it_post_safe_leaves_no_orphan_sweep(
+        make, default_held, ftp):
+    client, _ = _failed_cycle(
+        make, V_LEAKY, [V_LEAKY], rm.PowerCycleNotProvenError, leaked=True)
+    client.rest.script = [V_SAFE]
+    client._saw_successful_request = True
+    client._maybe_reprobe_capabilities()
+    default_held.release()
+    assert ftp == []
+
+
+def test_an_upload_probe_reaching_another_device_does_not_license_the_drain(
+        make, default_held, ftp):
+    client, _ = _failed_cycle(
+        make, V_SAFE, _cycle_script(V_SAFE, V_OTHER), rm.PowerCycleIdentityError,
+        leaked=False)
+    client._saw_successful_request = True
+    client._maybe_reprobe_capabilities()
+    client.close()
+    default_held.release()
+    assert ftp == []
+
+
+def test_a_second_failed_cycle_keeps_the_first_identity(make, default_held, ftp):
+    client, cycle = _failed_cycle(
+        make, V_SAFE, _cycle_script(V_SAFE, V_OTHER), rm.PowerCycleIdentityError,
+        leaked=False)
+    client.rest.script = [V_OTHER]
+    client.rest.calls = 0
+    with pytest.raises(rm.PowerCycleNotProvenError):
+        cycle(outage_timeout=10.0)
+    client.close()
+    default_held.release()
+    assert ftp == []
+
+
+def test_no_orphan_sweep_after_the_client_is_gone(make, default_held, ftp):
+    client, cycle = _failed_cycle(
+        make, V_LEAKY, [V_LEAKY], rm.PowerCycleNotProvenError, leaked=True)
+    gone = weakref.ref(client)
+    del client, cycle
+    gc.collect()
+    assert gone() is None
+    default_held.release()
+    assert ftp == []
+
+
+def test_a_time_zone_save_that_meets_another_device_sends_it_only_identity_reads(
+        make, tmp_path, monkeypatch, ftp):
+    """The whole path: the save, the real power cycle as its restart, then the
+    caller's close and lock release."""
+    monkeypatch.setattr(dl, "_RELEASE_CALLBACKS", {})
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    fake, rest, _ = make()
+    dev = _FakeDevice(uid=UID)
+    clock = Clock()
+    down = [2]
+    to_the_other: list[tuple] = []
+    other = [False]
+
+    def urlopen(req, timeout=None):
+        request = (req.get_method(), urllib.parse.urlsplit(req.get_full_url()).path)
+        if other[0]:
+            to_the_other.append(request)
+        if request[1] != "/v1/info":
+            return dev(req, timeout)
+        if any(s.commits for s in fake.sessions) and not other[0]:
+            if down[0]:
+                down[0] -= 1
+                raise urllib.error.URLError("down")
+            dev.restart()
+            other[0] = True
+        return _resp({"unique_id": "FFFFFF" if other[0] else UID,
+                      "firmware_version": "1.1.0", "errors": []})
+
+    def sleep(seconds):
+        time.sleep(0.01)  # let the fake read the ENTER
+        clock.sleep(seconds)
+
+    menu = rm.Ultimate64RemoteMenu(
+        "h", port=rest.port, timing=FAST,
+        connector=lambda address, timeout=None: fake.connector(
+            ("127.0.0.1", rest.port), timeout))
+    lock = DeviceLock("h", heartbeat_interval=None)
+    assert lock.acquire(timeout=5)
+    try:
+        with patch("urllib.request.urlopen", urlopen):
+            client = Ultimate64Client("h")
+            with pytest.raises(TimeZoneDeviceChangedError):
+                save_time_zone_to_flash(
+                    client, "Iceland", poll_interval=0, restart_timeout=0.05,
+                    restart_from_flash=lambda: rm.power_cycle_via_menu(
+                        client, menu=menu, sleep=sleep, clock=clock))
+            to_the_other.clear()
+            client.close()
+            lock.release()
+    finally:
+        if lock.held:
+            lock.release()
+    assert ftp == []
+    assert to_the_other, "close() and release must have asked who is there"
+    assert set(to_the_other) == {("GET", "/v1/info")}

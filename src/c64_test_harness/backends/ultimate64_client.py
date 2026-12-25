@@ -691,7 +691,9 @@ class Ultimate64Client:
         :param password: ``X-Password`` header value (optional).
         :param port: HTTP port (default 80).
         :param timeout: per-request socket timeout in seconds.
-        :param write_mem_query_threshold: payload-size cutoff (in bytes)
+        :param write_mem_query_threshold: only this argument pins the cutoff
+            across :meth:`regrade_after_power_cycle`; assigning the attribute
+            does not. It is the payload-size cutoff (in bytes)
             at which :meth:`write_mem` switches from the legacy
             ``PUT ?data=<hex>`` form to the ``POST`` raw-byte form. If
             ``None`` (the default), it is derived from :attr:`capabilities`:
@@ -957,7 +959,9 @@ class Ultimate64Client:
         self._device_unique_id = uid.strip() if isinstance(uid, str) and uid.strip() else None
         return info
 
-    def regrade_after_power_cycle(self, info: dict | None) -> None:
+    def regrade_after_power_cycle(
+        self, info: dict | None, *, expected_unique_id: str | None = None
+    ) -> None:
         """Forget what a restart of the device invalidates. No request.
 
         A restart reloads flash and may boot different firmware (a volatile
@@ -975,7 +979,17 @@ class Ultimate64Client:
             restarted is unknown. The client is then treated as leak-prone,
             with hygiene armed (an explicit ``temp_hygiene=`` or
             ``U64_AUTO_TEMP_GC`` still decides), until a probe before an upload
-            or drain answers; counts and blocks are kept.
+            or drain answers; counts and blocks are kept. A ``close()`` or lock
+            release sweeps only if that probe finds *expected_unique_id* there
+            and the grade it reports still arms.
+        :param expected_unique_id: the ``unique_id`` the device had before the
+            restart; defaults to the one in *info*, else the last one probed.
+            With none known, ``close()`` and lock release do not sweep.
+
+        Only the ``write_mem_query_threshold=`` constructor argument pins the
+        threshold: a value assigned to the attribute directly is overwritten
+        here. A client built with that argument, which has not probed and so is
+        disarmed, is graded here and can become armed.
         """
         from .ultimate64_helpers import (
             _forget_cpu_speed_presets,
@@ -986,10 +1000,16 @@ class Ultimate64Client:
         _forget_sid_address_choices(self)
         caps = None if info is None else DeviceCapabilities.from_info(info)
         if caps is None or caps.firmware_version is None:
+            expected = str(
+                expected_unique_id
+                or (info or {}).get("unique_id")
+                or self._device_unique_id
+                or ""
+            ).strip()
             self._restart_unconfirmed = True
             self._capabilities = None
             self._apply_grade_threshold()
-            self._temp_ledger.restart_unconfirmed()
+            self._temp_ledger.restart_unconfirmed(expected)
             return
         self._apply_probed_grade(info)
         self._temp_ledger.power_cycled()
@@ -1004,6 +1024,38 @@ class Ultimate64Client:
         self._probe_attempted = True
         self._reprobed = False
         self._apply_grade_threshold()
+        ledger = self._temp_ledger
+        with ledger.lock:
+            expected = ledger.restart_expected_uid
+            if expected and isinstance(uid, str) and uid.strip() == expected:
+                ledger.restart_resolved(still_armed=self.temp_hygiene_armed)
+
+    def _restart_probe_allows_sweep(self, expected: str, reason: str) -> bool:
+        """Probe before a drain while a restart is unconfirmed.
+
+        ``True`` only if the device answering is *expected* and the grade it
+        reports still arms hygiene. Anything else may be a device whose lock
+        this process does not hold, or nothing at all.
+        """
+        info = self._probe_info(timeout=self.timeout)
+        caps = None if info is None else DeviceCapabilities.from_info(info)
+        if caps is None or caps.firmware_version is None:
+            why = "nothing answered /v1/info with a firmware version"
+        elif not expected or self._device_unique_id != expected:
+            why = (
+                f"the device answering has unique_id {self._device_unique_id!r}, "
+                f"not {expected!r}"
+            )
+        else:
+            self._apply_probed_grade(info)
+            self.log_device_grading()
+            return self.temp_hygiene_armed
+        _log.warning(
+            "U64 /Temp drain on %s (%s): not sweeping; a restart of the device "
+            "is unconfirmed and %s.",
+            self.host, reason, why,
+        )
+        return False
 
     def _apply_grade_threshold(self) -> None:
         """Set the threshold again from the cached grade, as ``__init__`` does."""
@@ -1825,7 +1877,8 @@ class Ultimate64Client:
                 # the leaking-lane path (the FTP-enable attempt, the block on
                 # failure) is still decided by what *it* did (#263, #264).
                 leaked = self._own_pending_temp_attachments() > 0
-                if leaked:
+                expected = self._temp_ledger.restart_expected_uid
+                if leaked and expected is None:
                     # Something leaked, so a device is demonstrably there:
                     # settle the grade before deciding not to clean up after
                     # it. Deliberately not done on a zero count -- that would
@@ -1848,10 +1901,7 @@ class Ultimate64Client:
                         self.host, reason,
                     )
                     return False
-                if leaked:
-                    self._run_temp_hygiene(reason)
-                    return True
-                if not (under_lock or self._holds_device_lock()):
+                if not (leaked or under_lock or self._holds_device_lock()):
                     _log.debug(
                         "U64 /Temp drain on %s (%s): this client leaked nothing and "
                         "does not hold the device lock; not sweeping other lanes' "
@@ -1859,7 +1909,14 @@ class Ultimate64Client:
                         self.host, reason,
                     )
                     return False
-                self._sweep_inherited_temp(reason)
+                if expected is not None and not self._restart_probe_allows_sweep(
+                    expected, reason
+                ):
+                    return False
+                if leaked:
+                    self._run_temp_hygiene(reason)
+                else:
+                    self._sweep_inherited_temp(reason)
                 return True
         except Exception as exc:  # noqa: BLE001 - a drain must never fail a run
             _log.debug(

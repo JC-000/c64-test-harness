@@ -115,23 +115,29 @@ def test_one_power_cycle_reloads_flash_and_brings_the_same_device_back(
         set_time_zone(client, found)
 
     result = None
+    no_item = None
     failures: list[tuple[str, BaseException]] = []
     try:
         assert set_time_zone(client, marker) == marker
         try:
             result = power_cycle_via_menu(client)
         except PowerCycleItemNotFoundError as exc:
-            pytest.skip(f"this device has no Power Cycle item: {exc}")
-        print(f"power cycle via {result.category!r}: outage {result.outage_seconds:.1f} s")
-        assert result.outage_seconds > 0
-        assert result.unique_id == str(uid)
-        assert client.get_info().get("unique_id") == uid
-        assert get_time_zone(client) != marker, (
-            f"the zone is still {marker!r}: RAM was not reloaded from flash "
-            "(or flash holds that very zone)")
+            no_item = f"this device has no Power Cycle item: {exc}"
+        else:
+            print(f"power cycle via {result.category!r}: "
+                  f"outage {result.outage_seconds:.1f} s")
+            assert result.outage_seconds > 0
+            assert result.unique_id == str(uid)
+            assert client.get_info().get("unique_id") == uid
+            assert get_time_zone(client) != marker, (
+                f"the zone is still {marker!r}: RAM was not reloaded from flash "
+                "(or flash holds that very zone)")
     finally:
         # After a proven cycle RAM holds flash's value and is left alone. A
         # failed restore is logged and never replaces the test's own error.
         if result is None:
             failures = attempt_steps([(f"restore TimeZone {found!r}", restore)])
+    # A skip must not hide a restore that did not happen.
     raise_teardown_failures("time zone restore", failures)
+    if no_item:
+        pytest.skip(no_item)

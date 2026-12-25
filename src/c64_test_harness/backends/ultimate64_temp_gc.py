@@ -430,6 +430,10 @@ class TempLedger:
         #: The host string of the most recently attached client, for that
         #: orphaned sweep.
         self.host: str | None = None
+        #: Set while a restart of the device is unconfirmed: the ``unique_id``
+        #: it had before (``""`` if none is known). Nothing is swept on the way
+        #: out unless a probe finds that id at the address again.
+        self.restart_expected_uid: str | None = None
         #: REST port and ``X-Password`` of the most recently attached
         #: client, so the orphaned sweep can still read the drives listing
         #: when no client object survives to do it (#418 review, finding 2).
@@ -536,13 +540,24 @@ class TempLedger:
             self.blocked = None
             self.ftp_enable_attempted = False
             self.swept_epoch = None
+            self.restart_expected_uid = None
             self.generation += 1
 
-    def restart_unconfirmed(self) -> None:
+    def restart_unconfirmed(self, expected_uid: str) -> None:
         """The device may or may not have restarted: keep every count and
-        block, and require a sweep before the next attachment."""
+        block, require a sweep before the next attachment, and remember
+        *expected_uid* (the first known one stays) for the drains."""
         with self.lock:
             self.swept_epoch = None
+            self.restart_expected_uid = self.restart_expected_uid or expected_uid
+
+    def restart_resolved(self, *, still_armed: bool) -> None:
+        """The expected device answered a probe again. If its grade no longer
+        arms hygiene, leave no orphaned sweep for a lock release to run."""
+        with self.lock:
+            self.restart_expected_uid = None
+            if not still_armed:
+                self.armed_pending = self.in_flight_armed > 0
 
     def begin_reservation(self, count: int, *, armed: bool) -> None:
         """Note *count* counted attachments whose request has not returned."""
@@ -611,6 +626,14 @@ class TempLedger:
                         self.key, type(exc).__name__, exc,
                     )
             if not (self.pending > 0 and self.armed_pending and self.host):
+                return False
+            if self.restart_expected_uid is not None:
+                _log.warning(
+                    "U64 /Temp release drain on %s: not sweeping; a restart of the "
+                    "device is unconfirmed and no client has found the same "
+                    "device there since.",
+                    self.host,
+                )
                 return False
             try:
                 result = gc_temp_folder(
