@@ -26,7 +26,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 ### Behaviour changes
 
 - **`tests/test_ultimate64_transport_live.py` skips its framebuffer test on HTTP 404 "Network Host Resolve Error" (#693).**
-  - *What changed:* `test_read_framebuffer_returns_one_frame` already skipped on the HTTP 500 rejection of a stream start; it now also skips on this 404, with the device's error text in the skip reason. Official C64 Ultimate 1.2.1 firmware answered the first stream start after a cold load this way while the rest of REST worked, and a short retry did not help. Any other 404 still fails the test. The harness itself is unchanged.
+  - *What changed:* `test_read_framebuffer_returns_one_frame` already skipped on the HTTP 500 rejection of a stream start; it now also skips on this 404, with the device's error text in the skip reason. Official C64 Ultimate 1.2.1 answered stream starts this way soon after a cold load (3 of 3 loads, one device, 2026-12-24/25): three attempts over about 7 s all failed in one, and a start about 20 s later worked in the other two. Any other 404 still fails the test. The harness itself is unchanged.
   - *Who is affected:* anyone running that live module against that firmware.
 - **`tests/test_ultimate64_transport_live.py` now resets a `cbm`-graded device (official C64 Ultimate 1.x firmware) at entry, as the manager does (#675).**
   - *What changed:* its `speed_baseline` fixture reset only a device graded `ultimate`. It now follows the manager's per-generation default, so `cbm` is reset too. `U64_BASELINE_ON_ENTRY=0` still opts out; an unidentified device is still never reset by this module. Not yet run on official 1.x firmware.

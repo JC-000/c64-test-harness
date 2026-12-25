@@ -549,3 +549,38 @@ def test_constructs_own_client_when_none(monkeypatch: pytest.MonkeyPatch) -> Non
         "port": 8080,
         "timeout": 3.0,
     }
+
+
+def test_read_framebuffer_streams_to_this_host_at_the_listen_port(
+    transport: Ultimate64Transport, mock_client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The destination is the capture host's address and the port listened on.
+
+    A wrong one gets the same HTTP 404 that the live framebuffer test skips
+    on (#693), so it has to be caught offline.
+    """
+    mock_client.host = "device-host"
+    mock_client.port = 80
+    sock = MagicMock()
+    sock.__enter__.return_value = sock
+    sock.getsockname.return_value = ("capture-host", 54321)
+    capture = MagicMock(frames_completed=1)
+    capture.stop.return_value.frames = [
+        MagicMock(width=2, height=1, pixels=b"\x00\x01")
+    ]
+    video_capture = MagicMock(return_value=capture)
+    monkeypatch.setattr(
+        "c64_test_harness.backends.ultimate64.socket.socket",
+        MagicMock(return_value=sock),
+    )
+    monkeypatch.setattr(
+        "c64_test_harness.backends.ultimate64.VideoCapture", video_capture
+    )
+
+    transport.read_framebuffer(listen_port=23456)
+
+    sock.connect.assert_called_once_with(("device-host", 80))
+    video_capture.assert_called_once_with(port=23456)
+    mock_client.stream_video_start.assert_called_once_with("capture-host:23456")
+
