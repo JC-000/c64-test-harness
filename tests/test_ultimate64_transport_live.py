@@ -328,6 +328,13 @@ def test_read_framebuffer_returns_one_frame(transport: Ultimate64Transport) -> N
             pytest.skip(
                 f"video stream start rejected by this firmware: {exc}"
             )
+        if exc.status == 404 and "Network Host Resolve Error" in (exc.body or ""):
+            # Official C64 Ultimate 1.2.1 answers the first stream start
+            # after a cold load this way for some tens of seconds while the
+            # rest of REST works; a short retry does not help (#693).
+            pytest.skip(
+                f"video stream start cannot resolve this host (#693): {exc}"
+            )
         raise
     except TransportError as exc:
         pytest.skip(f"U64 video stream not reachable from this host: {exc}")
