@@ -82,9 +82,11 @@ refuses ``Network Settings`` because proving "this key is the only RAM/flash
 difference" means loading the store from flash, and a differing flash
 Network Password would lock the client out before RAM could be put back. This
 function never loads. The caller supplies a restart that reloads flash into
-RAM (a power-on; ``machine:reboot`` does not; the harness has no restart of
-its own, and no public helper for a menu "Power Cycle" action), so RAM equals
-flash by construction. **The harness does not trust that the restart
+RAM (a power-on; ``machine:reboot`` does not), so RAM equals flash by
+construction. On a device whose task menu has a "Power Cycle" item,
+``functools.partial(power_cycle_via_menu, client)`` is such a step
+(:func:`~c64_test_harness.backends.ultimate64_remote_menu.power_cycle_via_menu`,
+#639); the U64 Elite has none. **The harness does not trust that the restart
 happened.** Before each restart it writes a marker zone into RAM that a
 reload must undo, and after it requires the marker gone:
 
@@ -663,6 +665,8 @@ def save_time_zone_to_flash(
     :param restart_from_flash: required; a callable that restarts the device
         and returns after the device has gone down and reloaded its
         configuration from flash (a power-on; ``reboot()`` is not enough).
+        ``functools.partial(power_cycle_via_menu, client)`` serves on a device
+        with a "Power Cycle" menu item.
         The harness proves each restart with a marker zone and refuses when
         the marker survives.
     :param restart_timeout: seconds to wait for the device after each restart.

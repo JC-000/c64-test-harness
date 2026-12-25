@@ -54,6 +54,7 @@ Each call opens its own connections and closes them before it returns.
 | `run_update(path, *, dry_run=False, confirm_device_powers_off=False, verify_timeout=60.0)` | One state-changing ENTER (none on a dry run) | Returns `RunUpdateResult`. |
 | `task_categories()`, `task_items(category)` | F5 (F1 on the framed layout), cursor keys | Read the task menu and a category's submenu; choose nothing. |
 | `run_task(category, item, *, dry_run=False, settle_timeout=10.0, verify_timeout=15.0)` | F5/F1, cursor keys, one state-changing ENTER (none on a dry run) | Returns `TaskRunResult`. Only categories in `TASK_CATEGORIES` (Printer) are opened. |
+| `power_cycle_via_menu(client, *, menu=None, timeout=180.0, outage_timeout=30.0, poll_interval=0.5, sleep=..., clock=...)` | F5/F1, cursor keys, one ENTER on "Power Cycle" only | A function, not a method. Returns `PowerCycleResult`. See [Power cycle](#power-cycle-639). |
 
 ### What the driver will and will not send
 
@@ -115,6 +116,36 @@ ENTER. That proves the path exists and the action is offered. Those keys
 move only the connection's own UI state, which the firmware discards on
 close; the one device-wide effect a dry run can have is consuming queued
 messages.
+
+### Power cycle (#639)
+
+`power_cycle_via_menu(client)` restarts the device with its own task-menu
+"Power Cycle" item. It is a real restart, which `reboot()` is not: the
+device reloads flash into RAM, so every unsaved config change is lost,
+`/Temp` is emptied, a C64 Ultimate's "Ultimate DMA Service" is read from
+flash again, and whatever was running ends. Nothing is written to flash.
+
+- **Which devices.** The item exists on `U64 == 2` builds only (C64 Ultimate
+  and Ultimate 64 Elite II, by source); the U64 Elite has none. The category
+  is "C64 Machine" at v3.15a and "Power & Reset" at 1.1.0 (source-read) and on
+  official 1.2.1 (#639). Only those two exact (category, item) pairs
+  (`POWER_CYCLE_ITEMS`) are pressed; the same categories hold "Power OFF", so
+  `run_task` still refuses them.
+- **Refusals before the ENTER.** No `DeviceLock` (`RemoteMenuLockError`,
+  nothing contacted); no `unique_id` (`PowerCycleIdentityError`); no such item
+  (`PowerCycleItemNotFoundError`); a highlight that cannot be read, or that
+  reads anything but Power Cycle at the last look
+  (`PowerCycleHighlightError`). On official 1.2.1 a bench telnet driver could
+  not read the highlight back below Power OFF (#639); if this driver cannot
+  either, it refuses and the device is not restarted.
+- **After the one ENTER.** REST must stop answering (two polls in a row,
+  within `outage_timeout`, else `PowerCycleNotProvenError`), answer again
+  within `timeout` (else `PowerCycleNoReturnError`), and report the same
+  `unique_id` (else `PowerCycleIdentityError`). All have `enter_sent=True`;
+  do not simply repeat the call.
+
+REST answering again does not mean every other service is up. This driver's
+own telnet navigation of the item has been exercised against a fake only.
 
 ### WiFi Disable and Enable
 
@@ -986,11 +1017,11 @@ with DeviceLock(host):
         dry_run=True)   # then again with dry_run=False
 ```
 
-The package has no restart of its own and no public helper for a menu
-"Power Cycle" action (`Ultimate64RemoteMenu.run_task` opens only the
-categories in `TASK_CATEGORIES`), so the step is the caller's: whatever power-cycles
-the device (a switched outlet, the device's own menu action driven by the
-caller) and returns once it has gone down and reloaded. The bench script
+The step is whatever power-cycles the device and returns once it has gone
+down and reloaded. On a device with a "Power Cycle" menu item, pass
+`functools.partial(power_cycle_via_menu, client)` (see
+[Power cycle](#power-cycle-639)); otherwise (the U64 Elite) it is the
+caller's, for example a switched outlet. The bench script
 `scripts/jtag_load.py` has one for a C64 Ultimate: `power_cycle(host, ...)`
 (CLI `jtag_load.py power-cycle HOST`) drives "C64 Machine > Power Cycle" over
 telnet under the `DeviceLock` and needs the device's bench binding and

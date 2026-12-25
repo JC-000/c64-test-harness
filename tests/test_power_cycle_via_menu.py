@@ -113,14 +113,21 @@ def make():
         f.stop()
 
 
+def _sessions(fake) -> list:
+    """The fake's sessions once each has read everything sent to it and ended."""
+    deadline = time.monotonic() + 30
+    while not all(s.ended for s in fake.sessions):
+        assert time.monotonic() < deadline, "a fake session never ended"
+        time.sleep(0.01)
+    return fake.sessions
+
+
 def _keys(fake) -> list[str]:
-    time.sleep(0.2)   # the fake reads in its own thread
-    return [k for s in fake.sessions for k in s.keys]
+    return [k for s in _sessions(fake) for k in s.keys]
 
 
 def _commits(fake) -> list[str]:
-    time.sleep(0.2)
-    return [c for s in fake.sessions for c, _ in s.commits]
+    return [c for s in _sessions(fake) for c, _ in s.commits]
 
 
 @pytest.mark.parametrize("category,framed", [("C64 Machine", False), ("Power & Reset", True)])
@@ -180,7 +187,7 @@ def test_a_menu_without_power_cycle_is_not_found_and_nothing_is_entered(
     assert "ENTER" not in _keys(fake)
     if not categories:
         assert "RIGHT" not in _keys(fake)
-    assert all(s.closed_by_client for s in fake.sessions)
+    assert all(s.closed_by_client for s in _sessions(fake))
 
 
 @pytest.mark.parametrize("unreadable", ["Power OFF", "Power Cycle"])
@@ -208,6 +215,22 @@ def test_a_highlight_reading_another_item_at_the_last_look_refuses(make, held, m
         cycle()
     assert _commits(fake) == []
     assert "ENTER" not in _keys(fake)
+
+
+def test_a_failed_send_of_the_enter_says_it_may_have_gone(make, held, monkeypatch):
+    fake, rest, cycle = make()
+    real = rm._Session.send
+
+    def breaking(self, key):
+        if key == "ENTER":
+            raise rm.RemoteMenuConnectError("sending ENTER failed")
+        real(self, key)
+
+    monkeypatch.setattr(rm._Session, "send", breaking)
+    with pytest.raises(rm.RemoteMenuConnectError) as e:
+        cycle()
+    assert e.value.enter_sent
+    assert rest.calls == 1
 
 
 def test_rest_never_stopping_is_not_proven_and_enter_is_not_resent(make, held):
