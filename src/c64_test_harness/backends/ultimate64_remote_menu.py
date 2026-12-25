@@ -5,8 +5,10 @@ The firmware serves its file browser over telnet (``socket_gui.cc``, the
 harness-owned client for it: a minimal telnet session, a VT100 screen
 model, and a driver that browses to a path, opens an entry's context
 menu, and chooses an action by its exact label. It reads and toggles the
-WiFi row on the browser root, starts "Run Update" on an update image, and
-runs a task-menu action (Tasks > Printer > Flush/Eject, #566).
+WiFi row on the browser root, starts "Run Update" on an update image,
+runs a task-menu action (Tasks > Printer > Flush/Eject, #566), and power
+cycles a device that has a "Power Cycle" task item
+(:func:`power_cycle_via_menu`, #639).
 
 Python 3.13 removed ``telnetlib`` and the harness has no runtime
 dependencies, so the protocol is written here. 1541ultimate's
@@ -134,11 +136,25 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .ultimate64_client import Ultimate64Error, Ultimate64UnsafeOperationError
+from .ultimate64_client import (
+    Ultimate64Client,
+    Ultimate64Error,
+    Ultimate64TimeoutError,
+    Ultimate64UnsafeOperationError,
+)
 from .ultimate64_temp_gc import lock_held_for, lock_shell_refusal
 
 __all__ = [
     "DISMISSABLE_MESSAGES",
+    "POWER_CYCLE_ITEMS",
+    "PowerCycleError",
+    "PowerCycleHighlightError",
+    "PowerCycleIdentityError",
+    "PowerCycleItemNotFoundError",
+    "PowerCycleNoReturnError",
+    "PowerCycleNotProvenError",
+    "PowerCycleResult",
+    "power_cycle_via_menu",
     "RemoteMenuConnectError",
     "RemoteMenuLockError",
     "RemoteMenuNavigationError",
@@ -197,6 +213,16 @@ DISMISSABLE_MESSAGES = ("SID changed. Please review settings",)
 #: Reset, Turn On, Turn Off (``IecPrinter::create_task_items``, 1.1.0 and
 #: bench build F).
 TASK_CATEGORIES = ("Printer",)
+
+#: The exact (task category, item) pairs :func:`power_cycle_via_menu` may
+#: press. "C64 Machine" is the category at v3.15a, "Power & Reset" at 1.1.0
+#: (source-read) and on official 1.2.1 (#639). The item exists on ``U64 == 2``
+#: builds only (``c64_subsys.cc``), so the U64 Elite has none. Both categories
+#: also hold "Power OFF", which only a person at the device can undo, so the
+#: item is matched exactly and neither category is added to
+#: :data:`TASK_CATEGORIES`. Both always hold several actions (Reset C64 and
+#: Reboot C64 are appended on every build), so opening one runs nothing.
+POWER_CYCLE_ITEMS = (("C64 Machine", "Power Cycle"), ("Power & Reset", "Power Cycle"))
 
 #: Task actions whose effect a fresh connection can see: after the action,
 #: the category's submenu offers this label (``IecPrinter::update_task_items``
@@ -416,6 +442,35 @@ class EspFlashVerifyError(EspFlashError):
     """The flash reported success but the post-flash check failed: Wi-Fi did
     not come back, the ping failed, or the module ident is wrong or could not
     be read. The firmware verifies nothing itself."""
+
+
+class PowerCycleError(Ultimate64RemoteMenuError):
+    """Base of the failures of :func:`power_cycle_via_menu`. ``enter_sent``
+    says whether Power Cycle may have been started."""
+
+
+class PowerCycleItemNotFoundError(PowerCycleError, RemoteMenuNotFoundError):
+    """The task menu offers no allow-listed Power Cycle item (the U64 Elite
+    has none). No ENTER was sent."""
+
+
+class PowerCycleHighlightError(PowerCycleError, RemoteMenuUnexpectedScreenError):
+    """The highlight could not be put on Power Cycle and read back there.
+    No ENTER was sent."""
+
+
+class PowerCycleNotProvenError(PowerCycleError, RemoteMenuVerifyError):
+    """The ENTER was sent and REST was not seen to stop answering, so nothing
+    shows that the device restarted. It was not resent."""
+
+
+class PowerCycleNoReturnError(PowerCycleError, RemoteMenuVerifyError):
+    """REST stopped answering after the ENTER and did not answer again in time."""
+
+
+class PowerCycleIdentityError(PowerCycleError, RemoteMenuVerifyError):
+    """The device reports no ``unique_id`` (before the cycle: nothing was
+    pressed), or what answers afterwards is not the device that was cycled."""
 
 
 # ---------------------------------------------------------------------------
@@ -1818,6 +1873,50 @@ class Ultimate64RemoteMenu:
                     f"show {list(last)}, without {want!r}. Not resent.",
                     enter_sent=True)
 
+    # -- power cycle (the public call is power_cycle_via_menu) ---------------
+    def _press_power_cycle(self, sess: _Session, once: _Once) -> str:
+        """On *sess*, send the one ENTER on Power Cycle; return the category."""
+        allowed = dict(POWER_CYCLE_ITEMS)
+        cats = _labels(self._open_tasks(sess, "power cycle"))
+        present = [c for c in cats if c in allowed]
+        if len(present) != 1:
+            raise PowerCycleItemNotFoundError(
+                f"no Power Cycle item found on {self.host}: the task menu {list(cats)} "
+                f"holds {len(present)} of the categories {list(allowed)}",
+                screen=self._view(sess).rows)
+        category = present[0]
+        item = allowed[category]
+        self._highlight(sess, category, "the task menu")
+        sess.press("RIGHT")
+        view = self._view(sess)
+        if view.popup is not None or view.menu is None or _labels(view.menu) == cats:
+            raise RemoteMenuNavigationError(
+                f"RIGHT on {category!r} opened no submenu; not resending", screen=view.rows)
+        items = _labels(view.menu)
+        if items.count(item) != 1:
+            raise PowerCycleItemNotFoundError(
+                f"no Power Cycle item found on {self.host}: {category!r} shows "
+                f"{list(items)}", screen=view.rows)
+        try:
+            self._highlight(sess, item, f"the {category} task menu")
+        except (RemoteMenuNavigationError, RemoteMenuUnexpectedScreenError) as exc:
+            raise PowerCycleHighlightError(
+                f"the highlight could not be read back on {item!r} on {self.host}, so no "
+                f"ENTER was sent: {exc}", screen=exc.screen) from exc
+        # One more look at the screen as it stands now: the item below Power
+        # OFF is pressed only while it is the one marked.
+        sess.drain(expect=False)
+        view = self._view(sess)
+        menu = view.menu
+        marked = (None if menu is None or menu.highlighted is None
+                  else menu.labels[menu.highlighted])
+        if view.popup is not None or marked != item:
+            raise PowerCycleHighlightError(
+                f"just before the ENTER the highlight on {self.host} reads {marked!r}, "
+                f"not {item!r}; nothing was sent", screen=view.rows)
+        once.enter(sess, f"task {category} > {item}", self.host)
+        return category
+
     # -- public: ESP32 module flash --------------------------------------------
     def flash_esp(self, path: str, *, expect_ident: str | None = None,
                   confirm_module_flash: bool = False, timeout: float = 300.0,
@@ -2075,3 +2174,155 @@ class Ultimate64RemoteMenu:
 def _labels(menu: MenuBox) -> tuple[str, ...]:
     """A menu's labels without the blank rows a tall window pads with."""
     return tuple(label for label in menu.labels if label)
+
+
+# ---------------------------------------------------------------------------
+# Power cycle
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PowerCycleResult:
+    """A power cycle that was observed and came back as the same device."""
+
+    unique_id: str
+    category: str           #: the task category the item was found in
+    outage_seconds: float   #: first unanswered poll to the first answer
+    info: dict              #: ``GET /v1/info`` after the restart
+
+
+#: Unanswered polls in a row that count as "REST stopped answering"; one
+#: lost request on a network does not.
+_POWER_CYCLE_DOWN_POLLS = 2
+#: HTTP timeout of each poll, shorter than the client's so that a request
+#: started while the device is off cannot wait the outage out.
+_POWER_CYCLE_PROBE_TIMEOUT = 1.5
+
+
+def _info_unique_id(info: object) -> str | None:
+    uid = info.get("unique_id") if isinstance(info, dict) else None
+    return str(uid) if uid else None
+
+
+def power_cycle_via_menu(
+    client: Ultimate64Client,
+    *,
+    menu: Ultimate64RemoteMenu | None = None,
+    timeout: float = 180.0,
+    outage_timeout: float = 30.0,
+    poll_interval: float = 0.5,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> PowerCycleResult:
+    """Power cycle the device with its Remote Menu's "Power Cycle" task item.
+
+    **This is a real restart, which** ``reboot()`` **is not.** The regulators
+    go off and on and the device reloads flash into RAM: every unsaved config
+    change in every category is lost, ``/Temp`` is emptied, on a C64 Ultimate
+    "Ultimate DMA Service" is read from flash again, and whatever the device
+    was running ends. Config flash is not written.
+
+    Only devices with the item can do it (``U64 == 2`` builds: C64 Ultimate
+    and Ultimate 64 Elite II by source; the U64 Elite has none and gets
+    :class:`PowerCycleItemNotFoundError`). Only the pairs in
+    :data:`POWER_CYCLE_ITEMS` are ever pressed, after the highlight is read
+    back on the item, with one ENTER that is never resent.
+
+    The call returns only after REST was seen to stop answering and then
+    answered again with the ``unique_id`` it had before. REST answering does
+    not mean that every other service is up yet.
+
+    As the ``restart_from_flash`` step of ``save_time_zone_to_flash``::
+
+        restart_from_flash=functools.partial(power_cycle_via_menu, client)
+
+    :param client: REST client for the device; its ``host`` is also where the
+        Remote Menu is reached ("Telnet Remote Menu" must be on).
+    :param menu: a driver for the same ``host``, for a non-default port or
+        timing.
+    :param timeout: seconds for the device to answer again, from the moment it
+        was seen to be gone.
+    :param outage_timeout: seconds after the ENTER within which REST must stop
+        answering.
+    :param poll_interval: seconds between polls.
+    :raises RemoteMenuLockError: no ``DeviceLock``; nothing was contacted.
+    :raises ValueError: *menu* is for another host; nothing was contacted.
+    :raises PowerCycleItemNotFoundError: the menu has no such item.
+    :raises PowerCycleHighlightError: the highlight did not read Power Cycle.
+    :raises PowerCycleNotProvenError: no outage observed.
+    :raises PowerCycleNoReturnError: no answer within *timeout*.
+    :raises PowerCycleIdentityError: no ``unique_id``, or another one.
+    :raises Ultimate64Error: the first ``GET /v1/info`` failed, or the menu
+        could not be used (the other Remote Menu errors).
+    """
+    if menu is None:
+        menu = Ultimate64RemoteMenu(client.host)
+    elif menu.host != client.host:
+        raise ValueError(
+            f"menu is for {menu.host!r} and client for {client.host!r}; the device "
+            "pressed and the device watched must be the same address")
+    menu._require_lock("power cycle")
+    uid = _info_unique_id(client.get_info())
+    if uid is None:
+        raise PowerCycleIdentityError(
+            f"{client.host} reports no unique_id, so it could not be recognised after "
+            "a restart; nothing was pressed")
+
+    def poll() -> dict:
+        original = client.timeout
+        client.timeout = min(_POWER_CYCLE_PROBE_TIMEOUT, original)
+        try:
+            return client.get_info()
+        finally:
+            client.timeout = original
+
+    once = _Once()
+    sess = menu._open("power cycle")
+    try:
+        try:
+            category = menu._press_power_cycle(sess, once)
+        except Ultimate64RemoteMenuError as exc:
+            exc.enter_sent = once.sent
+            raise
+        # The session stays open while the device acts on the key.
+        deadline = clock() + outage_timeout
+        unanswered = 0
+        down_since = 0.0
+        while unanswered < _POWER_CYCLE_DOWN_POLLS:
+            if clock() >= deadline:
+                raise PowerCycleNotProvenError(
+                    f"ENTER sent once on {client.host}, but REST was not seen to stop "
+                    f"answering within {outage_timeout:.0f} s: the power cycle is not "
+                    "proven. Not resent.", enter_sent=True)
+            sleep(poll_interval)
+            started = clock()
+            try:
+                poll()
+            except (Ultimate64TimeoutError, OSError):
+                if unanswered == 0:
+                    down_since = started
+                unanswered += 1
+            except Ultimate64Error:
+                unanswered = 0  # an HTTP answer: something is still up
+            else:
+                unanswered = 0
+    finally:
+        sess.close()
+
+    deadline = clock() + timeout
+    while True:
+        sleep(poll_interval)
+        try:
+            info = poll()
+            break
+        except (Ultimate64Error, OSError) as exc:
+            if clock() >= deadline:
+                raise PowerCycleNoReturnError(
+                    f"{client.host} stopped answering after Power Cycle and did not "
+                    f"answer again within {timeout:.0f} s (last error: {exc!r})",
+                    enter_sent=True) from exc
+    after = _info_unique_id(info)
+    if after != uid:
+        raise PowerCycleIdentityError(
+            f"after Power Cycle {client.host} answers with unique_id {after!r}, not "
+            f"{uid!r}", enter_sent=True)
+    return PowerCycleResult(uid, category, clock() - down_since, info)
