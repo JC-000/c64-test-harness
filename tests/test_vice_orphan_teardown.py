@@ -500,8 +500,9 @@ def test_detached_process_is_left_running_at_exit(stub_x64sc):
         assert res.returncode == 0, res.stderr
         assert pid is not None, res.stdout
         time.sleep(0.5)
-        assert _alive(pid) and _is_stub(pid, sleeper), (
-            "a detached x64sc was stopped at interpreter exit"
+        assert _alive(pid), "a detached x64sc was stopped at interpreter exit"
+        assert _is_stub(pid, sleeper), (
+            f"detached PID {pid} is alive but is not running the stand-in"
         )
     finally:
         if pid is not None:
