@@ -25,6 +25,7 @@ import logging
 import re
 import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -91,6 +92,13 @@ _log = logging.getLogger(__name__)
 _IDENTITY_SEEN_WARNED: set[str] = set()
 _IDENTITY_SEEN_GUARD = threading.Lock()
 
+
+# The firmware's 404 text when its ARP lookup for a stream destination finds
+# no entry in time (upstream master, data_streamer.cc startStream) (#693).
+_STREAM_RESOLVE_ERROR = "Network Host Resolve Error"
+_STREAM_START_ATTEMPTS = 3
+_STREAM_START_RETRY_DELAY = 2.0
+_stream_retry_sleep = time.sleep
 
 _KIND_REFUSAL = re.compile(r"`?kind`?\s+must be one of")
 _EVENT_INDEX = re.compile(r"events\[(\d+)\]")
@@ -2630,44 +2638,97 @@ class Ultimate64Client:
         return self.send_input_events([release_all_event()])
 
     # ------------------------------------------------------------ streams
-    def stream_audio_start(self, destination: str) -> None:
+    def _start_stream(
+        self, kind: str, destination: str, attempts: int, retry_delay: float
+    ) -> None:
+        """Send ``<kind>:start``, retrying the resolve-error 404 only.
+
+        The request is a bodyless PUT, so a retry leaves nothing in ``/Temp``.
+        """
+        if not isinstance(destination, str) or not destination:
+            raise ValueError("destination must be a non-empty string")
+        if attempts < 1:
+            raise ValueError("attempts must be at least 1")
+        if retry_delay < 0:
+            raise ValueError("retry_delay must not be negative")
+        for attempt in range(1, attempts + 1):
+            try:
+                self._put_no_body(
+                    f"/v1/streams/{kind}:start", query={"ip": destination}
+                )
+                return
+            except Ultimate64Error as exc:
+                if (
+                    attempt == attempts
+                    or exc.status != 404
+                    or _STREAM_RESOLVE_ERROR not in (exc.body or "")
+                ):
+                    raise
+            _log.warning(
+                "%s stream start answered %r; retry: attempt %d of %d in %.1f s",
+                kind, _STREAM_RESOLVE_ERROR, attempt + 1, attempts, retry_delay,
+            )
+            _stream_retry_sleep(retry_delay)
+
+    def stream_audio_start(
+        self,
+        destination: str,
+        *,
+        attempts: int = _STREAM_START_ATTEMPTS,
+        retry_delay: float = _STREAM_START_RETRY_DELAY,
+    ) -> None:
         """PUT /v1/streams/audio:start — start streaming audio to *destination*.
 
         *destination* is an IP address or hostname, optionally with ``:port``
         suffix.  The device sends 16-bit stereo PCM at ~48 kHz over UDP.
         Default multicast destination is ``239.0.1.65:11001``.
+
+        An HTTP 404 "Network Host Resolve Error" is retried: up to
+        *attempts* requests in total, *retry_delay* seconds apart.
         """
-        if not isinstance(destination, str) or not destination:
-            raise ValueError("destination must be a non-empty string")
-        self._put_no_body("/v1/streams/audio:start", query={"ip": destination})
+        self._start_stream("audio", destination, attempts, retry_delay)
 
     def stream_audio_stop(self) -> None:
         """PUT /v1/streams/audio:stop — stop the audio stream."""
         self._put_no_body("/v1/streams/audio:stop")
 
-    def stream_video_start(self, destination: str) -> None:
+    def stream_video_start(
+        self,
+        destination: str,
+        *,
+        attempts: int = _STREAM_START_ATTEMPTS,
+        retry_delay: float = _STREAM_START_RETRY_DELAY,
+    ) -> None:
         """PUT /v1/streams/video:start — start streaming video to *destination*.
 
         *destination* is an IP address or hostname, optionally with ``:port``
         suffix.  The device sends video frames over UDP to the given address.
+
+        An HTTP 404 "Network Host Resolve Error" is retried: up to
+        *attempts* requests in total, *retry_delay* seconds apart.
         """
-        if not isinstance(destination, str) or not destination:
-            raise ValueError("destination must be a non-empty string")
-        self._put_no_body("/v1/streams/video:start", query={"ip": destination})
+        self._start_stream("video", destination, attempts, retry_delay)
 
     def stream_video_stop(self) -> None:
         """PUT /v1/streams/video:stop — stop the video stream."""
         self._put_no_body("/v1/streams/video:stop")
 
-    def stream_debug_start(self, destination: str) -> None:
+    def stream_debug_start(
+        self,
+        destination: str,
+        *,
+        attempts: int = _STREAM_START_ATTEMPTS,
+        retry_delay: float = _STREAM_START_RETRY_DELAY,
+    ) -> None:
         """PUT /v1/streams/debug:start — start streaming debug data to *destination*.
 
         *destination* is an IP address or hostname, optionally with ``:port``
         suffix.
+
+        An HTTP 404 "Network Host Resolve Error" is retried: up to
+        *attempts* requests in total, *retry_delay* seconds apart.
         """
-        if not isinstance(destination, str) or not destination:
-            raise ValueError("destination must be a non-empty string")
-        self._put_no_body("/v1/streams/debug:start", query={"ip": destination})
+        self._start_stream("debug", destination, attempts, retry_delay)
 
     def stream_debug_stop(self) -> None:
         """PUT /v1/streams/debug:stop — stop the debug stream."""
