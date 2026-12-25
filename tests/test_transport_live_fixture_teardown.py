@@ -12,8 +12,9 @@ and ``lock.release()`` alike, and a raising ``close()`` orphaned the
   swallowed;
 * the CPU-speed tests reconcile at **entry** through the merged mechanism
   -- ``resolve_baseline_on_entry`` plus ``apply_factory_baseline`` -- which
-  runs on the Ultimate line by default and **never** on a C64 Ultimate or an
-  unidentified device, not even when ``U64_BASELINE_ON_ENTRY=1`` asks;
+  runs on the generations the manager defaults on (``ultimate`` and ``cbm``,
+  #675), honours the env opt-out, and **never** runs on an unidentified
+  device, not even when ``U64_BASELINE_ON_ENTRY=1`` asks;
 * every test in the module that writes CPU speed requests that fixture;
 * its exit restore puts **both** ``CPU Speed`` and ``Turbo Control`` back to
   the ``default`` each reported at entry (#360 -- ``set_speed(1)`` alone left
@@ -40,6 +41,9 @@ from types import SimpleNamespace
 import pytest
 
 from c64_test_harness import BASELINE_ON_ENTRY_ENV
+from c64_test_harness.backends.ultimate64_baseline import (
+    BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION,
+)
 from c64_test_harness.backends.ultimate64_helpers import Ultimate64RestoreError
 
 MODULE_PATH = Path(__file__).parent / "test_ultimate64_transport_live.py"
@@ -80,13 +84,19 @@ def _fixture_body(module, name: str):
 
 
 class _FakeLock:
-    def __init__(self, journal: list, host: str) -> None:
+    def __init__(
+        self, journal: list, host: str, *, allow_nested: bool = False,
+        outer_claim: bool = False,
+    ) -> None:
         self.journal = journal
+        # A lock shell already holds the device: only an ``allow_nested``
+        # acquirer joins it (#661); a plain one queues behind its own parent.
+        self.blocked = outer_claim and not allow_nested
         journal.append(("lock", host))
 
     def acquire(self, timeout=None, **_kw) -> bool:
         self.journal.append("acquire")
-        return True
+        return not self.blocked
 
     def release(self) -> None:
         self.journal.append("release")
@@ -168,6 +178,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         journal=journal,
         transport=_FakeTransport(journal),
         construct_error=None,
+        outer_claim=False,
         generators=[],
     )
 
@@ -187,7 +198,9 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                 entry["current"] = entry["default"]
         return SimpleNamespace(summary=lambda: "fake", drifted_items=lambda: [])
 
-    module.DeviceLock = lambda host, **_kw: _FakeLock(journal, host)
+    module.DeviceLock = lambda host, **kw: _FakeLock(
+        journal, host, outer_claim=state.outer_claim, **kw
+    )
     module.Ultimate64Transport = make_transport
     module.apply_factory_baseline = fake_baseline
     module._HOST = "device-under-test"
@@ -214,6 +227,14 @@ _RESTORE = [
 class TestTransportFixture:
     def _gen(self, probe):
         return _fixture_body(probe.module, "transport")()
+
+    def test_it_joins_a_lock_shell_that_already_holds_the_device(self, probe) -> None:
+        probe.outer_claim = True
+        try:
+            got = next(self._gen(probe))
+        except pytest.skip.Exception as exc:
+            pytest.fail(f"queued behind the outer holder: {exc}")
+        assert got is probe.transport
 
     def test_normal_exit_closes_and_releases_the_lock_last(self, probe) -> None:
         gen = self._gen(probe)
@@ -282,26 +303,65 @@ class TestSpeedFixture:
         assert probe.journal == ["baseline", ("set_speed", 1)]
 
     @pytest.mark.parametrize("env", [None, "1"])
-    @pytest.mark.parametrize("generation", ["cbm", "unknown", None, "a-future-line"])
-    def test_a_non_ultimate_device_is_never_reset_at_entry(
-        self, probe, monkeypatch, generation, env
+    def test_a_cbm_device_is_reset_at_entry_like_the_manager(
+        self, probe, monkeypatch, caplog, env
+    ) -> None:
+        """#675: the manager defaults the entry reset on for ``cbm`` (#533)."""
+        if env is not None:
+            monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, env)
+        probe.transport.client = _FakeClient("cbm", probe.journal)
+        with caplog.at_level(logging.WARNING):
+            next(self._gen(probe))
+        assert probe.journal == ["baseline", ("set_speed", 1)]
+        assert not [r for r in caplog.records if "REFUSED" in r.getMessage()]
+
+    @pytest.mark.parametrize("env", [None, "1"])
+    @pytest.mark.parametrize("generation", ["unknown", None, "a-future-line"])
+    def test_an_unidentified_device_is_never_reset_at_entry(
+        self, probe, monkeypatch, caplog, generation, env
     ) -> None:
         if env is not None:
             monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, env)
         probe.transport.client = _FakeClient(generation, probe.journal)
-        next(self._gen(probe))
-        assert "baseline" not in probe.journal
+        with caplog.at_level(logging.INFO):
+            next(self._gen(probe))
         assert probe.journal == [("set_speed", 1)]
+        if env == "1":  # asked for and refused: a WARNING naming the grade
+            graded = generation if isinstance(generation, str) else "unknown"
+            refused = [
+                r for r in caplog.records if "REFUSED" in r.getMessage()
+            ]
+            assert [r.levelno for r in refused] == [logging.WARNING]
+            assert f"generation={graded}" in refused[0].getMessage()
 
-    def test_an_unreadable_generation_is_never_reset_at_entry(self, probe) -> None:
+    @pytest.mark.parametrize("env", [None, "1"])
+    def test_an_unreadable_generation_is_never_reset_at_entry(
+        self, probe, monkeypatch, env
+    ) -> None:
+        if env is not None:
+            monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, env)
         probe.transport.client = _FakeClient(
             TimeoutError("probe timed out"), probe.journal
         )
         next(self._gen(probe))
         assert probe.journal == [("set_speed", 1)]
 
-    def test_the_env_opt_out_skips_the_ultimate_reset(self, probe, monkeypatch) -> None:
-        monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "0")
+    @pytest.mark.parametrize("name", [BASELINE_ON_ENTRY_ENV, "C64TEST_" + BASELINE_ON_ENTRY_ENV])
+    @pytest.mark.parametrize("generation", ["ultimate", "cbm"])
+    def test_the_env_opt_out_skips_the_reset(
+        self, probe, monkeypatch, generation, name
+    ) -> None:
+        monkeypatch.setenv(name, "0")
+        probe.transport.client = _FakeClient(generation, probe.journal)
+        next(self._gen(probe))
+        assert probe.journal == [("set_speed", 1)]
+
+    def test_the_grades_reset_are_the_managers_table(self, probe, monkeypatch) -> None:
+        """#675: the fixture reads the manager's per-generation default, so a
+        change there reaches it -- even with the env var asking."""
+        monkeypatch.setitem(BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION, "cbm", False)
+        monkeypatch.setenv(BASELINE_ON_ENTRY_ENV, "1")
+        probe.transport.client = _FakeClient("cbm", probe.journal)
         next(self._gen(probe))
         assert probe.journal == [("set_speed", 1)]
 
@@ -437,9 +497,9 @@ class TestSpeedRestoreEndsAtDefault:
     def test_a_drifted_entry_warns_that_exit_writes_the_default(
         self, probe, caplog
     ) -> None:
-        """#364 N4: a C64 Ultimate never resets at entry, so drift is only
-        visible in this WARNING -- which must say what exit will do."""
-        probe.transport.client = _FakeClient("cbm", probe.journal)
+        """#364 N4: with the entry reset skipped, drift is only visible in
+        this WARNING -- which must say what exit will do."""
+        probe.transport.client = _FakeClient("unknown", probe.journal)
         gen = _fixture_body(probe.module, "speed_baseline")(probe.transport)
         probe.generators.append(gen)
         with caplog.at_level(logging.WARNING):

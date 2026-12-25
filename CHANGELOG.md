@@ -25,6 +25,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`tests/test_ultimate64_transport_live.py` now resets a `cbm`-graded device (official C64 Ultimate 1.x firmware) at entry, as the manager does (#675).**
+  - *What changed:* its `speed_baseline` fixture reset only a device graded `ultimate`. It now follows the manager's per-generation default, so `cbm` is reset too. `U64_BASELINE_ON_ENTRY=0` still opts out; an unidentified device is still never reset by this module. Not yet run on official 1.x firmware.
+  - *Who is affected:* anyone running that live module with `U64_ALLOW_MUTATE=1` against official 1.x firmware.
+  - *What to do:* set `U64_BASELINE_ON_ENTRY=0` to keep the device's config.
 - **`U64SyslogListener.configure_device` writes the firmware's real config item, `Network Settings` / `Log to Syslog Server`.** It wrote `Network` / `REMOTE_SYSLOG_SERVER`, which no upstream release defines. Restore code that reads the previous value should read the `Network Settings` category. v3.16 is the first release that applies the value at runtime (09dd9fce0); earlier releases read it only when the firmware starts. A `host` that is not a dotted IPv4 address, or is `0.0.0.0`, now raises `ValueError` before any request: the firmware leaves logging off for it.
 - **`Ultimate64Client.create_d64` accepts `tracks` 35..41**, the range of the firmware route; it used to accept only 35 and 40.
 - **`uci_tcp_listen_start` / `_state` / `_socket` / `_stop` raise `UCIError` on `21,UNKNOWN COMMAND`.** Upstream firmware's network target has no listener commands, so `start` and `stop` returned silently, `state` read 0 and `socket` returned a leftover byte.
