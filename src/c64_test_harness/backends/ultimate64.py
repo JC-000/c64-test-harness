@@ -684,6 +684,12 @@ class Ultimate64Transport(HardwareTransportBase):
         in ``test_u64_streams_live.py`` passed in one run (2026-10-13).
         On the U64 Elite the stream works.
 
+        HTTP 404 "Network Host Resolve Error" raises
+        :class:`Ultimate64Error` when the device cannot resolve the
+        destination or find its hardware address on the wired port
+        (upstream ``data_streamer.cc``); it was also seen on official
+        1.2.1 soon after a cold load (#693).
+
         Returns a dict matching the :class:`BinaryViceTransport`
         ``read_framebuffer`` shape::
 
@@ -706,7 +712,8 @@ class Ultimate64Transport(HardwareTransportBase):
 
         Raises ``TransportError`` if no complete frame arrives within
         ``timeout`` seconds (typically means the device cannot reach the
-        host on UDP — a firewall, or wrong source IP).
+        host on UDP, for example because of a firewall).  A destination
+        the device cannot resolve is the HTTP 404 above, not this.
         """
         import time
 

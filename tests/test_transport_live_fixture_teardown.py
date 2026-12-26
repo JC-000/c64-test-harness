@@ -44,6 +44,7 @@ from c64_test_harness import BASELINE_ON_ENTRY_ENV
 from c64_test_harness.backends.ultimate64_baseline import (
     BASELINE_ON_ENTRY_DEFAULT_BY_GENERATION,
 )
+from c64_test_harness.backends.ultimate64_client import Ultimate64Error
 from c64_test_harness.backends.ultimate64_helpers import Ultimate64RestoreError
 
 MODULE_PATH = Path(__file__).parent / "test_ultimate64_transport_live.py"
@@ -629,3 +630,56 @@ def test_the_structure_scan_can_fail() -> None:
         "def test_read_only(transport):\n    transport.get_speed()\n"
     )
     assert speed_writers_without_the_fixture(source) == (["test_bad"], 4)
+
+
+# --------------------------------------------------------------------------- #
+# Which rejected stream starts the framebuffer test skips (#693)              #
+# --------------------------------------------------------------------------- #
+
+_RESOLVE_BODY = '{ "errors" : [ "Network Host Resolve Error" ] }'
+_NO_INTERFACE_BODY = '{ "errors" : [ "No Operational Network Interface" ] }'
+
+
+@pytest.mark.parametrize(
+    "status, body, skips",
+    [
+        (404, _RESOLVE_BODY, True),
+        (500, _NO_INTERFACE_BODY, True),
+        (404, '{ "errors" : [ "Not Found" ] }', False),
+        (404, None, False),
+        (403, _RESOLVE_BODY, False),
+        (503, _RESOLVE_BODY, False),
+    ],
+)
+def test_framebuffer_test_skips_only_the_known_stream_rejections(
+    status, body, skips
+) -> None:
+    error = Ultimate64Error(
+        f"PUT video:start returned HTTP {status}: {body}",
+        status=status, body=body,
+    )
+
+    def read_framebuffer(*, timeout):
+        raise error
+
+    live = _load_module()
+    skipped = raised = None
+    # Caught by hand: a wrong skip left to propagate would report this test
+    # as skipped, not failed.
+    try:
+        live.test_read_framebuffer_returns_one_frame(
+            SimpleNamespace(read_framebuffer=read_framebuffer)
+        )
+    except pytest.skip.Exception as exc:
+        skipped = str(exc)
+    except Ultimate64Error as exc:
+        raised = exc
+
+    if skips:
+        assert raised is None
+        assert skipped is not None and str(error) in skipped
+        if status == 404:
+            assert "#693" in skipped
+    else:
+        assert skipped is None
+        assert raised is error
