@@ -165,7 +165,10 @@ flash again, and whatever was running ends. Nothing is written to flash.
   client of the device.
 
 REST answering again does not mean every other service is up. This driver's
-own telnet navigation of the item has been exercised against a fake only.
+own telnet navigation of the item has passed a dry run and one real power
+cycle on a C64 Ultimate on a 3.15a development build ("C64 Machine" layout,
+REST outage 12.0 s, n=1); the official 1.2.1 "Power & Reset" layout is
+untested.
 
 ### WiFi Disable and Enable
 

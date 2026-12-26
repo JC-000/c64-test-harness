@@ -672,7 +672,7 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - `dry_run=True` stops after the highlight read-back and sends no ENTER. The client passed in is re-graded after the restart (`Ultimate64Client.regrade_after_power_cycle`); other clients of the device must be rebuilt. After a failed cycle, `close()` and lock release sweep `/Temp` only if a probe finds the same `unique_id` still needing it.
   - As a zone-save restart step, an identity mismatch raises `TimeZoneDeviceChangedError` and nothing more is written.
   - New package-root names: `power_cycle_via_menu`, `PowerCycleResult`, `PowerCycleError`, `PowerCycleAuthError`, `PowerCycleItemNotFoundError`, `PowerCycleHighlightError`, `PowerCycleNotProvenError`, `PowerCycleNoReturnError`, `PowerCycleIdentityError`. `run_task` and `TASK_CATEGORIES` are unchanged.
-  - Tested against a fake; not yet run on a device.
+  - Tested against a fake. The dry run and one real power cycle passed on a C64 Ultimate on a 3.15a development build ("C64 Machine" menu layout, REST outage 12.0 s, n=1); the official 1.2.1 "Power & Reset" layout is untested.
 
 - `uci_set_device_time`, `DeviceTimeSetResult`, `DeviceTimeError`, `DeviceTimeMismatchError`, `DeviceTimeOffsetError` (#638): set the device clock through UCI DOS `SET_TIME` from an aware datetime, converted to the device's zone, verified by the reply and a second read; an error of about an hour (the reported daylight-saving defect on C64 Ultimate hardware) raises `DeviceTimeOffsetError`. The result carries `sntp_enabled`: with SNTP on a later reply overwrites the set; see the module docstring.
 - `extract_reu_via_file`, `reu_file_timeout`, `REUFileUnavailableError`, `REU_EXTRACT_DIR` (#607).

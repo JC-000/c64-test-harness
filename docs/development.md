@@ -618,7 +618,7 @@ resets, RAM writes and stream start/stop are outside it and not scanned.
 
 | Gate | Test | Needs | What it pins |
 |---|---|---|---|
-| `U64_POWER_CYCLE_LIVE=1` (the real cycle also needs *mutate*) | `tests/test_power_cycle_via_menu_live.py` | "Telnet Remote Menu" enabled; a `U64 == 2` device (others skip) | `power_cycle_via_menu` (#639): the dry run presses nothing and reads the highlight back on "Power Cycle"; the real test **restarts the device** once and sees a RAM time-zone marker undone by the reload from flash. Not run on a device yet. |
+| `U64_POWER_CYCLE_LIVE=1` (the real cycle also needs *mutate*) | `tests/test_power_cycle_via_menu_live.py` | "Telnet Remote Menu" enabled; a `U64 == 2` device (others skip) | `power_cycle_via_menu` (#639): the dry run presses nothing and reads the highlight back on "Power Cycle"; the real test **restarts the device** once and sees a RAM time-zone marker undone by the reload from flash. Both passed on a C64 Ultimate on a 3.15a development build ("C64 Machine" layout, REST outage 12.0 s, n=1); the official 1.2.1 "Power & Reset" layout is untested. |
 | `U64_NOTICE_LIVE=1` | `tests/test_unlocked_notice_live.py` | run with `U64_HOST` unset; `U64_NOTICE_HOST` names the device and is required (no default, #275) | unlocked-client notice 0× on a locked lane, 1× bare, thread-scoped under `run_parallel` (#206) |
 | `SID_ADDRESSING_LIVE=1` (*mutate*) | `tests/test_sid_addressing_isolation_live.py` | two SIDs fitted | distinct decode with mirroring off, aliasing with it on, read-back raises on mismatch (#204) |
 | `AUDIO_RATE_LIVE=1` | `tests/test_audio_rate_lock_live.py` | NTSC, ≥ 60 s capture | `U64_NTSC_AUDIO_RATE_HZ` via the 64:3 identity; drop/reorder runs discarded (#205) |
