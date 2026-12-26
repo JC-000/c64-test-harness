@@ -109,6 +109,12 @@ def stub_x64sc(tmp_path):
     launcher = bindir / "x64sc-launch"
     launcher.write_text(f'#!/bin/sh\nexec "{sleeper}" "${{STUB_SECS:-120}}"\n')
     launcher.chmod(0o755)
+    # The first run of a fresh launcher and binary can take seconds on
+    # macOS (security assessment), with the PID still "/bin/sh <launcher>".
+    # Pay that here, not inside a test's timing window.  It must go
+    # through the launcher: running only the binary is not enough.
+    subprocess.run([str(launcher)], env=dict(os.environ, STUB_SECS="0"),
+                   check=True, timeout=60)
     return launcher, sleeper
 
 
@@ -494,8 +500,9 @@ def test_detached_process_is_left_running_at_exit(stub_x64sc):
         assert res.returncode == 0, res.stderr
         assert pid is not None, res.stdout
         time.sleep(0.5)
-        assert _alive(pid) and _is_stub(pid, sleeper), (
-            "a detached x64sc was stopped at interpreter exit"
+        assert _alive(pid), "a detached x64sc was stopped at interpreter exit"
+        assert _is_stub(pid, sleeper), (
+            f"detached PID {pid} is alive but is not running the stand-in"
         )
     finally:
         if pid is not None:
