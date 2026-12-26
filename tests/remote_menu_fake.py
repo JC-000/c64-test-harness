@@ -264,6 +264,10 @@ class FakeUltimate:
         with the page still rendering, so the "still printing" popup opens
         over what is left of the progress box.
     :param task_right_ignored: RIGHT and ENTER on a category open nothing.
+    :param unreadable_items: task-submenu items that are drawn without the
+        selection colour while the cursor is on them, so the highlight cannot
+        be read (reported for the item under Power OFF on official 1.2.1,
+        #639; how the firmware draws it there is not established).
     :param task_key_ignored: the task key opens nothing (a build that maps it
         to something else).
     :param refuse_after_commit: once a task action has run, every new
@@ -348,6 +352,7 @@ class FakeUltimate:
         flush_outlasts_wait: bool = False,
         task_right_ignored: bool = False,
         task_key_ignored: bool = False,
+        unreadable_items: tuple[str, ...] = (),
         refuse_after_commit: bool = False,
         dead_keys: tuple[str, ...] = (),
         tape: bool = False,
@@ -428,6 +433,7 @@ class FakeUltimate:
         self.flush_outlasts_wait = flush_outlasts_wait
         self.task_right_ignored = task_right_ignored
         self.task_key_ignored = task_key_ignored
+        self.unreadable_items = unreadable_items
         self.refuse_after_commit = refuse_after_commit
         self.dead_keys = set(dead_keys)
         self.tape = tape
@@ -1267,7 +1273,10 @@ class _Session:
             stop = max(top + 1, min(top + self.task_index, top + rows - 1 - srows))
             sleft = left + 30 - 1 - w
             sgrs = [self.dev.sgr_fg if en else SGR_INACTIVE for _, en in self.sub]
-            self.compose_box(scr, stop, sleft, w, srows, labels, sel=self.sub_index, sgrs=sgrs)
+            sel = self.sub_index
+            if labels[sel] in self.dev.unreadable_items:
+                sel = None
+            self.compose_box(scr, stop, sleft, w, srows, labels, sel=sel, sgrs=sgrs)
             hook_row = top + 1 + self.task_index
             hook = "q" if hook_row in (stop, stop + srows - 1) else "k"
             _put(scr, hook_row, sleft, hook, SGR_FG, glyph=True)

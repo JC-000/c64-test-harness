@@ -279,6 +279,14 @@ def _cpu_speed_presets(client: Ultimate64Client) -> tuple[str, ...] | None:
     return result
 
 
+def _forget_cpu_speed_presets(client: Ultimate64Client) -> None:
+    """Drop *client*'s cached presets (the firmware may have changed)."""
+    try:
+        _CPU_SPEED_PRESETS_CACHE.pop(client, None)
+    except TypeError:  # non-weakrefable client stand-in: never cached
+        pass
+
+
 def max_cpu_speed_mhz(client: Ultimate64Client) -> int:
     """Return this device's maximum turbo CPU speed in MHz.
 
@@ -1654,6 +1662,14 @@ _ITEM_SID_PROBE = SID_SLOT_ADDRESS_ITEMS[SidSlot.SOCKET1]
 _SID_ADDRESS_CHOICES_CACHE: "weakref.WeakKeyDictionary[Ultimate64Client, tuple[str, ...]]" = (
     weakref.WeakKeyDictionary()
 )
+
+
+def _forget_sid_address_choices(client: Ultimate64Client) -> None:
+    """Drop *client*'s cached choices (the firmware may have changed)."""
+    try:
+        _SID_ADDRESS_CHOICES_CACHE.pop(client, None)
+    except TypeError:  # non-weakrefable client stand-in: never cached
+        pass
 
 
 def _sid_address_choices(client: Ultimate64Client) -> tuple[str, ...] | None:

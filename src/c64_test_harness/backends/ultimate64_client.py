@@ -667,6 +667,12 @@ class Ultimate64Client:
     and ``docs/device_locking.md``.
     """
 
+    #: The ``write_mem_query_threshold=`` kwarg was given.
+    _threshold_pinned: bool = False
+    #: The device may have restarted since the grade was read; see
+    #: :meth:`regrade_after_power_cycle`.
+    _restart_unconfirmed: bool = False
+
     def __init__(
         self,
         host: str,
@@ -685,7 +691,9 @@ class Ultimate64Client:
         :param password: ``X-Password`` header value (optional).
         :param port: HTTP port (default 80).
         :param timeout: per-request socket timeout in seconds.
-        :param write_mem_query_threshold: payload-size cutoff (in bytes)
+        :param write_mem_query_threshold: only this argument pins the cutoff
+            across :meth:`regrade_after_power_cycle`; assigning the attribute
+            does not. It is the payload-size cutoff (in bytes)
             at which :meth:`write_mem` switches from the legacy
             ``PUT ?data=<hex>`` form to the ``POST`` raw-byte form. If
             ``None`` (the default), it is derived from :attr:`capabilities`:
@@ -810,6 +818,7 @@ class Ultimate64Client:
             # needed at construction; ``capabilities`` stays lazy and this
             # path issues no HTTP traffic at all.
             self.write_mem_query_threshold = int(write_mem_query_threshold)
+            self._threshold_pinned = True
             if class_poked:
                 _log.warning(
                     "Ultimate64Client(%s): %s.WRITE_MEM_QUERY_THRESHOLD = %r "
@@ -950,6 +959,119 @@ class Ultimate64Client:
         self._device_unique_id = uid.strip() if isinstance(uid, str) and uid.strip() else None
         return info
 
+    def regrade_after_power_cycle(
+        self, info: dict | None, *, expected_unique_id: str | None = None
+    ) -> None:
+        """Forget what a restart of the device invalidates. No request.
+
+        A restart reloads flash and may boot different firmware (a volatile
+        image gives way to the flashed one), so the grade, the cached CPU-speed
+        and SID-address lists and the device's ``/Temp`` accounting are stale.
+        :func:`~c64_test_harness.backends.ultimate64_remote_menu.power_cycle_via_menu`
+        calls this. **Other** client objects for the same device keep their old
+        grade: build new ones.
+
+        :param info: ``GET /v1/info`` from the same device after a restart that
+            was observed. The client is graded from it, a
+            ``write_mem_query_threshold=`` kwarg staying in force, and the
+            ledger reads as in a new process. ``None`` (or an *info* without a
+            readable ``firmware_version``): whether, or into what, the device
+            restarted is unknown. The client is then treated as leak-prone,
+            with hygiene armed (an explicit ``temp_hygiene=`` or
+            ``U64_AUTO_TEMP_GC`` still decides), until a probe before an upload
+            or drain answers; counts and blocks are kept. A ``close()`` or lock
+            release sweeps only if that probe finds *expected_unique_id* there
+            and the grade it reports still arms.
+        :param expected_unique_id: the ``unique_id`` the device had before the
+            restart; defaults to the one in *info*, else the last one probed.
+            With none known, ``close()`` and lock release do not sweep.
+
+        Only the ``write_mem_query_threshold=`` constructor argument pins the
+        threshold: a value assigned to the attribute directly is overwritten
+        here. A client built with that argument, which has not probed and so is
+        disarmed, is graded here and can become armed.
+        """
+        from .ultimate64_helpers import (
+            _forget_cpu_speed_presets,
+            _forget_sid_address_choices,
+        )
+
+        _forget_cpu_speed_presets(self)
+        _forget_sid_address_choices(self)
+        caps = None if info is None else DeviceCapabilities.from_info(info)
+        if caps is None or caps.firmware_version is None:
+            expected = str(
+                expected_unique_id
+                or (info or {}).get("unique_id")
+                or self._device_unique_id
+                or ""
+            ).strip()
+            self._restart_unconfirmed = True
+            self._capabilities = None
+            self._apply_grade_threshold()
+            self._temp_ledger.restart_unconfirmed(expected)
+            return
+        self._apply_probed_grade(info)
+        self._temp_ledger.power_cycled()
+        self.log_device_grading()
+
+    def _apply_probed_grade(self, info: dict) -> None:
+        self._restart_unconfirmed = False
+        self._capabilities = DeviceCapabilities.from_info(info)
+        uid = info.get("unique_id")
+        if isinstance(uid, str) and uid.strip():
+            self._device_unique_id = uid.strip()
+        self._probe_attempted = True
+        self._reprobed = False
+        self._apply_grade_threshold()
+        ledger = self._temp_ledger
+        with ledger.lock:
+            expected = ledger.restart_expected_uid
+            if expected and isinstance(uid, str) and uid.strip() == expected:
+                ledger.restart_resolved(still_armed=self.temp_hygiene_armed)
+
+    def _restart_probe_allows_sweep(self, expected: str, reason: str) -> bool:
+        """Probe before a drain while a restart is unconfirmed.
+
+        ``True`` only if the device answering is *expected* and the grade it
+        reports still arms hygiene. Anything else may be a device whose lock
+        this process does not hold, or nothing at all.
+        """
+        info = self._probe_info(timeout=self.timeout)
+        caps = None if info is None else DeviceCapabilities.from_info(info)
+        if caps is None or caps.firmware_version is None:
+            why = "nothing answered /v1/info with a firmware version"
+        elif not expected or self._device_unique_id != expected:
+            why = (
+                f"the device answering has unique_id {self._device_unique_id!r}, "
+                f"not {expected!r}"
+            )
+        else:
+            self._apply_probed_grade(info)
+            self.log_device_grading()
+            return self.temp_hygiene_armed
+        _log.warning(
+            "U64 /Temp drain on %s (%s): not sweeping; a restart of the device "
+            "is unconfirmed and %s.",
+            self.host, reason, why,
+        )
+        return False
+
+    def _apply_grade_threshold(self) -> None:
+        """Set the threshold again from the cached grade, as ``__init__`` does."""
+        poked = self.WRITE_MEM_QUERY_THRESHOLD
+        if "WRITE_MEM_QUERY_THRESHOLD" not in self.__dict__:
+            if self._threshold_pinned:
+                return
+            if isinstance(poked, _ShippedThreshold):
+                caps = self.cached_capabilities
+                self.write_mem_query_threshold = (
+                    THRESHOLD_POST_RISKY if caps is None
+                    else caps.write_mem_query_threshold
+                )
+                return
+        self.write_mem_query_threshold = self._effective_poked_threshold(poked, "")
+
     def _maybe_reprobe_capabilities(self) -> None:
         """Re-probe once, on evidence that a device is actually there.
 
@@ -991,6 +1113,12 @@ class Ultimate64Client:
         the conservative 128 it holds is safe on any firmware, costing
         only extra PUTs on a device that turns out to carry the fix.
         """
+        if self._restart_unconfirmed and not self._probing:
+            info = self._probe_info(timeout=self.timeout)
+            if isinstance(info, dict) and DeviceCapabilities.from_info(info).firmware_version:
+                self._apply_probed_grade(info)
+                self.log_device_grading()
+            return
         if self._reprobed or self._probing or not self._probe_attempted:
             return
         if not self._saw_successful_request:
@@ -1214,7 +1342,9 @@ class Ultimate64Client:
         1. the ``temp_hygiene=`` constructor argument, if given;
         2. ``$U64_AUTO_TEMP_GC`` — truthy forces the pass on for *any*
            device, falsy forces it off;
-        3. otherwise the device's firmware:
+        3. armed, if the device may have restarted and no probe has graded it
+           since (:meth:`regrade_after_power_cycle`);
+        4. otherwise the device's firmware:
            :attr:`~c64_test_harness.backends.u64_capabilities.DeviceCapabilities.runner_wedge_possible`
            ``False`` (the upstream collector is present — Ultimate-line 3.15 and
            later, C64 Ultimate 1.2.1 and later) disarms; ``True`` or ``None`` (absent, or the version
@@ -1255,6 +1385,8 @@ class Ultimate64Client:
         override = _auto_gc_override()
         if override is not None:
             return override
+        if self._restart_unconfirmed:
+            return True
         # Deliberately reads the *cached* capabilities rather than the
         # probing property: arming must never issue HTTP of its own, so
         # a client that has never probed (one constructed with an
@@ -1495,7 +1627,11 @@ class Ultimate64Client:
         (#513 review, finding 2).
         """
         caps = self.cached_capabilities
-        return caps is None or caps.runner_wedge_possible is not False
+        return (
+            self._restart_unconfirmed
+            or caps is None
+            or caps.runner_wedge_possible is not False
+        )
 
     def _refuse_unlocked(self, operation: str) -> None:
         """Always raises: ``U64_TEMP_GC_REQUIRED=0`` does **not** lift this.
@@ -1741,7 +1877,8 @@ class Ultimate64Client:
                 # the leaking-lane path (the FTP-enable attempt, the block on
                 # failure) is still decided by what *it* did (#263, #264).
                 leaked = self._own_pending_temp_attachments() > 0
-                if leaked:
+                expected = self._temp_ledger.restart_expected_uid
+                if leaked and expected is None:
                     # Something leaked, so a device is demonstrably there:
                     # settle the grade before deciding not to clean up after
                     # it. Deliberately not done on a zero count -- that would
@@ -1764,10 +1901,7 @@ class Ultimate64Client:
                         self.host, reason,
                     )
                     return False
-                if leaked:
-                    self._run_temp_hygiene(reason)
-                    return True
-                if not (under_lock or self._holds_device_lock()):
+                if not (leaked or under_lock or self._holds_device_lock()):
                     _log.debug(
                         "U64 /Temp drain on %s (%s): this client leaked nothing and "
                         "does not hold the device lock; not sweeping other lanes' "
@@ -1775,7 +1909,14 @@ class Ultimate64Client:
                         self.host, reason,
                     )
                     return False
-                self._sweep_inherited_temp(reason)
+                if expected is not None and not self._restart_probe_allows_sweep(
+                    expected, reason
+                ):
+                    return False
+                if leaked:
+                    self._run_temp_hygiene(reason)
+                else:
+                    self._sweep_inherited_temp(reason)
                 return True
         except Exception as exc:  # noqa: BLE001 - a drain must never fail a run
             _log.debug(
