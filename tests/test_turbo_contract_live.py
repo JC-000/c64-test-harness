@@ -140,7 +140,7 @@ def client() -> Ultimate64Client:
     contract in docs/u64_recovery.md).
     """
     assert _HOST is not None
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     try:
         lock.acquire_or_raise(timeout=120.0, progress_window=60.0)
     except DeviceLockTimeout as exc:

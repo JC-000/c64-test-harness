@@ -188,7 +188,7 @@ def u64_client():
     """
     host = os.environ.get("U64_HOST")
     pw = os.environ.get("U64_PASSWORD")
-    lock = DeviceLock(host)
+    lock = DeviceLock(host, allow_nested=True)
     try:
         lock.acquire_or_raise(timeout=120.0)
     except DeviceLockTimeout as e:
