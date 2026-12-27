@@ -22,9 +22,11 @@ from c64_test_harness.backends.ultimate64_remote_menu import (
 from c64_test_harness.tools import flash_esp as cli
 
 from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge
-from remote_menu_fake import FakeUltimate
+from remote_menu_fake import FakeUltimate, lockstep
 
-FAST = RemoteMenuTiming(connect_timeout=2.0, first_byte_timeout=0.5, idle_gap=0.03,
+# Reads are in lockstep with the fake (see the `make` fixture), so no result here
+# hangs on idle_gap or first_byte_timeout; the other limits are generous.
+FAST = RemoteMenuTiming(connect_timeout=30.0, first_byte_timeout=0.5, idle_gap=0.03,
                         max_drain=5.0, poll_interval=0.05, first_probe_delay=0.05)
 ALLOWED_KEYS = {"UP", "DOWN", "RIGHT", "LEFT", "PAGEUP", "PAGEDOWN", "ENTER", "o"}
 ESP = "/USB1/espflash/raw_u64.esp"
@@ -54,8 +56,9 @@ def held_name(tmp_path):
 
 
 @pytest.fixture
-def make():
+def make(monkeypatch):
     fakes = []
+    closed_unread = lockstep(monkeypatch, fakes)
 
     def _make(**kw):
         fake = FakeUltimate(**kw)
@@ -69,13 +72,14 @@ def make():
             assert set(s.keys) <= ALLOWED_KEYS, f"disallowed key sent: {s.keys}"
             assert b"\n" not in bytes(s.raw)
         f.stop()
+    assert closed_unread == [], "closed without reading the redraw after a send"
 
 
 def _flash(menu, **kw):
     kw.setdefault("confirm_module_flash", True)
     kw.setdefault("ping", lambda ip: True)
-    kw.setdefault("timeout", 3.0)
-    kw.setdefault("verify_timeout", 3.0)
+    kw.setdefault("timeout", 30.0)
+    kw.setdefault("verify_timeout", 30.0)
     return menu.flash_esp(ESP, **kw)
 
 
@@ -145,7 +149,8 @@ def test_wifi_that_never_comes_back_fails_verification(make, held):
 
 
 def test_a_ping_that_never_answers_fails_verification(make, held):
-    fake, menu = make()
+    # Link Up on the first poll, so the short verify_timeout only bounds the ping loop
+    fake, menu = make(wifi_after_esp=[{"state": "link-up", "ip": "10.0.0.82"}])
     with pytest.raises(EspFlashVerifyError) as exc:
         _flash(menu, ping=lambda ip: False, verify_timeout=0.4)
     assert exc.value.result.wifi_back and not exc.value.result.ping_ok
@@ -262,7 +267,7 @@ def _run_cli(tmp_path, make, extra=(), dest="/USB1/espflash/raw_u64.esp", checke
     rc = cli.main(
         ["--host", "127.0.0.1", "--esp", str(esp), "--platform", "u64e",
          "--esp-image-tool", str(tool), "--dest", dest, *(["--confirm-module-flash"] if confirm else []),
-         "--timeout", "2", "--verify-timeout", "2", *extra],
+         "--timeout", "30", "--verify-timeout", "30", *extra],
         menu_factory=lambda host: menu, ping=ping,
         put=put, get=get,
         ident_probe=ident_probe, ident_poll=0.05,
@@ -348,6 +353,8 @@ def test_cli_reads_the_ident_only_outside_the_flash_window(tmp_path, make, held,
     rc, calls, lock, fake = _run_cli(tmp_path, make, extra=["--allow-same-ident"], ident_probe=None)
     labels = [c[0] for c in fake.all_commits()]
     assert labels == ["Disable", "Enable", "Flash into ESP32", "Disable", "Enable"], labels
+    # the order of the actions alone cannot see a read between the ENTER and the popup's answer
+    assert fake.esp_window_intrusions == [] and not fake.esp_window_open
     assert rc == 0
 
 
