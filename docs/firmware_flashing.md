@@ -614,7 +614,8 @@ path) and refuses any other: `ram_run = true` for `ram_run_u64.py`;
 `jtag_adapter_location` and `jtag_adapter_baud` for `jtag_load.py`, plus
 `jtag_scan_only = true` for a device that may only be scanned;
 `jtag_blaster_ssh` and `jtag_blaster_cable` for `blaster_load_u64.py`;
-`outlet` and `outlet_kind` for `power_outlet.py`. The host still reaches its
+`outlet` and `outlet_kind` for `power_outlet.py`, plus an optional
+`product`. The host still reaches its
 `unique_id` through `devices.toml`, so a `bench.toml` table alone binds
 nothing; `docs/development.md` has the details. Each takes the device's `DeviceLock`,
 joins it when the calling process already holds it (`allow_nested`), and
@@ -783,6 +784,21 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
   - Any other product, none, or REST down: the cut only. An explicit
     `graceful=True` or `--c64u-poweroff` is refused there, before the
     outlet is switched.
+  - **A board that does not answer before the cut** (#621) has no
+    product to read. The optional `product` key of its `bench.toml`
+    table supplies one, spelled as `/v1/info` reports it: "Ultimate 64",
+    "Ultimate 64 Elite", "C64 Ultimate (MK1)", "C64 Ultimate" or
+    "Ultimate 64-II"; anything else refuses the file before the outlet
+    is read or switched. With it, a silent U64-line board ends
+    `off-awaiting-button` (exit 3) if nothing answers, and the other
+    products get their own hint. The key never permits a poweroff. A
+    board that does answer is taken at its word, and the log says when
+    that disagrees with the key. The record keeps `product` as what
+    `/v1/info` said and puts the key under `bound_product`.
+    **Before adding the key:** every copy of the bench scripts from
+    before it existed (tag `v0.15.0` included) refuses the whole
+    `bench.toml` with `unknown key(s) ['product']`, for every device and
+    every script that reads the file.
   - The outlet is never left off: any error after switching it off
     switches it back on before raising.
 

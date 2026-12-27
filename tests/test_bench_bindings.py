@@ -61,6 +61,15 @@ def test_the_volatile_baseline_keys_are_read(bench):
     assert bb.bench_table("abc123") == table
 
 
+PRODUCTS = ["Ultimate 64", "Ultimate 64 Elite", "C64 Ultimate", "Ultimate 64-II", "C64 Ultimate (MK1)"]
+
+
+@pytest.mark.parametrize("product", PRODUCTS)
+def test_the_product_key_takes_the_product_strings_of_v1_info(bench, product):
+    bench.write_text(f'[devices.abc123]\nproduct = "{product}"\n')
+    assert bb.bench_table("abc123") == {"product": product}
+
+
 def test_an_unbound_device_has_no_table(bench):
     bench.write_text(GOOD)
     assert bb.bench_table("fed789") == {}
@@ -104,13 +113,20 @@ def test_a_missing_file_is_refused_and_named(bench):
     "[devices.abc123]\nvolatile_baseline_bit = 7\n",
     f'[devices.abc123]\nvolatile_baseline_bit_sha256 = "{"g" * 64}"\n',
     f'[devices.abc123]\nvolatile_baseline_jtag_sha256 = "{"0" * 63}"\n',
+    '[devices.abc123]\nproduct = "u64e"\n',
+    '[devices.abc123]\nproduct = "ultimate 64"\n',
+    '[devices.abc123]\nproduct = "Ultimate 64 "\n',
+    '[devices.abc123]\nproduct = ""\n',
+    "[devices.abc123]\nproduct = 64\n",
+    '[devices.abc123]\nproduct = ["Ultimate 64"]\n',
 ], ids=["ram-run-str", "ram-run-int", "scan-only-int", "baud-str", "baud-bool", "baud-zero", "location-int",
         "location-blank", "outlet-empty", "kind-int", "blaster-ssh-option", "blaster-ssh-shell", "blaster-ssh-space",
         "blaster-ssh-subshell", "blaster-ssh-backtick", "blaster-ssh-pipe", "blaster-ssh-empty",
         "blaster-ssh-int", "blaster-port-str", "blaster-port-range", "blaster-port-bool", "blaster-identity-option",
         "blaster-cable-blank", "blaster-env-int", "blaster-jtagd-empty",
         "baseline-image-empty", "baseline-sha-short",
-        "baseline-hash-not-hex", "baseline-bit-int", "baseline-bit-sha-not-hex", "baseline-jtag-sha-short"])
+        "baseline-hash-not-hex", "baseline-bit-int", "baseline-bit-sha-not-hex", "baseline-jtag-sha-short",
+        "product-family", "product-case", "product-space", "product-empty", "product-int", "product-list"])
 def test_a_value_of_the_wrong_type_is_refused(bench, text):
     bench.write_text(text)
     with pytest.raises(bb.BenchBindingError, match="must be"):

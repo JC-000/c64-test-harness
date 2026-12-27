@@ -10,6 +10,12 @@ the table of the unique_id that the alias map (devices.toml) folds HOST to:
     [devices.abc123]
     outlet = "http://<plug address>"    # static DHCP lease
     outlet_kind = "shelly-gen2"         # or "tasmota"
+    product = "Ultimate 64 Elite"       # optional, see below
+
+``product`` is the /v1/info product of that board, for when it cannot be asked. It is used only when /v1/info does
+not answer in step 1: the outcome and the hints below are then that product's. It never permits a poweroff (nothing
+can be sent to a board that does not answer). A board that does answer is taken at its word, also when its answer has
+no usable product, and the log says when the answer disagrees with the key.
 
 Sequence (from the #1042 review: graceful poweroff, then 10 s with the outlet off), all under the device's
 DeviceLock (allow_nested, so a driver that holds it can call this):
@@ -34,7 +40,7 @@ Power back at the outlet is not the machine back on. What step 4 can expect depe
     result "off-awaiting-button", and the command prints that record and exits 3.
   * the C64U class: its ESP32 module decides, by its power-on mode (below).
   * anything else: nothing is known; a board that does not answer is an OutletError with a hint to check. That
-    includes a board that did not answer before the cut, whose product was never read.
+    includes a board that did not answer before the cut and has no ``product`` key: its product was never read.
 A board of any product that does answer after the cycle, but with another hash than --expect-hash, is running: that
 is a failed cycle naming both hashes, never the stay-off outcome, and it gets no power-up advice (pressing the
 power button of a running U64 switches it off).
@@ -42,7 +48,8 @@ Exit codes of cycle: 0 the board answered again, 3 a U64-line board stayed off a
 outlet, the button is needed), 2 refused or failed. In this script 3 means only that: a DeviceLock timeout exits 2
 here, unlike the scripts that exit 3 (_u64_host.NO_LOCK_EXIT) when they could not take the lock.
 
-The poweroff decision is made from the /v1/info product read in step 1, under the lock, never from a device id:
+The poweroff decision is made from the /v1/info product read in step 1, under the lock, never from a device id or
+the ``product`` key:
   * "Ultimate 64", "Ultimate 64 Elite": the poweroff is sent unless --no-graceful is given, as before this
     decision moved to the product (the #1042 sequence). Basis, by source only: both are U64 == 1 builds that switch
     off through the same power register, and the board revision picks which name it reports. The poweroff costs no
@@ -59,7 +66,9 @@ The poweroff decision is made from the /v1/info product read in step 1, under th
     after a poweroff or a cut is known either way.
 Every refusal comes before the outlet is switched. The record keeps "graceful" (poweroff sent or not) and
 "c64u_poweroff" (sent to a C64U-class product) as the resolved decision, adds "poweroff" (same as "graceful") and
-"product", adds "expect_off_until_button" (true for the U64 line), and puts the arguments under "requested". A
+"product" (from /v1/info only), adds "bound_product" (the ``product`` key, or null), adds "expect_off_until_button"
+(true for the U64 line; for a board silent in step 1 it follows the key, then whatever answers after the cycle),
+and puts the arguments under "requested". A
 dry run reads the plug only, never the Ultimate, so it cannot make the decision: its resolved keys are null.
 """
 from __future__ import annotations
@@ -180,8 +189,8 @@ KINDS = {"shelly-gen2": ShellyGen2, "tasmota": Tasmota}
 
 
 def outlet_binding(uid: str, path: Path | None = None) -> dict:
-    """{"outlet": url, "outlet_kind": kind} from bench.toml for this unique_id; refuse if absent, or if the file is
-    missing or broken."""
+    """{"outlet": url, "outlet_kind": kind} from bench.toml for this unique_id, plus "product" when the table has
+    one; refuse if the outlet is absent, or if the file is missing or broken."""
     try:
         tbl = bench_table(uid, path)
     except BenchBindingError as e:
@@ -189,7 +198,7 @@ def outlet_binding(uid: str, path: Path | None = None) -> dict:
     if not tbl.get("outlet") or tbl.get("outlet_kind") not in KINDS:
         raise OutletError(f"no outlet bound to device {uid} in {path or bench_file_path()} (need outlet = URL, "
                           f"outlet_kind in {sorted(KINDS)})")
-    return {"outlet": tbl["outlet"], "outlet_kind": tbl["outlet_kind"]}
+    return {k: tbl[k] for k in ("outlet", "outlet_kind", "product") if k in tbl}
 
 
 def _uid(host: str) -> str:
@@ -197,6 +206,13 @@ def _uid(host: str) -> str:
     if uid is None:
         raise OutletError(f"{host} is not in devices.toml, so it has no outlet binding")
     return uid
+
+
+def _note_disagreement(uid: str, live, bound: str | None, log) -> None:
+    """Say so when a board that answered reports another product than the bench bindings' ``product`` key."""
+    if bound is not None and live != bound:
+        log(f"NOTE: {uid} reports product {live!r}, which disagrees with product = {bound!r} in the bench bindings; "
+            "the board's answer is used")
 
 
 def _set_checked(outlet, on: bool, sleep, tries: int = 3) -> None:
@@ -253,6 +269,7 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
                           "each other; give one")
     uid = _uid(host)
     b = binding or outlet_binding(uid)
+    bound = b.get("product")                       # stands in for /v1/info only when that does not answer
     if expect_git_hash is not None:
         expect_git_hash = jl.check_git_hash(expect_git_hash)
     outlet = (outlet_factory or (lambda bb: KINDS[bb["outlet_kind"]](bb["outlet"], host=host)))(b)
@@ -260,7 +277,7 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
            "outlet": b["outlet"], "off_s": off_s,
            "requested": {"graceful": graceful, "c64u_poweroff": c64u_poweroff},
            # the resolved decision, made under the lock from the /v1/info product (lane scripts read these keys)
-           "graceful": None, "c64u_poweroff": None, "poweroff": None, "product": None,
+           "graceful": None, "c64u_poweroff": None, "poweroff": None, "product": None, "bound_product": bound,
            # the board is a U64-line product: not expected to answer again until its power button is pressed
            "expect_off_until_button": None}
     if dry_run:
@@ -274,13 +291,19 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
             raise OutletError(f"{host} answers as {pre.get('unique_id')}, bound is {uid}: wrong plug mapping?")
         product = None if pre is None else pre.get("product")
         rec["product"] = product
+        if pre is not None:
+            _note_disagreement(uid, product, bound, log)
+        elif bound is not None:
+            log(f"{uid} does not answer /v1/info: taking it to be a {bound!r}, from the bench bindings (not read "
+                "from the board)")
+        known = bound if pre is None else product      # what the outcome and the hints go by, never the poweroff
         poweroff = _decide_poweroff(uid, product, rest_up=pre is not None, graceful=graceful,
                                     c64u_poweroff=c64u_poweroff, log=log)
         rec["poweroff"] = rec["graceful"] = poweroff
         rec["c64u_poweroff"] = poweroff and product in C64U_PRODUCTS
-        stays_off = rec["expect_off_until_button"] = isinstance(product, str) and product in GRACEFUL_PRODUCTS
+        stays_off = rec["expect_off_until_button"] = isinstance(known, str) and known in GRACEFUL_PRODUCTS
         if stays_off:                                  # said before anything is sent or switched
-            log(f"NOTE: {uid} is a {product!r}: {STAYS_OFF_NOTICE}")
+            log(f"NOTE: {uid} is a {known!r}: {STAYS_OFF_NOTICE}")
         if poweroff:
             try:
                 client_factory(host).poweroff(confirm_irrecoverable=True)
@@ -318,21 +341,29 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
                 raise OutletError(str(e)) from e
             answered = getattr(e, "last_info", None)
             if answered is not None:                   # it is up, on another build: no power-up question either
+                if pre is None:
+                    _note_disagreement(uid, answered.get("product"), bound, log)
                 raise OutletError(f"{uid} answers after the cycle with git hash "
                                   f"{answered.get('git_commit_hash')!r}, expected {expect_git_hash!r}: the board "
                                   f"is running, on another build. ({e})") from e
+            named = (f" It did not answer before the cut; the bench bindings name it {bound!r}."
+                     if pre is None and bound is not None else "")
             if stays_off:
                 rec["result"] = RESULT_STAYS_OFF
-                raise OutletStaysOffError(f"{e}. This is the expected outcome, not a failed cycle: "
+                raise OutletStaysOffError(f"{e}.{named} This is the expected outcome, not a failed cycle: "
                                           f"{STAYS_OFF_NOTICE}. The outlet is on; press the button.", rec) from e
             hint = (" The C64U powers up after AC restore by its power-on mode (power_state.c:130-158)"
                     + ("; the poweroff stored last-state OFF, so only mode ON brings it back." if poweroff else ".")
-                    if isinstance(product, str) and product in C64U_PRODUCTS else
+                    if isinstance(known, str) and known in C64U_PRODUCTS else
                     " Its product could not be read before the cut, so which of these applies is unknown: "
                     f"{STAYS_OFF_NOTICE}; a C64U-class board powers up by itself only as its power-on mode says."
-                    if pre is None else
+                    if pre is None and bound is None else
                     " Check whether this device powers up by itself when AC returns.")
-            raise OutletError(f"{e}.{hint}") from e
+            raise OutletError(f"{e}.{named}{hint}") from e
+        if pre is None:                                # silent before the cut: what answers now wins over the key
+            live = rec["info"].get("product")
+            _note_disagreement(uid, live, bound, log)
+            rec["expect_off_until_button"] = isinstance(live, str) and live in GRACEFUL_PRODUCTS
         rec["result"] = "ok"
         return rec
 

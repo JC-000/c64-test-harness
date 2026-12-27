@@ -567,3 +567,146 @@ def test_no_graceful_and_the_c64u_poweroff_flag_contradict_and_are_refused(env, 
     with pytest.raises(SystemExit) as e:
         po.main(["cycle", "c64u", "--no-graceful", "--c64u-poweroff"])
     assert e.value.code == 2 and called == []
+
+
+# -- the bench file's `product` key: stands in for /v1/info only when the board does not answer (#621) -------------
+
+class Silent(Client):
+    """REST answers neither before nor after the cycle."""
+
+    def get_info(self):
+        raise ConnectionError
+
+
+@pytest.mark.parametrize("product", U64_LINE)
+def test_a_silent_board_the_bench_file_names_as_u64_line_is_off_awaiting_the_button(env, product):
+    ev = env
+    plug = Plug(ev)
+    said = []
+
+    def log(m):
+        said.append(m)
+        if STAYS_OFF in m:
+            ev.append(("notice",))
+
+    with pytest.raises(po.OutletStaysOffError) as e:
+        cycle(ev, plug, Silent(ev, plug, None, None), host="u64e", up_timeout=0, log=log,
+              binding=dict(BIND, product=product))
+    assert ev == [("acquire",), ("notice",), ("outlet", "OFF"), ("outlet", "ON"), ("notice",), ("release",)]
+    rec = e.value.record
+    assert rec["result"] == po.RESULT_STAYS_OFF and rec["expect_off_until_button"] is True and plug.on
+    assert rec["product"] is None and rec["bound_product"] == product and rec["poweroff"] is False
+    assert any("bench bindings" in m and repr(product) in m for m in said), said
+
+
+@pytest.mark.parametrize("product, want", [(p, [C64U_HINT]) for p in C64U_CLASS]
+                         + [("C64 Ultimate (MK1)", [GENERIC_HINT])])
+def test_a_silent_board_of_another_bound_product_gets_that_products_hint(env, product, want):
+    ev = env
+    plug = Plug(ev)
+    with pytest.raises(po.OutletError) as e:
+        cycle(ev, plug, Silent(ev, plug, None, None), up_timeout=0, binding=dict(BIND, product=product))
+    msg = str(e.value)
+    assert not isinstance(e.value, po.OutletStaysOffError)
+    assert [h for h in HINTS if h in msg] == want, msg
+    assert "could not be read" not in msg and "bench bindings" in msg and repr(product) in msg
+
+
+@pytest.mark.parametrize("product", U64_LINE + C64U_CLASS)
+@pytest.mark.parametrize("kw", [{"graceful": True}, {"c64u_poweroff": True}])
+def test_the_bound_product_never_authorises_a_poweroff_of_a_silent_board(env, product, kw):
+    ev = env
+    plug = Plug(ev)
+    with pytest.raises(po.OutletError):
+        cycle(ev, plug, Silent(ev, plug, None, None), binding=dict(BIND, product=product), up_timeout=0, **kw)
+    assert ev == [("acquire",), ("release",)] and plug.on
+
+
+def _disagreements(said):
+    return [m for m in said if "disagrees" in m]
+
+
+@pytest.mark.parametrize("live, bound, stays_off, powered_off", [
+    ("Ultimate 64 Elite", "C64 Ultimate", True, True),
+    ("Ultimate 64-II", "Ultimate 64 Elite", False, False),
+])
+def test_a_live_answer_wins_over_the_bound_product_and_the_disagreement_is_said(env, live, bound, stays_off,
+                                                                                 powered_off):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    i = info("0123abcd0", product=live)
+    rec, _ = cycle(ev, plug, Client(ev, plug, i, i), log=said.append, binding=dict(BIND, product=bound))
+    assert rec["product"] == live and rec["bound_product"] == bound
+    assert rec["expect_off_until_button"] is stays_off and rec["poweroff"] is powered_off
+    [m] = _disagreements(said)
+    assert repr(live) in m and repr(bound) in m
+
+
+@pytest.mark.parametrize("live, bound", [(None, "Ultimate 64 Elite"), ("Ultimate 99", "Ultimate 64")])
+def test_an_answering_board_with_an_unusable_product_is_not_given_the_bound_one(env, live, bound):
+    """It answered, so the key is not consulted: no stay-off outcome, even when nothing answers afterwards."""
+    ev = env
+    plug = Plug(ev)
+    said = []
+    with pytest.raises(po.OutletError) as e:
+        cycle(ev, plug, Client(ev, plug, _info("0123abcd0", live), None), up_timeout=0, log=said.append,
+              binding=dict(BIND, product=bound))
+    assert not isinstance(e.value, po.OutletStaysOffError)
+    assert [h for h in HINTS if h in str(e.value)] == [GENERIC_HINT]
+    assert len(_disagreements(said)) == 1
+
+
+@pytest.mark.parametrize("bound", ["Ultimate 64-II", None])
+def test_no_disagreement_is_said_when_the_key_matches_or_is_absent(env, bound):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    i = info("0123abcd0")
+    b = dict(BIND) if bound is None else dict(BIND, product=bound)
+    rec, _ = cycle(ev, plug, Client(ev, plug, i, i), log=said.append, binding=b)
+    assert rec["bound_product"] == bound and _disagreements(said) == []
+
+
+def test_an_answer_after_the_cycle_wins_over_the_bound_product(env):
+    """Silent before, answers after as another product: the live one is what the record's expectation follows."""
+    ev = env
+    plug = Plug(ev)
+    said = []
+    rec, _ = cycle(ev, plug, Down(ev, plug, None, info("0123abcd0")), log=said.append,
+                   binding=dict(BIND, product="Ultimate 64 Elite"))
+    assert rec["result"] == "ok" and rec["expect_off_until_button"] is False
+    [m] = _disagreements(said)
+    assert "'Ultimate 64-II'" in m and "'Ultimate 64 Elite'" in m
+
+
+def test_an_answer_on_another_build_after_a_silent_start_still_reports_the_disagreement(env):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    with pytest.raises(po.OutletError) as e:
+        cycle(ev, plug, Down(ev, plug, None, info("0123456789")), log=said.append, expect_git_hash="0123abcd0",
+              up_timeout=10, binding=dict(BIND, product="Ultimate 64 Elite"), **_fake_time())
+    assert not isinstance(e.value, po.OutletStaysOffError) and len(_disagreements(said)) == 1
+
+
+def test_the_product_key_is_read_from_the_bench_file(env, tmp_path, monkeypatch):
+    p = tmp_path / "bench.toml"
+    p.write_text('[devices.def456]\noutlet = "http://192.0.2.200"\noutlet_kind = "tasmota"\n'
+                 'product = "Ultimate 64 Elite"\n')
+    monkeypatch.setenv("C64_BENCH_BINDINGS_FILE", str(p))
+    assert po.outlet_binding("DEF456")["product"] == "Ultimate 64 Elite"
+    plug = Plug(env)
+    with pytest.raises(po.OutletStaysOffError):
+        cycle(env, plug, Silent(env, plug, None, None), host="u64e", binding=None, up_timeout=0,
+              outlet_factory=lambda b: plug)
+
+
+def test_a_bad_product_key_refuses_before_any_outlet_action(env, tmp_path, monkeypatch):
+    p = tmp_path / "bench.toml"
+    p.write_text('[devices.abc123]\noutlet = "http://192.0.2.200"\noutlet_kind = "tasmota"\nproduct = "u64e"\n')
+    monkeypatch.setenv("C64_BENCH_BINDINGS_FILE", str(p))
+    built = []
+    with pytest.raises(po.OutletError, match="product must be"):
+        cycle(env, Plug(env), None, binding=None, outlet_factory=lambda b: built.append(b) or Plug(env))
+    assert built == [] and env == []

@@ -25,6 +25,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
+- **`bench.toml` takes an optional `product` key, which `scripts/power_outlet.py` uses for a board that does not answer (#621).**
+  - *What changed:* when `/v1/info` is silent before the cut, the key stands in for the product in the outcome and the hints: a silent Ultimate 64 board that stays silent now ends `off-awaiting-button` (exit 3) instead of exit 2 with a generic hint. It never permits a poweroff, and a board that answers is taken at its word, with a log line when the two disagree. The cycle record gains `bound_product`. Without the key, outcomes are unchanged.
+  - *Who is affected:* only a bench file that has the key. Such a file is refused as a whole (`unknown key(s) ['product']`) by every older copy of the bench scripts, `v0.15.0` included, so add it only once every checkout that reads the file has this change.
+
 - **`tests/test_ultimate64_transport_live.py` skips its framebuffer test on HTTP 404 "Network Host Resolve Error" (#693).**
   - *What changed:* `test_read_framebuffer_returns_one_frame` already skipped on the HTTP 500 rejection of a stream start; it now also skips on this 404, with the device's error text in the skip reason. Official C64 Ultimate 1.2.1 answered stream starts this way soon after a cold load (3 of 3 loads, one device, 2026-12-24/25): three attempts over about 7 s all failed in one, and a start about 20 s later worked in the other two. Any other 404 still fails the test. The harness itself is unchanged.
   - *Who is affected:* anyone running that live module against that firmware.
