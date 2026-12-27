@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def client() -> Ultimate64Client:
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {_HOST}")
     client = None

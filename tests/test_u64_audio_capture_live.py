@@ -92,7 +92,7 @@ def u64_client():
     """Acquire device lock and return client for the module."""
     host = os.environ.get("U64_HOST")
     pw = os.environ.get("U64_PASSWORD")
-    lock = DeviceLock(host)
+    lock = DeviceLock(host, allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {host}")
     client = None

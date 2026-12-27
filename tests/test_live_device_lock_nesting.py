@@ -1,16 +1,23 @@
-"""Function-time ``DeviceLock`` acquisitions in live tests must nest.
+"""Every ``DeviceLock`` built in a device-driving test module must nest.
 
-``tests/conftest.py``'s autouse ``device_lock_guard`` holds a real
-``DeviceLock`` for the duration of every live test whenever ``U64_HOST``
-is set.  ``allow_nested`` is a property of the *acquirer*, not of the
-holder, so a test body that constructs a plain ``DeviceLock(host)``
-queues behind a flock its own thread already holds -- a wait nothing in
-that thread can end (issue #273 class 2).
+``allow_nested`` is a property of the *acquirer*, not of the holder, so a
+plain ``DeviceLock(host)`` queues behind a hold that is already its own --
+a wait nothing in the waiter can end.  Two holds can be there first:
 
-Module-, class-, session- and package-scoped fixtures are safe: they run
-*before* the function-scoped guard and win the flock first.  Only
-acquisitions that happen at function time can self-deadlock, so that is
-exactly what this module checks, structurally, without a device.
+* at function time, the one ``tests/conftest.py``'s autouse
+  ``device_lock_guard`` takes on the same thread for every live test when
+  ``U64_HOST`` is set (issue #273 class 2);
+* at any time, the one of a lock shell the run is a child of
+  (``docs/device_locking.md`` section "Lock shells").  A module-scoped
+  fixture runs before the guard and still queues behind its parent process
+  (issues #661 and #692).
+
+So the check covers every ``DeviceLock(...)`` call in a module that drives
+a device (``conftest.drives_a_device_file``: every ``*_live.py`` module and
+any other that reads ``U64_HOST`` without supplying its own) -- fixtures of
+any scope, helpers, test bodies and module level -- structurally, without a
+device.  A module that must not nest would need an exemption written here;
+none does today.
 
 It also pins part of the second half — a live test that cannot take the
 device lock must **fail**, not skip.  ``test_sid_u64_live`` skipped, which
@@ -22,18 +29,15 @@ rule** (#279).  ``_skip_offenders`` matches one shape:
 attribute.  ``_device_lock_calls`` matches a callee spelled literally
 ``DeviceLock``.  Five plausible shapes therefore evade them, measured by
 driving both scanners on synthetic sources:
-``import DeviceLock as DL``; a module-level helper returning a lock;
-``from pytest import skip`` then a bare ``skip(...)``;
+``import DeviceLock as DL``; a helper imported from a non-live module that
+returns a lock; ``from pytest import skip`` then a bare ``skip(...)``;
 ``got = lock.acquire(...)`` then ``if not got:``; and
 ``if lock.acquire(...) is False:``.
 
 That is a floor, not a guarantee, and it is a floor in the safe
 direction: the guard is fail-closed where it does match (a variable
-``allow_nested=`` is flagged), and it is not vacuous on the real corpus —
-26 ``DeviceLock(`` sites across the live modules, the 5 that run at
-function time all carrying ``allow_nested=True``.  Read this module as
-"these shapes cannot regress", not as "no live test can skip on a lock
-failure".
+``allow_nested=`` is flagged).  Read this module as "these shapes cannot
+regress", not as "no live test can skip on a lock failure".
 """
 from __future__ import annotations
 
@@ -41,6 +45,8 @@ import ast
 from pathlib import Path
 
 import pytest
+
+from conftest import drives_a_device_file
 
 TESTS_DIR = Path(__file__).parent
 
@@ -109,14 +115,20 @@ def _function_time_scopes(tree: ast.AST) -> list[ast.AST]:
 
 
 def _nesting_offenders(source: str, name: str) -> list[str]:
-    """``DeviceLock(...)`` built at function time without ``allow_nested``."""
+    """``DeviceLock(...)`` built anywhere without ``allow_nested=True``."""
     tree = ast.parse(source, filename=name)
-    offenders = []
-    for func in _function_time_scopes(tree):
-        for call in _device_lock_calls(func):
-            if not _has_allow_nested(call):
-                offenders.append(f"{name}:{call.lineno} (in {func.name})")
-    return offenders
+    # ast.walk is breadth-first, so an inner function overwrites the outer
+    # one and each call ends up labelled with its innermost function.
+    owner: dict[ast.Call, str] = {}
+    for func in ast.walk(tree):
+        if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for call in _device_lock_calls(func):
+                owner[call] = func.name
+    return [
+        f"{name}:{call.lineno} (in {owner.get(call, '<module>')})"
+        for call in sorted(_device_lock_calls(tree), key=lambda c: c.lineno)
+        if not _has_allow_nested(call)
+    ]
 
 
 def _skip_offenders(source: str, name: str) -> list[str]:
@@ -153,16 +165,23 @@ def _live_modules() -> list[Path]:
     return mods
 
 
+def _device_modules() -> list[Path]:
+    """What the nesting check reads: the live modules and their like."""
+    return sorted(
+        p for p in TESTS_DIR.rglob("test_*.py") if drives_a_device_file(str(p))
+    )
+
+
 @pytest.mark.parametrize(
-    "path", _live_modules(), ids=lambda p: p.name
+    "path", _device_modules(), ids=lambda p: p.name
 )
-def test_function_time_locks_allow_nesting(path: Path) -> None:
+def test_device_module_locks_allow_nesting(path: Path) -> None:
     offenders = _nesting_offenders(path.read_text(), path.name)
     assert not offenders, (
-        "DeviceLock constructed at function time without allow_nested=True; "
-        "the autouse device_lock_guard already holds the flock on this "
-        "thread, so these acquisitions wait out their full timeout and then "
-        "fail: " + ", ".join(offenders)
+        "DeviceLock constructed without allow_nested=True; under the autouse "
+        "device_lock_guard or a lock shell the device is already held, so "
+        "these acquisitions queue behind their own hold and never get it: "
+        + ", ".join(offenders)
     )
 
 
@@ -172,12 +191,12 @@ def test_function_time_locks_allow_nesting(path: Path) -> None:
 def test_a_failed_lock_acquire_never_skips(path: Path) -> None:
     """``pytest.skip`` on a lock failure hides a deadlock as a clean run.
 
-    Scoped to function-time acquisitions, the same set the nesting check
-    covers, because those are the ones that can self-deadlock: there the
-    skip is not "another job has the device", it is "I queued behind
-    myself", and reporting it as a skip is what kept it invisible.  What
-    a module-scoped fixture does when a *foreign* holder has the device
-    is a separate policy question this module does not take a view on.
+    Scoped to function-time acquisitions in ``*_live.py`` modules, a
+    narrower set than the nesting check's.  There the skip is not "another
+    job has the device", it is "I queued behind myself", and reporting it
+    as a skip is what kept it invisible.  What a module-scoped fixture does
+    when a *foreign* holder has the device is a separate policy question
+    this module does not take a view on.
     """
     offenders = _skip_offenders(path.read_text(), path.name)
     assert not offenders, (
@@ -226,9 +245,48 @@ class TestTheScannerItselfCanFail:
     def test_skip_scanner_flags_a_skip_on_acquire_failure(self) -> None:
         assert _skip_offenders(self.OFFENDING, "x.py") == ["x.py:6"]
 
-    def test_module_scoped_fixture_is_not_flagged(self) -> None:
-        """It wins the flock before the function-scoped guard runs."""
-        assert _nesting_offenders(self.SAFE, "x.py") == []
+    def test_nesting_scanner_flags_a_module_scoped_fixture(self) -> None:
+        """It beats the in-process guard, not a lock shell (#692)."""
+        assert _nesting_offenders(self.SAFE, "x.py") == [
+            "x.py:5 (in client)"
+        ]
+
+    def test_nesting_scanner_flags_module_level_and_helpers(self) -> None:
+        source = (
+            "LOCK = DeviceLock(HOST)\n"
+            "def _helper():\n"
+            "    return device_lock.DeviceLock(HOST, allow_nested=False)\n"
+            "class TestX:\n"
+            "    @pytest.fixture(scope='class')\n"
+            "    def lock(self):\n"
+            "        with DeviceLock(HOST):\n"
+            "            yield\n"
+            "def outer():\n"
+            "    def inner():\n"
+            "        return DeviceLock(HOST)\n"
+            "OTHER = DeviceLock(HOST, allow_nested=flag)\n"
+        )
+        assert _nesting_offenders(source, "x.py") == [
+            "x.py:1 (in <module>)",
+            "x.py:3 (in _helper)",
+            "x.py:7 (in lock)",
+            "x.py:11 (in inner)",
+            "x.py:12 (in <module>)",
+        ]
+
+    def test_nesting_check_reads_device_modules_without_the_live_suffix(
+        self,
+    ) -> None:
+        assert TESTS_DIR / "test_bridge_ping_tod.py" in _device_modules()
+
+    def test_nesting_scanner_passes_a_nesting_lock(self) -> None:
+        source = self.SAFE.replace(
+            "DeviceLock(HOST)", "DeviceLock(HOST, allow_nested=True)"
+        )
+        assert source != self.SAFE
+        assert _nesting_offenders(source, "x.py") == []
+
+    def test_skip_scanner_ignores_a_module_scoped_fixture(self) -> None:
         assert _skip_offenders(self.SAFE, "x.py") == []
 
 

@@ -700,7 +700,7 @@ from live_fixture_teardown import raise_teardown_failures, teardown_then_release
 
 @pytest.fixture(scope="module")
 def transport():
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     try:
         lock.acquire_or_raise(timeout=120.0)
     except DeviceLockTimeout as e:
@@ -1026,7 +1026,7 @@ _MUTATE = os.environ.get("U64_ALLOW_MUTATE") == "1"   # this module writes confi
 def transport():
     if not (_HOST and _MUTATE):
         pytest.skip("needs U64_HOST and U64_ALLOW_MUTATE=1")
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"could not acquire device lock for {_HOST}")
     t = None
