@@ -635,9 +635,30 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
   - The image's SHA-256 is pinned. The upload goes to a USB volume, the
     Remote Menu browses to the exact file, and `/v1/info` must then report
     the expected git hash. The upload is deleted afterwards.
-  - The hash change is the only proof that the RAM image started, so a
-    device that already runs the expected hash is refused before the
-    upload. A stronger restart proof is #570.
+  - **The restart proof.** A device that reports another git hash before
+    the load is proven by the change to the expected one, and no config
+    item is read or written. A device that already reports the expected
+    hash (several builds of one commit), or none, is proven by a RAM-only
+    config marker (#570): `Printer Settings` / `Page top margin (default
+    is 5)` is set one below its value before the Run Update and never
+    saved. A restarted firmware reads its config from flash, so the item
+    reads its flash value again; one still reading the marker after
+    `down_timeout` + `up_timeout` is `NOT RESTARTED` (stage `restart`).
+    - REST cannot read a flash value without loading it over RAM, so the
+      item's `default` stands in for it (this bench keeps factory defaults
+      in flash). An item that differs from its default, and a device
+      without the item, are refused before anything is written or
+      uploaded (stage `marker`).
+    - A run that ends without the proof writes the flash value back and
+      says what happened (`[marker: ...]` in the message, a `marker:` line
+      from the CLI). It writes only to the bound device, and only over the
+      marker or an item it cannot read. A device that does not answer
+      reads its flash value after its next restart.
+    - Measured on an Ultimate 64 Elite (core 1.51), reported on #570 by
+      the firmware bench lane: the marker read its flash value after each
+      of six same-hash RAM loads (Run Update and JTAG) and kept the marker
+      over 60 s with no load. That measurement used the value 7; the
+      script's own path has not been run on a device.
 - **`jtag_load.py`** loads a `.bit` and an application image into a C64
   Ultimate over its P5 JTAG header (an ESP32 running esp-jtag), again with
   no flash write. It checks file SHA-256s, the bitstream's and the live
@@ -879,20 +900,16 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   here: the call fails with the stage `unproven` (CLI exit 3) and the
   result keeps what was read. Measured once (Ultimate 64 Elite,
   2026-11-27, n=1): a same-hash JTAG reload showed no REST outage, so that
-  case is real. A same-hash RAM-run cannot be proven
-  (#570) and `ram_run` refuses it. A U64-line device that reports no hash
-  before the load (no `git_commit_hash`, or one that is not 7 or more hex
-  digits) is refused the same way, before anything is staged: a change
-  could not be shown, and `hash_changed` is `None` whenever the hash
-  before is unknown. So `volatile_restore` on a U64-line
-  device that already reports the baseline hash loads nothing and returns
-  `ok` True, `loaded` False with `restart_proof` `none` (and a note): the
-  hashes agree, and that the running image is the baseline file is not
-  proven. With `force=True` the load is attempted and fails (`ram_run`
-  refuses a same-hash RAM-run as unprovable: `VolatileLoadError`, its
-  result `ok` False), so nothing is loaded either way. For the same
-  reason `baseline_first` fails on a U64-line device that already reports
-  the baseline hash, and the image is then never loaded.
+  case is real. A same-hash RAM-run, and one onto a U64-line device that
+  reports no hash before the load (no `git_commit_hash`, or one that is
+  not 7 or more hex digits), is proven by `ram_run`'s config marker
+  (`restart_proof` `marker`, above; #570). `hash_changed` is `None`
+  whenever the hash before is unknown. `volatile_restore` on a U64-line
+  device that already reports the baseline hash loads nothing without
+  `force` and returns `ok` True, `loaded` False with `restart_proof`
+  `none` (and a note): the hashes agree, and that the running image is the
+  baseline file is not proven. With `force=True`, which `baseline_first`
+  uses, it is loaded and proven by the marker.
 - **The two products differ when the baseline is already running.** On a
   C64 Ultimate `volatile_restore` always performs the cold JTAG load, even
   when the device already reports the baseline: the load proves itself (the
