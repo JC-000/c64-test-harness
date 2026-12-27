@@ -425,7 +425,7 @@ class FakeUltimate:
         self.esp_restarts = 0
         #: from the ESP flash's ENTER until its popup is answered
         self.esp_window_open = False
-        #: every connection or menu action that arrived while it was open
+        #: every connection that arrived while it was open
         self.esp_window_intrusions: list[str] = []
         self.framed = framed
         self.password = password
@@ -1356,7 +1356,7 @@ class _Session:
 
 # -- lockstep ------------------------------------------------------------
 
-def lockstep(monkeypatch, fakes: list, *, hang_limit: float = 60.0) -> None:
+def lockstep(monkeypatch, fakes: list, *, hang_limit: float = 60.0) -> list:
     """Make the driver's reads of *fakes* follow events instead of the clock.
 
     Call once per test; *fakes* is read live, so fakes started later count too.
@@ -1368,11 +1368,18 @@ def lockstep(monkeypatch, fakes: list, *, hang_limit: float = 60.0) -> None:
     the fake sent has been read. *hang_limit* only turns a hang into a
     failure. Not for tests of the drain itself, or with popups another thread
     draws (:meth:`FakeUltimate.popup_on_session`, ``flood_after_commit``).
+
+    Lockstep hides what closing straight after a send would do (the device
+    may not have acted yet), so the returned list collects every session the
+    driver closed without reading after its last send. Assert it is empty.
     """
     from c64_test_harness.backends import ultimate64_remote_menu as menu_mod
 
     write = menu_mod._Session._write
+    close = menu_mod._Session.close
     written: dict = {}   # driver session -> bytes it has sent
+    unread: dict = {}    # driver session -> a send no drain has followed
+    closed_unread: list = []
 
     def wait(sess, predicate) -> SessionLog:
         name = sess.sock.getsockname()
@@ -1389,10 +1396,17 @@ def lockstep(monkeypatch, fakes: list, *, hang_limit: float = 60.0) -> None:
 
     def synced_write(sess, data: bytes) -> None:
         write(sess, data)
+        unread[sess] = data
         written[sess] = written.get(sess, 0) + len(data)
         wait(sess, lambda log: log.done or log.handled >= written[sess])
 
+    def synced_close(sess) -> None:
+        if sess in unread:
+            closed_unread.append(unread.pop(sess))
+        close(sess)
+
     def synced_drain(sess, *, expect: bool, max_drain: float | None = None) -> int:
+        unread.pop(sess, None)
         if sess.eof:
             return 0
         log = wait(sess, lambda log: log.done or (
@@ -1423,3 +1437,5 @@ def lockstep(monkeypatch, fakes: list, *, hang_limit: float = 60.0) -> None:
 
     monkeypatch.setattr(menu_mod._Session, "_write", synced_write)
     monkeypatch.setattr(menu_mod._Session, "drain", synced_drain)
+    monkeypatch.setattr(menu_mod._Session, "close", synced_close)
+    return closed_unread

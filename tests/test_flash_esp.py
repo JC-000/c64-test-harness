@@ -58,7 +58,7 @@ def held_name(tmp_path):
 @pytest.fixture
 def make(monkeypatch):
     fakes = []
-    lockstep(monkeypatch, fakes)
+    closed_unread = lockstep(monkeypatch, fakes)
 
     def _make(**kw):
         fake = FakeUltimate(**kw)
@@ -72,6 +72,7 @@ def make(monkeypatch):
             assert set(s.keys) <= ALLOWED_KEYS, f"disallowed key sent: {s.keys}"
             assert b"\n" not in bytes(s.raw)
         f.stop()
+    assert closed_unread == [], "closed without reading the redraw after a send"
 
 
 def _flash(menu, **kw):
