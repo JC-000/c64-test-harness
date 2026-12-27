@@ -666,6 +666,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- **The ESP32 flash tests no longer depend on the machine's load.** Test
+  code only; nothing in the package changed. `tests/test_flash_esp.py` now reads
+  the fake Remote Menu in lockstep (`lockstep()` in `tests/remote_menu_fake.py`)
+  instead of ending a redraw on 30 ms of silence, and the ident test also fails
+  on any connection made between the flash's ENTER and its popup being answered. Every test
+  in that module now also fails if the driver closes a session without reading
+  after its last key.
+
 - **`power_cycle_via_menu(client)`: power cycle a device through its Remote Menu (#639).**
   - Presses the task menu's "Power Cycle" item (C64 Ultimate and other `U64 == 2` builds; the U64 Elite has none) under the `DeviceLock`, with one ENTER after the highlight is read back, and returns only after REST stopped answering and then answered with the same `unique_id`. A real restart, unlike `reboot()`: flash is reloaded into RAM and `/Temp` is emptied.
   - Usable as `restart_from_flash` of `save_time_zone_to_flash` through `functools.partial`.
