@@ -12,6 +12,8 @@ which adapter or outlet, lives in local configuration:
     jtag_scan_only = true                 # jtag_load.py scan-u64e only: the device is never loaded
     outlet = "http://<plug address>"      # power_outlet.py: the switched outlet ...
     outlet_kind = "shelly-gen2"           # ... and its API ("shelly-gen2" or "tasmota")
+    product = "Ultimate 64 Elite"         # optional: power_outlet.py's product for a board that does not answer
+                                          # /v1/info; one of PRODUCTS below, spelled as /v1/info reports it
     jtag_blaster_ssh = "<ssh destination>"   # blaster_load_u64.py: where jtagd serves the USB-Blaster ...
     jtag_blaster_cable = "USB-Blaster"       # ... and text its one cable's name in jtagconfig must contain (both)
     jtag_blaster_ssh_port = 2200             # optional: the ssh port,
@@ -35,6 +37,9 @@ It is a separate file from the alias map (devices.toml), which every harness ver
 but ``hosts``. Only these scripts read this one. A host is resolved to its unique_id through the alias map, as
 before; a device with no table, or a table without a script's keys, is refused by that script.
 
+Adding a key breaks older copies of these scripts: the parser refuses an unknown key anywhere in the file, so a
+checkout from before the key existed refuses the whole file, for every device and every script that reads it.
+
 Refused here, with the path in the message (BenchBindingError): a missing or unreadable file, invalid TOML, a
 top-level key other than ``devices``, a table id that is not a unique_id, an unknown key (a typo must not pass
 silently), and a value of the wrong type.
@@ -46,6 +51,8 @@ import re
 from pathlib import Path
 
 BENCH_FILE_ENV = "C64_BENCH_BINDINGS_FILE"
+#: The values of the ``product`` key: the /v1/info product strings of the Ultimate 64 boards and the C64U class.
+PRODUCTS = ("Ultimate 64", "Ultimate 64 Elite", "C64 Ultimate (MK1)", "C64 Ultimate", "Ultimate 64-II")
 
 def _is_hex(v, lo: int, hi: int) -> bool:
     return isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{%d,%d}" % (lo, hi), v) is not None
@@ -59,6 +66,7 @@ _CHECKS = {
     "jtag_scan_only": (lambda v: isinstance(v, bool), "true or false"),
     "outlet": (lambda v: isinstance(v, str) and bool(v.strip()), "a non-empty string"),
     "outlet_kind": (lambda v: isinstance(v, str) and bool(v.strip()), "a non-empty string"),
+    "product": (lambda v: isinstance(v, str) and v in PRODUCTS, "one of " + ", ".join(map(repr, PRODUCTS))),
     # An ssh destination is passed to ssh and scp as one argument: no option look-alike, nothing a shell would split.
     "jtag_blaster_ssh": (lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.@\[\]:-]+", v) is not None
                          and not v.startswith("-"), "an ssh destination (user@host or a Host alias)"),
