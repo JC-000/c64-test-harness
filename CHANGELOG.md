@@ -25,9 +25,9 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Behaviour changes
 
-- **Twelve more live test modules join a lock shell (#692).**
-  - *What changed:* their module-scoped fixtures build the device lock with `allow_nested=True`, as `tests/test_ultimate64_transport_live.py` already did. Run under a lock shell (`docs/device_locking.md`), a plain `DeviceLock(host)` queued behind the shell's own hold and never got the device. `tests/test_live_device_lock_nesting.py` now requires the argument on every `DeviceLock(...)` call in a `test_*_live.py` module, not only at function time.
-  - *Who is affected:* anyone running those modules under a lock shell, and anyone adding a live module. The harness itself is unchanged.
+- **Thirteen more device-driving test modules join a lock shell (#692).**
+  - *What changed:* twelve live modules' module-scoped fixtures, and the class-scoped U64 fixture of `tests/test_bridge_ping_tod.py`, build the device lock with `allow_nested=True`, as `tests/test_ultimate64_transport_live.py` already did. Run under a lock shell (`docs/device_locking.md`), a plain `DeviceLock(host)` queued behind the shell's own hold and never got the device. `tests/test_live_device_lock_nesting.py` now requires the argument on every `DeviceLock(...)` call in a module that drives a device (`conftest.drives_a_device_file`), not only at function time. The live-fixture patterns in the c64-test skill pass it too.
+  - *Who is affected:* anyone running those modules under a lock shell, and anyone adding a module that drives a device. The harness itself is unchanged.
 - **`tests/test_ultimate64_transport_live.py` skips its framebuffer test on HTTP 404 "Network Host Resolve Error" (#693).**
   - *What changed:* `test_read_framebuffer_returns_one_frame` already skipped on the HTTP 500 rejection of a stream start; it now also skips on this 404, with the device's error text in the skip reason. Official C64 Ultimate 1.2.1 answered stream starts this way soon after a cold load (3 of 3 loads, one device, 2026-12-24/25): three attempts over about 7 s all failed in one, and a start about 20 s later worked in the other two. Any other 404 still fails the test. The harness itself is unchanged.
   - *Who is affected:* anyone running that live module against that firmware.

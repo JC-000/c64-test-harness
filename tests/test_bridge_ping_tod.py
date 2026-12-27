@@ -300,7 +300,7 @@ class TestTodPrimitiveU64Live:
             restore_speed_defaults,
         )
 
-        lock = DeviceLock(_U64_HOST)
+        lock = DeviceLock(_U64_HOST, allow_nested=True)
         if not lock.acquire(timeout=120.0):
             pytest.skip(f"Could not acquire device lock for {_U64_HOST}")
         client = None

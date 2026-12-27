@@ -1,4 +1,4 @@
-"""Every ``DeviceLock`` built in a live test module must nest.
+"""Every ``DeviceLock`` built in a device-driving test module must nest.
 
 ``allow_nested`` is a property of the *acquirer*, not of the holder, so a
 plain ``DeviceLock(host)`` queues behind a hold that is already its own --
@@ -12,10 +12,12 @@ a wait nothing in the waiter can end.  Two holds can be there first:
   fixture runs before the guard and still queues behind its parent process
   (issues #661 and #692).
 
-So the check covers every ``DeviceLock(...)`` call in a ``test_*_live.py``
-module -- fixtures of any scope, helpers, test bodies and module level --
-structurally, without a device.  A module that must not nest would need
-an exemption written here; none does today.
+So the check covers every ``DeviceLock(...)`` call in a module that drives
+a device (``conftest.drives_a_device_file``: every ``*_live.py`` module and
+any other that reads ``U64_HOST`` without supplying its own) -- fixtures of
+any scope, helpers, test bodies and module level -- structurally, without a
+device.  A module that must not nest would need an exemption written here;
+none does today.
 
 It also pins part of the second half — a live test that cannot take the
 device lock must **fail**, not skip.  ``test_sid_u64_live`` skipped, which
@@ -43,6 +45,8 @@ import ast
 from pathlib import Path
 
 import pytest
+
+from conftest import drives_a_device_file
 
 TESTS_DIR = Path(__file__).parent
 
@@ -161,10 +165,17 @@ def _live_modules() -> list[Path]:
     return mods
 
 
+def _device_modules() -> list[Path]:
+    """What the nesting check reads: the live modules and their like."""
+    return sorted(
+        p for p in TESTS_DIR.rglob("test_*.py") if drives_a_device_file(str(p))
+    )
+
+
 @pytest.mark.parametrize(
-    "path", _live_modules(), ids=lambda p: p.name
+    "path", _device_modules(), ids=lambda p: p.name
 )
-def test_live_module_locks_allow_nesting(path: Path) -> None:
+def test_device_module_locks_allow_nesting(path: Path) -> None:
     offenders = _nesting_offenders(path.read_text(), path.name)
     assert not offenders, (
         "DeviceLock constructed without allow_nested=True; under the autouse "
@@ -180,12 +191,12 @@ def test_live_module_locks_allow_nesting(path: Path) -> None:
 def test_a_failed_lock_acquire_never_skips(path: Path) -> None:
     """``pytest.skip`` on a lock failure hides a deadlock as a clean run.
 
-    Scoped to function-time acquisitions, the same set the nesting check
-    covers, because those are the ones that can self-deadlock: there the
-    skip is not "another job has the device", it is "I queued behind
-    myself", and reporting it as a skip is what kept it invisible.  What
-    a module-scoped fixture does when a *foreign* holder has the device
-    is a separate policy question this module does not take a view on.
+    Scoped to function-time acquisitions in ``*_live.py`` modules, a
+    narrower set than the nesting check's.  There the skip is not "another
+    job has the device", it is "I queued behind myself", and reporting it
+    as a skip is what kept it invisible.  What a module-scoped fixture does
+    when a *foreign* holder has the device is a separate policy question
+    this module does not take a view on.
     """
     offenders = _skip_offenders(path.read_text(), path.name)
     assert not offenders, (
@@ -253,13 +264,20 @@ class TestTheScannerItselfCanFail:
             "def outer():\n"
             "    def inner():\n"
             "        return DeviceLock(HOST)\n"
+            "OTHER = DeviceLock(HOST, allow_nested=flag)\n"
         )
         assert _nesting_offenders(source, "x.py") == [
             "x.py:1 (in <module>)",
             "x.py:3 (in _helper)",
             "x.py:7 (in lock)",
             "x.py:11 (in inner)",
+            "x.py:12 (in <module>)",
         ]
+
+    def test_nesting_check_reads_device_modules_without_the_live_suffix(
+        self,
+    ) -> None:
+        assert TESTS_DIR / "test_bridge_ping_tod.py" in _device_modules()
 
     def test_nesting_scanner_passes_a_nesting_lock(self) -> None:
         source = self.SAFE.replace(
