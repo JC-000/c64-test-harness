@@ -101,6 +101,7 @@ session, the password prompt, the session cap.
 
 from __future__ import annotations
 
+import select
 import socket
 import threading
 import time
@@ -203,6 +204,12 @@ class SessionLog:
     closed_by_client: bool = False
     #: the session is over and its user interface deleted (socket_gui.cc:205)
     ended: bool = False
+    # -- for lockstep() --
+    peer: tuple | None = None   # the driver's end of the connection
+    sent: int = 0               # bytes this session put on the wire
+    handled: int = 0            # bytes of raw it has finished acting on
+    ready: bool = False         # the first screen (and any queued popup) is out
+    done: bool = False          # the connection's thread has finished
 
 
 class FakeUltimate:
@@ -416,6 +423,10 @@ class FakeUltimate:
             {"state": "link-down", "mac": "02:C6:40:00:00:01"},
             {"state": "link-up", "ip": "10.0.0.82"}])
         self.esp_restarts = 0
+        #: from the ESP flash's ENTER until its popup is answered
+        self.esp_window_open = False
+        #: every connection or menu action that arrived while it was open
+        self.esp_window_intrusions: list[str] = []
         self.framed = framed
         self.password = password
         self.refuse_sessions = refuse_sessions
@@ -496,6 +507,7 @@ class FakeUltimate:
         s.listen(8)
         s.settimeout(0.05)
         self._sock = s
+        self.address = s.getsockname()
         t = threading.Thread(target=self._accept_loop, daemon=True)
         t.start()
         self._threads.append(t)
@@ -538,7 +550,13 @@ class FakeUltimate:
                 continue
             with self._lock:
                 log = SessionLog(index=len(self.sessions), connected_at=time.monotonic())
+                try:
+                    log.peer = conn.getpeername()
+                except OSError:
+                    pass
                 self.sessions.append(log)
+                if self.esp_window_open:
+                    self.esp_window_intrusions.append(f"connection {log.index}")
             self._conns.append(conn)
             self._session_conns[log.index] = conn
             t = threading.Thread(target=_Session(self, conn, log).run, daemon=True)
@@ -685,6 +703,7 @@ class _Session:
         self.popup: tuple[str, list[str]] | None = None
         self.next_popup: tuple[str, list[str]] | None = None   # shown once this one is answered
         self.popup_esp = False   # the popup is the ESP flash result: its Ok restarts the module
+        self.flashing = False    # this session committed the ESP flash
         self.tasks: list | None = None     # the task menu, when open
         self.task_index = 0
         self.sub: list[tuple[str, bool]] | None = None   # the open category
@@ -708,10 +727,17 @@ class _Session:
             return
         try:
             self.conn.sendall(data)
+            self.log.sent += len(data)
         except OSError:
             pass
 
     def run(self) -> None:
+        try:
+            self._run()
+        finally:
+            self.log.done = True
+
+    def _run(self) -> None:
         dev = self.dev
         if dev.refuse_sessions:
             self.send(b"Too many connections, try again later.\r\n")
@@ -735,6 +761,7 @@ class _Session:
             self.popup = (msg, ["Ok"]) if isinstance(msg, str) else (msg[0], list(msg[1]))
             self.redraw()
         self.conn.settimeout(0.05)
+        self.log.ready = True
         buf = b""
         while not dev._stop.is_set():
             try:
@@ -752,9 +779,11 @@ class _Session:
             # buffer, but it was still sent (the kit's 2026-11-09 resend).
             self.log.raw.extend(chunk)
             if self.silent:
+                self.log.handled = len(self.log.raw)
                 continue  # the application is gone; nothing reads the socket
             buf += chunk
             buf = self._consume(buf)
+            self.log.handled = len(self.log.raw) - len(buf)
         if not dev._stop.is_set():
             dev._session_ended(self.log.index)
         try:
@@ -811,6 +840,8 @@ class _Session:
                 return
             if name == "o" and "Ok" in self.popup[1]:
                 self.popup, self.next_popup = self.next_popup, None
+                if self.flashing:
+                    self.dev.esp_window_open = False
                 if self.popup_esp:
                     self.popup_esp = False
                     self.dev.esp_restart()
@@ -1099,8 +1130,10 @@ class _Session:
     def esp_flash(self) -> None:
         """StopApp stops the application; the result popup precedes the module restart."""
         dev = self.dev
+        self.flashing = True
         with dev._lock:
             dev._pending_wifi = []
+            dev.esp_window_open = True
         if dev.esp == "none":
             return
         if dev.esp == "close":
@@ -1319,3 +1352,74 @@ class _Session:
         if emit and out:
             self.send(bytes(out))
         return bytes(out)
+
+
+# -- lockstep ------------------------------------------------------------
+
+def lockstep(monkeypatch, fakes: list, *, hang_limit: float = 60.0) -> None:
+    """Make the driver's reads of *fakes* follow events instead of the clock.
+
+    Call once per test; *fakes* is read live, so fakes started later count too.
+
+    The driver ends a redraw on silence (``idle_gap``) and gives up on a key
+    after ``first_byte_timeout``; on a loaded machine the fake's threads can
+    stall for longer than a test's short values. With this, sending returns
+    once the fake has acted on the bytes, and a drain returns once everything
+    the fake sent has been read. *hang_limit* only turns a hang into a
+    failure. Not for tests of the drain itself, or with popups another thread
+    draws (:meth:`FakeUltimate.popup_on_session`, ``flood_after_commit``).
+    """
+    from c64_test_harness.backends import ultimate64_remote_menu as menu_mod
+
+    write = menu_mod._Session._write
+    written: dict = {}   # driver session -> bytes it has sent
+
+    def wait(sess, predicate) -> SessionLog:
+        name = sess.sock.getsockname()
+        deadline = time.monotonic() + hang_limit
+        while True:
+            for fake in list(fakes):
+                for log in list(fake.sessions):
+                    if (log.peer == name and fake.address == sess.sock.getpeername()
+                            and predicate(log)):
+                        return log
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"lockstep: the fake made no progress on {name}")
+            time.sleep(0.001)
+
+    def synced_write(sess, data: bytes) -> None:
+        write(sess, data)
+        written[sess] = written.get(sess, 0) + len(data)
+        wait(sess, lambda log: log.done or log.handled >= written[sess])
+
+    def synced_drain(sess, *, expect: bool, max_drain: float | None = None) -> int:
+        if sess.eof:
+            return 0
+        log = wait(sess, lambda log: log.done or (
+            log.ready and log.handled >= written.get(sess, 0)))
+        got = 0
+        deadline = time.monotonic() + hang_limit
+        while not sess.eof:
+            behind = sess.received + got < log.sent
+            if not select.select([sess.sock], [], [], 0.05 if behind else 0)[0]:
+                if not behind:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError("lockstep: bytes the fake sent never arrived")
+                continue
+            try:
+                chunk = sess.sock.recv(65536)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                chunk = b""
+            if not chunk:
+                sess.eof = True
+                break
+            got += len(chunk)
+            sess.screen.feed(chunk)
+        sess.received += got
+        return got
+
+    monkeypatch.setattr(menu_mod._Session, "_write", synced_write)
+    monkeypatch.setattr(menu_mod._Session, "drain", synced_drain)
