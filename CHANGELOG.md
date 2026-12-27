@@ -29,6 +29,10 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
   - *What changed:* when `/v1/info` is silent before the cut, the key stands in for the product in the outcome and the hints: a silent Ultimate 64 board that stays silent now ends `off-awaiting-button` (exit 3) instead of exit 2 with a generic hint. It never permits a poweroff, and a board that answers is taken at its word, with a log line when the two disagree. A silent "C64 Ultimate (MK1)" board named by the key is accepted when it answers after the cycle. The cycle record gains `bound_product`, which `status` also prints when the key is set. Without the key, outcomes are unchanged; one record value differs: a board silent before the cut that answers afterwards as a U64-line board now has `expect_off_until_button` true (it was false). The message of the stay-off outcome now says not to press the button a second time.
   - *Who is affected:* only a bench file that has the key. Such a file is refused as a whole (`unknown key(s) ['product']`) by every older copy of the bench scripts, `v0.15.0` included, so add it only once every checkout that reads the file has this change.
 
+- **Thirteen more device-driving test modules join a lock shell (#692).**
+  - *What changed:* twelve live modules' module-scoped fixtures, and the class-scoped U64 fixture of `tests/test_bridge_ping_tod.py`, build the device lock with `allow_nested=True`, as `tests/test_ultimate64_transport_live.py` already did. Run under a lock shell (`docs/device_locking.md`), a plain `DeviceLock(host)` queued behind the shell's own hold and never got the device. `tests/test_live_device_lock_nesting.py` now requires the argument on every `DeviceLock(...)` call in a module that drives a device (`conftest.drives_a_device_file`), not only at function time. The live-fixture patterns in the c64-test skill pass it too.
+  - *Who is affected:* anyone running those modules under a lock shell, and anyone adding a module that drives a device. The harness itself is unchanged.
+
 - **`tests/test_ultimate64_transport_live.py` skips its framebuffer test on HTTP 404 "Network Host Resolve Error" (#693).**
   - *What changed:* `test_read_framebuffer_returns_one_frame` already skipped on the HTTP 500 rejection of a stream start; it now also skips on this 404, with the device's error text in the skip reason. Official C64 Ultimate 1.2.1 answered stream starts this way soon after a cold load (3 of 3 loads, one device, 2026-12-24/25): three attempts over about 7 s all failed in one, and a start about 20 s later worked in the other two. Any other 404 still fails the test. The harness itself is unchanged.
   - *Who is affected:* anyone running that live module against that firmware.
@@ -669,6 +673,14 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
     `docs/development.md` § "Live test gates".
 
 ### Additions
+
+- **The ESP32 flash tests no longer depend on the machine's load.** Test
+  code only; nothing in the package changed. `tests/test_flash_esp.py` now reads
+  the fake Remote Menu in lockstep (`lockstep()` in `tests/remote_menu_fake.py`)
+  instead of ending a redraw on 30 ms of silence, and the ident test also fails
+  on any connection made between the flash's ENTER and its popup being answered. Every test
+  in that module now also fails if the driver closes a session without reading
+  after its last key.
 
 - **`power_cycle_via_menu(client)`: power cycle a device through its Remote Menu (#639).**
   - Presses the task menu's "Power Cycle" item (C64 Ultimate and other `U64 == 2` builds; the U64 Elite has none) under the `DeviceLock`, with one ENTER after the highlight is read back, and returns only after REST stopped answering and then answered with the same `unique_id`. A real restart, unlike `reboot()`: flash is reloaded into RAM and `/Temp` is emptied.

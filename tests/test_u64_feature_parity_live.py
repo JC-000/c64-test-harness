@@ -74,7 +74,7 @@ DATA_BASE = 0xC100
 
 @pytest.fixture(scope="module")
 def transport() -> Ultimate64Transport:
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {_HOST}")
     t = None

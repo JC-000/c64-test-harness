@@ -53,7 +53,7 @@ _SCRATCH_ADDR = 0xC200
 
 @pytest.fixture(scope="module")
 def client() -> Ultimate64Client:
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     try:
         lock.acquire_or_raise(timeout=120.0)
     except DeviceLockTimeout as e:

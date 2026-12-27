@@ -37,7 +37,7 @@ pytestmark = [
 def client() -> Ultimate64Client:
     """Stateless HTTP client for the live device, with device lock."""
     password = os.environ.get("U64_PASSWORD")
-    lock = DeviceLock(_HOST or "")
+    lock = DeviceLock(_HOST or "", allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {_HOST}")
     client = None

@@ -241,7 +241,7 @@ def client():
     agents sharing a U64 will corrupt each other's tests without it.
     """
     assert _HOST is not None
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {_HOST}")
     client = None

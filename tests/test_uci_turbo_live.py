@@ -70,7 +70,7 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def device_lock():
     assert _HOST is not None
-    lock = DeviceLock(_HOST)
+    lock = DeviceLock(_HOST, allow_nested=True)
     if not lock.acquire(timeout=120.0):
         pytest.skip(f"Could not acquire device lock for {_HOST}")
     try:
