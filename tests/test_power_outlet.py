@@ -654,6 +654,7 @@ def test_an_answering_board_with_an_unusable_product_is_not_given_the_bound_one(
               binding=dict(BIND, product=bound))
     assert not isinstance(e.value, po.OutletStaysOffError)
     assert [h for h in HINTS if h in str(e.value)] == [GENERIC_HINT]
+    assert "did not answer before the cut" not in str(e.value)
     assert len(_disagreements(said)) == 1
 
 
@@ -688,6 +689,81 @@ def test_an_answer_on_another_build_after_a_silent_start_still_reports_the_disag
         cycle(ev, plug, Down(ev, plug, None, info("0123456789")), log=said.append, expect_git_hash="0123abcd0",
               up_timeout=10, binding=dict(BIND, product="Ultimate 64 Elite"), **_fake_time())
     assert not isinstance(e.value, po.OutletStaysOffError) and len(_disagreements(said)) == 1
+
+
+def test_a_silent_board_the_bench_file_names_as_mk1_is_accepted_when_it_answers(env):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    rec, _ = cycle(ev, plug, Down(ev, plug, None, info("0123abcd0", product="C64 Ultimate (MK1)")), log=said.append,
+                   binding=dict(BIND, product="C64 Ultimate (MK1)"))
+    assert rec["result"] == "ok" and rec["info"]["product"] == "C64 Ultimate (MK1)"
+    assert rec["expect_off_until_button"] is False and _disagreements(said) == []
+
+
+def test_the_bound_product_does_not_excuse_another_unique_id(env):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    after = info("0123abcd0", uid="DEF456", product="Ultimate 99")   # another board: its product says nothing
+    with pytest.raises(po.OutletError, match=r"\[identity\].*unique_id"):
+        cycle(ev, plug, Down(ev, plug, None, after), log=said.append,
+              binding=dict(BIND, product="C64 Ultimate (MK1)"))
+    assert _disagreements(said) == []
+
+
+@pytest.mark.parametrize("live", ["C64 Ultimate (MK1)", "Ultimate 99"])
+def test_a_refused_product_after_a_silent_start_still_reports_the_disagreement(env, live):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    with pytest.raises(po.OutletError, match=r"\[identity\].*product"):
+        cycle(ev, plug, Down(ev, plug, None, info("0123abcd0", product=live)), log=said.append,
+              binding=dict(BIND, product="Ultimate 64 Elite"))
+    [m] = _disagreements(said)
+    assert repr(live) in m and repr("Ultimate 64 Elite") in m
+
+
+@pytest.mark.parametrize("after_hash, after_product", [
+    ("0123abcd0", "C64 Ultimate"),              # accepted
+    ("0123abcd0", "Ultimate 99"),               # refused at identity
+    ("0123456789", "C64 Ultimate"),             # another build
+], ids=["accepted", "refused", "other-build"])
+def test_a_product_that_changes_across_the_cycle_is_compared_with_the_key_again(env, after_hash, after_product):
+    """The first answer matched the key; the one after the cycle does not."""
+    ev = env
+    plug = Plug(ev)
+    said = []
+    client = Client(ev, plug, info("0123abcd0"), info(after_hash, product=after_product))
+    try:
+        cycle(ev, plug, client, log=said.append, expect_git_hash="0123abcd0", up_timeout=10,
+              binding=dict(BIND, product="Ultimate 64-II"), **_fake_time())
+    except po.OutletError:
+        pass
+    [m] = _disagreements(said)
+    assert repr(after_product) in m
+
+
+def test_a_disagreement_that_stands_across_the_cycle_is_said_once_when_the_build_differs(env):
+    ev = env
+    plug = Plug(ev)
+    said = []
+    with pytest.raises(po.OutletError):
+        cycle(ev, plug, Client(ev, plug, info("0123abcd0"), info("0123456789")), log=said.append,
+              expect_git_hash="0123abcd0", up_timeout=10, binding=dict(BIND, product="C64 Ultimate"), **_fake_time())
+    assert len(_disagreements(said)) == 1
+
+
+@pytest.mark.parametrize("extra, want", [('product = "Ultimate 64 Elite"\n', {"bound_product": "Ultimate 64 Elite"}),
+                                         ("", {})], ids=["key", "no-key"])
+def test_status_prints_the_key_as_bound_product_not_as_a_read_product(env, wire, tmp_path, monkeypatch, capsys,
+                                                                      extra, want):
+    p = tmp_path / "bench.toml"
+    p.write_text('[devices.def456]\noutlet = "http://192.0.2.200"\noutlet_kind = "tasmota"\n' + extra)
+    monkeypatch.setenv("C64_BENCH_BINDINGS_FILE", str(p))
+    assert po.main(["status", "u64e"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"uid": "DEF456", "outlet": "http://192.0.2.200", "outlet_kind": "tasmota", "on": True, **want}
 
 
 def test_the_product_key_is_read_from_the_bench_file(env, tmp_path, monkeypatch):

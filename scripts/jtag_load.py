@@ -273,7 +273,8 @@ def wait_info(host: str, uid: str, expect_git_hash: str | None, timeout: float, 
     """Poll /v1/info until it answers with the bound unique_id (and the expected hash, if given).
 
     The "network" error on timeout carries ``last_info``: None when nothing answered during the wait, else the last
-    answer (the bound device, on another hash), so a caller can tell a silent board from a running one."""
+    answer (the bound device, on another hash), so a caller can tell a silent board from a running one. An
+    "identity" error carries it too: the answer that was refused."""
     sleep, clock = sleep or time.sleep, clock or time.monotonic
     expect = check_git_hash(expect_git_hash) if expect_git_hash is not None else None
     end = clock() + timeout
@@ -282,7 +283,11 @@ def wait_info(host: str, uid: str, expect_git_hash: str | None, timeout: float, 
         info = try_info(host, client_factory)
         if info is not None:
             last = info
-            check_identity(info, uid, products)
+            try:
+                check_identity(info, uid, products)
+            except JtagLoadError as e:
+                e.last_info = info
+                raise
             if expect is None or hash_matches(info.get("git_commit_hash"), expect):
                 return info
         sleep(2.0)

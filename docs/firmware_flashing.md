@@ -790,11 +790,14 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
     "Ultimate 64 Elite", "C64 Ultimate (MK1)", "C64 Ultimate" or
     "Ultimate 64-II"; anything else refuses the file before the outlet
     is read or switched. With it, a silent U64-line board ends
-    `off-awaiting-button` (exit 3) if nothing answers, and the other
-    products get their own hint. The key never permits a poweroff. A
+    `off-awaiting-button` (exit 3) if nothing answers, a silent C64U-class
+    board gets the power-on mode hint, and "C64 Ultimate (MK1)" the generic
+    one. A board that answers after the cycle with the named product is
+    accepted. The key never permits a poweroff. A
     board that does answer is taken at its word, and the log says when
     that disagrees with the key. The record keeps `product` as what
-    `/v1/info` said and puts the key under `bound_product`.
+    `/v1/info` said and puts the key under `bound_product`; `status` prints
+    the key as `bound_product` too.
     **Before adding the key:** every copy of the bench scripts from
     before it existed (tag `v0.15.0` included) refuses the whole
     `bench.toml` with `unknown key(s) ['product']`, for every device and

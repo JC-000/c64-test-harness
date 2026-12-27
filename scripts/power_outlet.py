@@ -13,9 +13,11 @@ the table of the unique_id that the alias map (devices.toml) folds HOST to:
     product = "Ultimate 64 Elite"       # optional, see below
 
 ``product`` is the /v1/info product of that board, for when it cannot be asked. It is used only when /v1/info does
-not answer in step 1: the outcome and the hints below are then that product's. It never permits a poweroff (nothing
+not answer in step 1: the outcome and the hints below are then that product's, and an answer after the cycle with
+that product is accepted. It never permits a poweroff (nothing
 can be sent to a board that does not answer). A board that does answer is taken at its word, also when its answer has
-no usable product, and the log says when the answer disagrees with the key.
+no usable product, and the log says when the answer disagrees with the key. ``status`` prints the key as
+"bound_product".
 
 Sequence (from the #1042 review: graceful poweroff, then 10 s with the outlet off), all under the device's
 DeviceLock (allow_nested, so a driver that holds it can call this):
@@ -36,7 +38,8 @@ Power back at the outlet is not the machine back on. What step 4 can expect depe
     once the outlet is back on, sets "expect_off_until_button" in the record, and still waits up_timeout for
     /v1/info: press the button within that time and the cycle ends "ok" (with --expect-hash, only if it answers
     with that hash). If nothing at all answers during the wait, that is the expected outcome and not a fault of
-    the cycle: OutletStaysOffError (an OutletError, so no caller takes the board for up) carries the record with
+    the cycle (a board that was started but refuses /v1/info, say for its password, or that moved address, looks
+    the same, so do not press the button a second time): OutletStaysOffError (an OutletError, so no caller takes the board for up) carries the record with
     result "off-awaiting-button", and the command prints that record and exits 3.
   * the C64U class: its ESP32 module decides, by its power-on mode (below).
   * anything else: nothing is known; a board that does not answer is an OutletError with a hint to check. That
@@ -215,6 +218,13 @@ def _note_disagreement(uid: str, live, bound: str | None, log) -> None:
             "the board's answer is used")
 
 
+def _note_after(uid: str, pre: dict | None, answer: dict, bound: str | None, log) -> None:
+    """The same for an answer after the cycle: compared again unless it repeats the product of the answer before the
+    cut, which was compared then."""
+    if pre is None or answer.get("product") != pre.get("product"):
+        _note_disagreement(uid, answer.get("product"), bound, log)
+
+
 def _set_checked(outlet, on: bool, sleep, tries: int = 3) -> None:
     for _ in range(tries):
         outlet.set(on)
@@ -333,16 +343,18 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
             log(f"power is back at the outlet: {STAYS_OFF_NOTICE}. Waiting up to {up_timeout:.0f} s for "
                 "/v1/info; press the button now.")
         try:
-            products = tuple(C64U_PRODUCTS | GRACEFUL_PRODUCTS) + ((product,) if isinstance(product, str) else ())
+            # the board that answered before, or that the key names for a silent one, may answer after
+            products = tuple(C64U_PRODUCTS | GRACEFUL_PRODUCTS) + ((known,) if isinstance(known, str) else ())
             rec["info"] = jl.wait_info(host, uid, expect_git_hash, up_timeout, client_factory, sleep, clock,
-                                       products=products)   # the board that answered before may answer after
+                                       products=products)
         except jl.JtagLoadError as e:
-            if e.stage != "network":                   # it answered, as the wrong board: no power-up question
-                raise OutletError(str(e)) from e
             answered = getattr(e, "last_info", None)
+            if e.stage != "network":                   # it answered, as the wrong board: no power-up question
+                if answered is not None and str(answered.get("unique_id", "")).upper() == uid:
+                    _note_after(uid, pre, answered, bound, log)     # this device, refused for its product
+                raise OutletError(str(e)) from e
             if answered is not None:                   # it is up, on another build: no power-up question either
-                if pre is None:
-                    _note_disagreement(uid, answered.get("product"), bound, log)
+                _note_after(uid, pre, answered, bound, log)
                 raise OutletError(f"{uid} answers after the cycle with git hash "
                                   f"{answered.get('git_commit_hash')!r}, expected {expect_git_hash!r}: the board "
                                   f"is running, on another build. ({e})") from e
@@ -351,7 +363,10 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
             if stays_off:
                 rec["result"] = RESULT_STAYS_OFF
                 raise OutletStaysOffError(f"{e}.{named} This is the expected outcome, not a failed cycle: "
-                                          f"{STAYS_OFF_NOTICE}. The outlet is on; press the button.", rec) from e
+                                          f"{STAYS_OFF_NOTICE}. The outlet is on; press the button, unless "
+                                          "it was already pressed (pressing it on a running board switches it off): a "
+                                          "board that is up but refuses /v1/info, or has moved address, is silent "
+                                          "here too.", rec) from e
             hint = (" The C64U powers up after AC restore by its power-on mode (power_state.c:130-158)"
                     + ("; the poweroff stored last-state OFF, so only mode ON brings it back." if poweroff else ".")
                     if isinstance(known, str) and known in C64U_PRODUCTS else
@@ -360,9 +375,9 @@ def outlet_cycle(host: str, *, off_s: float = MIN_OFF_S, graceful: bool | None =
                     if pre is None and bound is None else
                     " Check whether this device powers up by itself when AC returns.")
             raise OutletError(f"{e}.{named}{hint}") from e
+        _note_after(uid, pre, rec["info"], bound, log)
         if pre is None:                                # silent before the cut: what answers now wins over the key
             live = rec["info"].get("product")
-            _note_disagreement(uid, live, bound, log)
             rec["expect_off_until_button"] = isinstance(live, str) and live in GRACEFUL_PRODUCTS
         rec["result"] = "ok"
         return rec
@@ -389,6 +404,8 @@ def main(argv=None) -> int:
         if a.cmd == "status":
             uid = _uid(a.host)
             b = outlet_binding(uid)
+            if "product" in b:                        # the key, not anything read from the board
+                b["bound_product"] = b.pop("product")
             out = {"uid": uid, **b, "on": KINDS[b["outlet_kind"]](b["outlet"]).is_on()}
         else:
             out = outlet_cycle(a.host, off_s=a.off_s, graceful=False if a.no_graceful else None,
