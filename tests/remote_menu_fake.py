@@ -1397,6 +1397,8 @@ _drain = threading.local()   # the drain in progress on this thread
 def _owes(fake: FakeUltimate, name, written: int) -> bool:
     """Whether *fake* still has something to do for the driver socket *name*,
     which has sent *written* bytes."""
+    if fake not in _running:
+        return False            # stopped: nothing more will come
     for log in list(fake.sessions):
         if log.peer == name:
             break

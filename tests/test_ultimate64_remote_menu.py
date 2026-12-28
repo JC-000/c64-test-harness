@@ -43,6 +43,7 @@ from c64_test_harness.backends.ultimate64_remote_menu import (
 )
 
 from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge
+import remote_menu_fake
 from remote_menu_fake import Entry, FakeUltimate
 
 FIXTURES = Path(__file__).parent / "fixtures" / "remote_menu"
@@ -1082,3 +1083,76 @@ def test_a_lock_shell_for_another_device_is_refused_before_connecting(make, monk
     with pytest.raises(RemoteMenuLockError, match="DeviceLock"):
         menu.wifi_status()
     assert fake.connect_attempts == 0
+
+
+# -- the fake's redraw clock ------------------------------------------------------
+# The driver's tests run on short timeouts; remote_menu_fake holds the driver's
+# clock while its own threads are late. Without that, the suite depends on load.
+
+@pytest.mark.parametrize("where", ["accept", "preamble", "key"])
+def test_a_late_fake_thread_is_not_read_as_a_quiet_screen(make, held, monkeypatch, where):
+    """Each stall is longer than the driver's ``first_byte_timeout`` here, and
+    is not one the fake declares (``_delay``): the driver must not see it."""
+    session = remote_menu_fake._Session
+    send, key = session.send, session.key
+
+    def late_send(self, data):
+        send(self, data)
+        if where == "preamble" and data.startswith(remote_menu_fake.PREAMBLE):
+            time.sleep(0.2)     # between the preamble and the first screen
+
+    def late_key(self, name):
+        if where == "key":
+            time.sleep(0.2)
+        key(self, name)
+
+    monkeypatch.setattr(session, "send", late_send)
+    monkeypatch.setattr(session, "key", late_key)
+    fake, menu = make()
+    if where == "accept":
+        real_log = remote_menu_fake.SessionLog
+
+        def late_log(**kw):
+            time.sleep(0.2)     # connected, not yet in fake.sessions
+            return real_log(**kw)
+
+        monkeypatch.setattr(remote_menu_fake, "SessionLog", late_log)
+    menu.timing = RemoteMenuTiming(connect_timeout=2.0, first_byte_timeout=0.1, idle_gap=0.03,
+                                   max_drain=5.0, poll_interval=0.05)
+    assert "Run Update" in menu.context_actions("/USB1/vf_ue.u64")
+
+
+def test_a_slow_answer_is_waited_for_up_to_first_byte_timeout(make, held, monkeypatch):
+    """Every answer starts later than ``idle_gap``, on purpose (``_delay``, so
+    the driver's clock runs): only ``drain(expect=True)`` waits that long."""
+    send, consume = remote_menu_fake._Session.send, remote_menu_fake._Session._consume
+
+    def slow_first_byte(self, data):
+        if data.startswith(remote_menu_fake.PREAMBLE):
+            self._delay(0.1)
+        send(self, data)
+
+    def slow_input(self, buf):
+        self._delay(0.1)
+        return consume(self, buf)
+
+    monkeypatch.setattr(remote_menu_fake._Session, "send", slow_first_byte)
+    monkeypatch.setattr(remote_menu_fake._Session, "_consume", slow_input)
+    fake, menu = make(update="ignore")
+    menu.timing = RemoteMenuTiming(connect_timeout=2.0, first_byte_timeout=5.0, idle_gap=0.03,
+                                   max_drain=5.0, poll_interval=0.05, first_probe_delay=0.05)
+    assert "Run Update" in menu.context_actions("/USB1/vf_ue.u64")
+    # ... and on the read-only probes after an ENTER, where a screen not waited
+    # for would count as a device that stopped answering.
+    with pytest.raises(RemoteMenuVerifyError, match="answered, path"):
+        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=1.0)
+
+
+def test_a_stopped_fake_owes_nothing(make):
+    """A drain on a connection the fake never accepted must end once the fake
+    has stopped, not be held until the hang limit."""
+    fake, _ = make()
+    never_accepted = ("127.0.0.1", 9)
+    assert remote_menu_fake._owes(fake, never_accepted, 0)
+    fake.stop()
+    assert not remote_menu_fake._owes(fake, never_accepted, 0)
