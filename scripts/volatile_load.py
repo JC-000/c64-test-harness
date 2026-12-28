@@ -48,6 +48,8 @@ alone lets it override the table), and jtag_load's live IDCODE gate still runs b
 After a load the running firmware must report the image's expected git hash with the bound unique_id and a product
 of the same family, else the call fails. What the result claims about a restart ("restart_proof"):
   * "hash-change"        the reported hash before the load differed from the expected one and now equals it;
+  * "marker"             (ram_run) the hash before was the expected one, or none: ram_run's RAM-only config marker
+                         read its flash value again after the Run Update (#570, ram_run_u64.py);
   * "jtag-reconfigured"  the FPGA was reloaded cold over JTAG and the user ID read back (jtag_cold). This holds
                          for a same-hash load as well;
   * "no-answer-before", "rest-drop"  (u64_jtag_reload) blaster_load's own proofs, carried through as it reports
@@ -58,9 +60,10 @@ A reload that blaster_load ends as "ok-unproven" (the device reported the image'
 REST never dropped; measured once on an Ultimate 64 Elite, 2026-11-27: a same-hash reload showed no REST outage)
 is NOT ok here: the call fails with the stage "unproven" (CLI exit 3), the result keeps what was read, and no proof
 is made up for it. The same goes for a reload record with no proof, or one this file does not know.
-A same-hash RAM-run cannot be proven started (#570), so ram_run refuses it; volatile_restore on a U64-line device
-that already reports the baseline hash therefore loads nothing and says so (loaded False, restart_proof "none"):
-that the running image IS the baseline file is then not proven, only that the hashes agree.
+volatile_restore on a U64-line device that already reports the baseline hash loads nothing without force
+(``restore --force``) and says so (loaded False, restart_proof "none"): that the running image IS the baseline file is
+then not proven, only that the hashes agree. volatile_session's own restore always forces the load, because an image it
+ran may be another build of the baseline's commit.
 
 ``jtag_timeout`` below MIN_JTAG_TIMEOUT_S is refused. It is the budget handed to the U64 JTAG reload (blaster_load's
 download_timeout, the deadline around its one nios2-download) and applies to nothing else: it does not reach
@@ -90,7 +93,7 @@ CLI (a failure exits 2, a reload whose restart is not proven exits 3; --dry-run 
 
     volatile_load.py load    HOST IMAGE --sha256 H --expect-hash G [--bit F --bit-sha256 H]
                              [--jtag-image F --jtag-sha256 H] [--baseline-first] [--dry-run] [--record F]
-    volatile_load.py restore HOST [--dry-run] [--record F]
+    volatile_load.py restore HOST [--force] [--dry-run] [--record F]
 """
 from __future__ import annotations
 
@@ -477,15 +480,9 @@ def _reports(info: dict | None, embedded: str) -> bool:
     return info is not None and str(info.get("git_commit_hash") or "").strip().lower() == embedded
 
 
-def _hash_known(info: dict | None) -> bool:
-    """Whether /v1/info reported a hash at all (7+ hex digits). Firmware that does not report the key gives none."""
-    return info is not None and re.fullmatch(r"[0-9a-fA-F]{7,40}", str(info.get("git_commit_hash") or "").strip()) \
-        is not None
-
-
 def _hash_changed(pre: dict | None, embedded: str):
     """True/False when the device reported a hash before the load; None when what ran before is unknown."""
-    return (not _reports(pre, embedded)) if _hash_known(pre) else None
+    return (not _reports(pre, embedded)) if rr.hash_known((pre or {}).get("git_commit_hash")) else None
 
 
 def _verify(res: VolatileResult, rec: dict, uid: str, family: str, expect: str, pre: dict | None) -> None:
@@ -514,6 +511,8 @@ def _verify(res: VolatileResult, rec: dict, uid: str, family: str, expect: str, 
                                    f"proof {proof!r}: the device answers with {expect}, but that it restarted is "
                                    f"not proven ({rec.get('unproven') or 'no proof in the record'}; #570)")
         res.restart_proof = proof
+    elif rec.get("restart_proof") == "marker":
+        res.restart_proof = "marker"
     elif res.hash_changed:
         res.restart_proof = "hash-change"
     else:
@@ -563,15 +562,10 @@ def _load(host: str, image: VolatileImage, action: str, o: _Opts, *, skip_if_run
                 step("identify")
                 if skip_if_running and res.backend == BACKEND_RAM_RUN and _reports(pre, prep.embedded):
                     res.ok, res.hash_changed = True, False
-                    res.notes.append(f"already reporting {prep.embedded}: nothing was loaded. A same-hash RAM-run cannot "
-                                     "be proven started (#570), so that the running image is this file is not proven")
+                    res.notes.append(f"already reporting {prep.embedded}: nothing was loaded, so that the running image "
+                                     "is this file is not proven (force=True, or restore --force, loads it)")
                     res.timings["total_s"] = round(o.clock() - t0, 3)
                     return res
-                if res.backend == BACKEND_RAM_RUN and not _hash_known(pre):
-                    raise jl.JtagLoadError("run", f"the device reports no git hash before the load "
-                                           f"({pre.get('git_commit_hash')!r}), so a change to {prep.embedded} could "
-                                           "not be shown and a RAM-run has no other evidence of a restart (#570); "
-                                           "nothing was staged")
                 res.record = _run_backend(res.backend, host, prep, o)
                 step("load")
                 _verify(res, res.record, uid, prep.family, prep.embedded, pre)
@@ -582,6 +576,9 @@ def _load(host: str, image: VolatileImage, action: str, o: _Opts, *, skip_if_run
     except Exception as e:
         stage = e.stage if isinstance(e, jl.JtagLoadError) else "backend"
         text = str(e) if isinstance(e, jl.JtagLoadError) else f"[backend] {type(e).__name__}: {e}"
+        marker = getattr(e, "ram_run_marker", None)         # ram_run puts it in a JtagLoadError's message itself
+        if marker and marker not in text:
+            text += f" [marker: {marker}]"
         res.ok, res.loaded, res.error = False, False, text
         res.timings["total_s"] = round(o.clock() - t0, 3)
         raise VolatileLoadError(stage, text, res) from e
@@ -601,8 +598,8 @@ def volatile_restore(host: str, *, force: bool = False, dry_run: bool = False, *
     """Load the device's bench.toml baseline image, verified by hash. Options as volatile_load.
 
     On a U64-line device that answers and already reports the baseline hash nothing is loaded (the result says so:
-    loaded False, restart_proof "none"); with force=True the load is attempted, and ram_run refuses it as unprovable
-    (#570). A C64 Ultimate is always reloaded: its cold JTAG load proves itself."""
+    loaded False, restart_proof "none"); with force=True it is loaded, and ram_run proves the restart by its config
+    marker (#570). A C64 Ultimate is always reloaded: its cold JTAG load proves itself."""
     o = _opts(options)
     try:
         image = baseline_image(_uid(host))
@@ -641,7 +638,8 @@ def volatile_session(host: str, image: VolatileImage, *, baseline_first: bool = 
     The lock is taken in this process (allow_nested, so the backends and the body's harness helpers join it), or
     left to a verified lock shell. baseline_first=True loads the bench.toml baseline before *image*, which proves
     the recovery path while the device still runs something known; if that fails, *image* is never loaded. With
-    restore=True (default) the baseline is restored on the way out, also when the load or the body raised: the
+    restore=True (default) the baseline is restored on the way out, and always loaded (force=True: an image with the
+    baseline's own git hash would otherwise be taken for the baseline), also when the load or the body raised: the
     body's exception then propagates and a restore failure is kept in ``restore_error`` (and logged), never raised
     over it. A restore failure after a clean body is raised. A KeyboardInterrupt or SystemExit starts no restore
     (``restore_skipped`` says so): a load of minutes behind a Ctrl-C would invite the second Ctrl-C that cuts a JTAG
@@ -683,7 +681,7 @@ def volatile_session(host: str, image: VolatileImage, *, baseline_first: bool = 
         finally:
             if restore:
                 try:
-                    s.restore = volatile_restore(host, **options)
+                    s.restore = volatile_restore(host, force=True, **options)
                 except Exception as e:
                     s.restore_error = e
                     o.log(f"volatile_session: the restore to the baseline FAILED: {e}")
@@ -711,6 +709,9 @@ def main(argv=None) -> int:
             p.add_argument("--jtag-sha256", default=None)
             p.add_argument("--baseline-first", action="store_true",
                            help="load the bench.toml baseline first, to prove the way back")
+        else:
+            p.add_argument("--force", action="store_true",
+                           help="load the baseline even when a U64-line device already reports its git hash")
         p.add_argument("--volume", default="USB1")
         p.add_argument("--lock-timeout", type=float, default=600)
         p.add_argument("--net-timeout", type=float, default=180)
@@ -734,7 +735,7 @@ def main(argv=None) -> int:
                     outs.append(volatile_restore(a.host, force=True, dry_run=True, **opts))
                 outs.append(volatile_load(a.host, image, dry_run=a.dry_run, **opts))
         else:
-            outs.append(volatile_restore(a.host, dry_run=a.dry_run, **opts))
+            outs.append(volatile_restore(a.host, force=a.force, dry_run=a.dry_run, **opts))
     except Exception as e:          # VolatileLoadError (with its result), JtagLoadError from the option checks
         print(f"FAIL {type(e).__name__}: {e}", file=sys.stderr)
         outs.append(_as_json(getattr(e, "result", None)) or {"action": a.cmd, "host": a.host, "ok": False,

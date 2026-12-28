@@ -82,6 +82,8 @@ class FakeU64:
         self.files, self.flashed, self.dark, self.dies_on_run, self.boots_as = {}, False, False, False, None
         self.misses = 0                 # /v1/info reads that go unanswered before it answers again
         self.drops_file_on_run = False  # the staged file is gone from the volume once the image has started
+        self.started = None              # SHA-256 of the file the last Run Update started
+        self.margin, self.never_restarts = 5, False     # ram_run's RAM-only restart marker (#570); flash holds 5
 
     # REST
     def client(self, host, timeout=5.0):
@@ -98,6 +100,13 @@ class FakeU64:
         if self.running is None:        # a firmware that does not report the key
             del out["git_commit_hash"]
         return out
+
+    def get_config_item(self, category, item):
+        return {"current": self.margin, "default": 5, "min": 0, "max": 69}
+
+    def set_config_item(self, category, item, value, verify=False):
+        self.ev.append(("set_config", value))
+        self.margin = int(value)
 
     # telnet menu: the private driver steps ram_run_u64.run_update_ramrun takes
     def menu(self, host):
@@ -133,12 +142,14 @@ class FakeU64:
     def run(self, path):
         digest = sha(self.files[path])
         self.ev.append(("run", path))
+        self.started = digest
         if digest not in self.known:
             self.flashed = True
         elif self.dies_on_run:
             self.dark = True
-        else:
+        elif not self.never_restarts:
             self.running = self.boots_as or self.known[digest]
+            self.margin = 5                 # a restarted firmware reads its config from flash
         if self.drops_file_on_run:
             del self.files[path]
 
@@ -482,11 +493,19 @@ def test_a_u64_that_boots_something_else_fails_and_the_staged_file_is_removed(be
                                                                       ("delete", "/USB1/rraaaaaa.u64")]
 
 
-def test_a_same_hash_ram_run_is_refused_as_unprovable(bench):
+def test_a_same_hash_ram_run_is_proven_by_the_marker(bench):
     bench.u64.running = HASH_A
-    with pytest.raises(vl.VolatileLoadError) as e:
+    r = vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64))
+    assert (r.ok, r.loaded, r.hash_changed, r.restart_proof) == (True, True, False, "marker")
+    assert bench.names("set_config", "run") == [("set_config", "4"), ("run", "/USB1/rraaaaaa.u64")]
+
+
+def test_a_same_hash_ram_run_that_did_not_restart_fails(bench):
+    bench.u64.running, bench.u64.never_restarts = HASH_A, True
+    with pytest.raises(vl.VolatileLoadError, match="NOT RESTARTED") as e:
         vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64))
-    assert e.value.stage == "run" and e.value.result.loaded is False and not bench.names("put", "run")
+    assert e.value.stage == "restart" and e.value.result.loaded is False and bench.u64.margin == 5
+    assert str(e.value).count("put back to 5") == 1
 
 
 def test_a_restart_no_backend_can_show_is_not_claimed(bench):
@@ -515,15 +534,11 @@ def test_a_c64u_that_reports_another_hash_after_the_load_fails(bench):
 
 
 @pytest.mark.parametrize("before", [None, "", "unknown"], ids=["no-key", "empty", "not-hex"])
-def test_a_u64_that_reports_no_hash_before_the_load_is_refused_unstaged(bench, before):
-    """Without a hash before the load, the hash afterwards shows no change, and a RAM-run has no other evidence of a
-    restart (#570): as for a same-hash load, nothing is staged."""
+def test_a_u64_that_reports_no_hash_before_the_load_is_proven_by_the_marker(bench, before):
+    """Without a hash before the load the hash afterwards shows no change, so the marker proves the restart."""
     bench.u64.running = before
-    with pytest.raises(vl.VolatileLoadError) as e:
-        vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64))
-    r = e.value.result
-    assert e.value.stage == "run" and (r.loaded, r.restart_proof, r.hash_changed) == (False, "none", None)
-    assert not bench.names("put", "run")
+    r = vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64))
+    assert (r.ok, r.restart_proof, r.hash_changed) == (True, "marker", None)
 
 
 def test_no_hash_change_is_claimed_when_the_hash_before_is_unknown(bench):
@@ -627,12 +642,56 @@ def test_baseline_first_proves_the_way_back_before_the_image(bench):
 
 
 def test_when_baseline_first_fails_the_image_is_never_loaded(bench):
-    """A U64 that already reports the baseline hash cannot prove the way back (#570): the session stops there."""
-    bench.u64.running = HASH_BASE
+    """A U64 that already reports the baseline hash, with its marker item off its flash value, cannot prove the way
+    back (#570): the session stops there."""
+    bench.u64.running, bench.u64.margin = HASH_BASE, 7
     with pytest.raises(vl.VolatileLoadError) as e:
         with vl.volatile_session("u64e", bench.u_a, baseline_first=True, **bench.opts(bench.u64)):
             pytest.fail("the body ran")
-    assert e.value.stage == "run" and not bench.names("put", "run")
+    assert e.value.stage == "marker" and not bench.names("put", "run", "set_config")
+
+
+def test_baseline_first_proves_the_way_back_on_a_device_already_on_the_baseline(bench):
+    bench.u64.running = HASH_BASE
+    with vl.volatile_session("u64e", bench.u_a, baseline_first=True, **bench.opts(bench.u64)) as s:
+        assert s.baseline_first.restart_proof == "marker" and s.load.restart_proof == "hash-change"
+
+
+@pytest.mark.parametrize("baseline_first", [False, True])
+def test_a_session_with_a_same_commit_build_ends_on_the_baseline_file(bench, baseline_first):
+    """The image reports the baseline's hash, so the hash cannot say that the baseline is what runs."""
+    variant = bench.u64_image("variant.u64", build(b"\x22", HASH_BASE), HASH_BASE)
+    bench.u64.running = HASH_BASE
+    with vl.volatile_session("u64e", variant, baseline_first=baseline_first, **bench.opts(bench.u64)) as s:
+        pass
+    assert s.restore.ok and s.restore.loaded and s.restore.restart_proof == "marker"
+    # both files stage under one name, so the digest says which one started last
+    assert bench.u64.started == bench.u_base.sha256 and len(bench.names("run")) == 2 + baseline_first
+
+
+def test_a_session_restores_after_a_same_commit_build_loaded_past_the_session(bench):
+    variant = bench.u64_image("variant.u64", build(b"\x22", HASH_BASE), HASH_BASE)
+    with vl.volatile_session("u64e", bench.u_a, **bench.opts(bench.u64)) as s:
+        vl.volatile_load("u64e", variant, **bench.opts(bench.u64))      # not through load_image
+    assert s.restore.loaded and len(bench.names("run")) == 3 and bench.u64.started == bench.u_base.sha256
+
+
+def test_the_cli_restore_force_loads_onto_a_u64_already_reporting_the_baseline(bench, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(vl, "volatile_restore", lambda host, **kw: seen.append(kw["force"]) or {"ok": True})
+    assert vl.main(["restore", "u64e"]) == 0 and vl.main(["restore", "u64e", "--force"]) == 0
+    assert seen == [False, True]
+
+
+def test_the_marker_outcome_reaches_the_result_for_an_error_that_is_not_a_load_error(bench):
+    bench.u64.running = HASH_A
+
+    def cut(sess, label, path):
+        raise OSError("telnet cut")
+    bench.u64._highlight = cut
+    with pytest.raises(vl.VolatileLoadError, match="put back to 5") as e:
+        vl.volatile_load("u64e", bench.u_a, **bench.opts(bench.u64))
+    assert e.value.stage == "backend" and "put back to 5" in e.value.result.error
 
 
 class BodyFailed(Exception):

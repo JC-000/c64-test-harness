@@ -4,6 +4,7 @@ The telnet menu is tests/remote_menu_fake.py on 127.0.0.1, driven by the harness
 and the lock are stand-ins that record calls. Nothing here talks to a device.
 """
 import hashlib
+import json
 import os
 import struct
 import sys
@@ -14,6 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scr
 import jtag_load as jl  # noqa: E402
 import ram_run_u64 as rr  # noqa: E402
 from c64_test_harness.backends.device_lock import DeviceLock, held_by_this_process_in_any_dir  # noqa: E402
+from c64_test_harness.backends.ultimate64_client import (  # noqa: E402
+    Ultimate64Client, Ultimate64ConfigVerifyError)
 from c64_test_harness.backends.ultimate64_remote_menu import (  # noqa: E402
     RemoteMenuTiming, Ultimate64RemoteMenu)
 from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge  # noqa: E402
@@ -281,19 +284,6 @@ def test_hash_change_proves_restart_without_seeing_the_drop(env, menu):
     assert rec["result"] == "ok" and rec["info"]["git_commit_hash"] == "9e8d7c6b5"
 
 
-@pytest.mark.parametrize("expect", ["9e8d7c6", "9e8d7c6b5", "9e8d7c6b5" + "0123456789abcdef0123456789abcde"])
-def test_a_device_already_on_the_expected_hash_is_refused_before_the_upload(env, menu, expect):
-    """A same-hash RAM-run cannot be proven started: on the U64E the REST outage is shorter than any drop detector
-    (live, 2026-11-13: not seen in two hash-changing runs, three same-hash runs all unproven). Refused right after the
-    identity check: nothing uploaded, no menu session."""
-    ev = env[0]
-    fake, factory = menu()
-    with pytest.raises(jl.JtagLoadError, match="already running") as e:
-        run(env, [info("9e8d7c6b5")], (fake, factory), expect_git_hash=expect)   # prefix match, as /v1/info reports
-    assert e.value.stage == "run"
-    assert [x[0] for x in ev] == ["acquire", "release"] and fake.sessions == [] and fake.connect_attempts == 0
-
-
 def lane_call(env, fake, factory, volume, client_script, **kw):
     """ram_run exactly as its callers call it: image path, sha256=,
     expect_git_hash=, volume= (and stem=); only the device stand-ins are injected."""
@@ -485,6 +475,309 @@ def test_ram_run_joins_a_lock_this_process_already_holds(env, menu, monkeypatch,
     finally:
         outer.release()
     assert not held_by_this_process_in_any_dir(outer_host)
+
+
+# -- same-hash loads, proven by the RAM-only config marker (#570) ---------------------------------------------
+
+EXPECT = "9e8d7c6b5"
+ITEM_PATH = "/v1/configs/Printer%20Settings/Page%20top%20margin%20%28default%20is%205%29"
+SAME_HASH = ["9e8d7c6", EXPECT, EXPECT + "0123456789abcdef0123456789abcde"]      # prefix match, as /v1/info reports
+
+
+class Device(Ultimate64Client):
+    """The harness's own REST client over an in-memory device, so every request the script can cause is seen.
+    It restarts after the telnet menu's Run Update: the config is read from flash again."""
+
+    def __init__(self, fake, *, running=EXPECT, boots=EXPECT, flash=5, ram=None, restarts=True):
+        super().__init__("u64e")
+        self.fake, self.running, self.boots, self.flash = fake, running, boots, flash
+        self.ram, self.restarts = flash if ram is None else ram, restarts
+        self.requests, self.old_reads, self.down, self.booted = [], 2, 2, False
+        self.lacks_item, self.lose_put_reply, self.after_boot, self.uid = False, False, None, "ABC123"
+        self.dies, self.interrupt_after_run = False, False
+        self.ignored_puts = set()       # values whose PUT is answered 200 and not applied
+        self.info_fails, self.put_fails = 0, 0          # reads of /v1/info, PUTs, that fail from now on
+        self.then = {}                  # knobs set once the lost reply has been raised: the put-back's trouble
+
+    def factory(self, host, timeout=5.0):
+        return self
+
+    def puts(self):
+        return [value for method, _, value in self.requests if method == "PUT"]
+
+    def _ran(self):
+        return self.fake is not None and bool(self.fake.all_commits())
+
+    def _request(self, method, path, *, body=None, content_type=None, query=None):
+        self.requests.append((method, path, (query or {}).get("value")))
+        assert body is None
+        if path == "/v1/info":
+            if self.info_fails:
+                self.info_fails -= 1
+                raise ConnectionError("no identity")
+            if self._ran() and not self.booted:
+                if self.interrupt_after_run:
+                    self.interrupt_after_run = False
+                    raise KeyboardInterrupt
+                if self.old_reads:                      # the old application is still reading the file
+                    self.old_reads -= 1
+                elif self.dies or (self.restarts and self.down):
+                    self.down -= 1
+                    raise ConnectionError("down")
+                elif self.restarts:
+                    self.booted, self.running, self.ram = True, self.boots, self.flash
+                    if self.after_boot is not None:
+                        self.after_boot(self)
+            return 200, json.dumps(dict(info(self.running), unique_id=self.uid)).encode()
+        assert path == ITEM_PATH, f"the script asked for {method} {path}"
+        if self.dies and self._ran() and not self.old_reads:
+            raise ConnectionError("down")
+        if method == "GET":
+            items = {} if self.lacks_item else {"Page top margin (default is 5)": {
+                "current": self.ram, "min": 0, "max": 69, "format": "%d", "default": 5}}
+            return 200, json.dumps({"Printer Settings": items, "errors": []}).encode()
+        assert method == "PUT"
+        if self.put_fails:
+            self.put_fails -= 1
+            raise ConnectionError("put failed")
+        if query["value"] not in self.ignored_puts:
+            self.ram = int(query["value"])
+        if self.lose_put_reply:
+            self.lose_put_reply = False
+            self.__dict__.update(self.then)
+            raise ConnectionError("reply lost")
+        return 200, b'{"errors": []}'
+
+
+def marked(env, menu, expect=EXPECT, storage_kind=None, up_timeout=30, **dev_kw):
+    """(device, call) for a load through the real menu driver onto a Device."""
+    fake, factory = menu()
+    dev = Device(fake, **dev_kw)
+
+    def call(**kw):
+        return run(env, [info()], (fake, factory), storage=Storage(env[0], fake, kind=storage_kind),
+                   client_factory=dev.factory, expect_git_hash=expect, up_timeout=up_timeout, down_timeout=10, **kw)
+    return dev, call
+
+
+@pytest.mark.parametrize("expect", SAME_HASH)
+def test_a_same_hash_load_is_proven_by_the_marker(env, menu, expect):
+    dev, call = marked(env, menu, expect)
+    sent = []
+    real = dev._request
+
+    def spy(method, path, **kw):
+        if method == "PUT":
+            sent.append(([e[0] for e in env[0]], bool(dev.fake.all_commits())))
+        return real(method, path, **kw)
+    dev._request = spy
+    out = call()
+    assert (out["result"], out["restart_proof"]) == ("ok", "marker") and dev.booted
+    assert dev.puts() == ["4"] and dev.ram == 5
+    assert sent == [(["acquire", "put"], False)]        # under the lock, after the upload, before the Run Update
+    assert [e[0] for e in env[0]] == ["acquire", "put", "delete", "release"]
+    assert out["marker"] == {"category": "Printer Settings", "item": "Page top margin (default is 5)",
+                             "flash_value": 5, "marker_value": 4}
+
+
+def test_the_marker_still_set_is_not_restarted_and_is_put_back(env, menu):
+    dev, call = marked(env, menu, restarts=False)
+    with pytest.raises(jl.JtagLoadError, match="NOT RESTARTED") as e:
+        call()
+    assert e.value.stage == "restart" and "put back to 5" in str(e.value)
+    assert dev.puts() == ["4", "5"] and dev.ram == 5
+    assert ("delete", "/USB1/rr9e8d7c.u64") in env[0] and env[0][-1] == ("release",)
+
+
+@pytest.mark.parametrize("ram", [4, 7, 0])
+def test_a_marker_item_that_differs_from_flash_refuses_before_any_write(env, menu, ram):
+    dev, call = marked(env, menu, ram=ram)
+    with pytest.raises(jl.JtagLoadError, match=r"Page top margin \(default is 5\)") as e:
+        call()
+    assert e.value.stage == "marker" and f"reads {ram}" in str(e.value)
+    assert dev.puts() == [] and dev.ram == ram
+    assert [x[0] for x in env[0]] == ["acquire", "release"] and dev.fake.connect_attempts == 0
+
+
+def test_a_device_without_the_marker_item_refuses_before_any_write(env, menu):
+    dev, call = marked(env, menu)
+    dev.lacks_item = True
+    with pytest.raises(jl.JtagLoadError, match="cannot read the marker item") as e:
+        call()
+    assert e.value.stage == "marker" and "Printer Settings" in str(e.value)
+    assert dev.puts() == [] and [x[0] for x in env[0]] == ["acquire", "release"]
+
+
+def test_a_marker_write_that_is_answered_but_not_applied_proves_nothing(env, menu):
+    """Unverified, the item would still read its flash value and the first poll would "prove" a restart."""
+    dev, call = marked(env, menu, restarts=False)
+    dev.ignored_puts = {"4"}
+    with pytest.raises(Ultimate64ConfigVerifyError):
+        call()
+    assert dev.puts() == ["4"] and dev.ram == 5 and dev.fake.connect_attempts == 0
+
+
+def test_a_put_back_that_is_answered_but_not_applied_is_not_reported_as_done(env, menu):
+    dev, call = marked(env, menu, restarts=False)
+    dev.ignored_puts = {"5"}
+    with pytest.raises(jl.JtagLoadError, match="NOT put back") as e:
+        call()
+    assert e.value.stage == "restart" and dev.ram == 4
+
+
+def lost_reply(env, menu, then):
+    """A run that fails at the marker write (its reply is lost), with *then* breaking the put-back that follows."""
+    dev, call = marked(env, menu)
+    dev.lose_put_reply, dev.then = True, then
+    return dev, call
+
+
+def test_the_put_back_does_not_write_to_a_device_that_does_not_identify_itself(env, menu):
+    dev, call = lost_reply(env, menu, {"info_fails": 10 ** 6})      # the config route answers, /v1/info does not
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert e.value.ram_run_marker.startswith("NOT put back to 5: the device did not identify itself")
+    assert dev.puts() == ["4"] and dev.ram == 4
+
+
+@pytest.mark.parametrize("knob", ["info_fails", "put_fails"])
+def test_the_put_back_is_tried_again(env, menu, knob):
+    dev, call = lost_reply(env, menu, {knob: 2})
+    pauses = []
+    with pytest.raises(Exception, match="reply lost") as e:
+        call(sleep=pauses.append)
+    assert e.value.ram_run_marker == "put back to 5" and dev.ram == 5 and pauses == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("then,outcome", [
+    ({"lose_put_reply": True}, "put back to 5"),        # applied, reply lost: the next try finds it done
+    ({"info_fails": 1, "ram": 5}, "reads its flash value 5; nothing to put back"),      # this run wrote nothing back
+], ids=["this-run-wrote-it", "it-did-not"])
+def test_the_put_back_says_whether_this_run_wrote_the_value(env, menu, then, outcome):
+    dev, call = lost_reply(env, menu, then)
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert e.value.ram_run_marker == outcome and dev.ram == 5
+
+
+def test_the_put_back_gives_up_after_three_tries(env, menu):
+    dev, call = lost_reply(env, menu, {"put_fails": 3})
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert "NOT put back" in e.value.ram_run_marker and dev.ram == 4 and dev.put_fails == 0
+
+
+def test_the_marker_wait_covers_down_timeout_plus_up_timeout(env, menu):
+    dev, call = marked(env, menu)       # up_timeout 30, down_timeout 10, the clock a second per reading
+    dev.old_reads = 33
+    assert call()["restart_proof"] == "marker"
+
+
+def test_an_interrupt_still_logs_what_happened_to_the_marker(env, menu):
+    """main() does not catch an interrupt, so the log line is its only report."""
+    dev, call = marked(env, menu)
+    dev.interrupt_after_run = True
+    lines = []
+    with pytest.raises(KeyboardInterrupt):
+        call(log=lines.append)
+    assert any("put back to 5" in line for line in lines)
+
+
+def test_a_menu_failure_puts_the_marker_back(env, menu):
+    dev, call = marked(env, menu, storage_kind="PRG")           # no Run Update entry on a .prg
+    with pytest.raises(jl.JtagLoadError, match="put back to 5") as e:
+        call()
+    assert e.value.stage == "menu" and dev.puts() == ["4", "5"] and dev.ram == 5
+
+
+def test_a_marker_write_whose_reply_is_lost_is_put_back(env, menu):
+    dev, call = marked(env, menu)
+    dev.lose_put_reply = True
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert dev.puts() == ["4", "5"] and dev.ram == 5 and dev.fake.connect_attempts == 0
+    assert "put back to 5" in e.value.ram_run_marker
+
+
+def test_an_interrupt_puts_the_marker_back(env, menu):
+    dev, call = marked(env, menu)
+    dev.interrupt_after_run = True
+    with pytest.raises(KeyboardInterrupt):
+        call()
+    assert dev.puts() == ["4", "5"] and dev.ram == 5
+
+
+def test_a_device_that_does_not_come_back_is_not_called_not_restarted(env, menu):
+    dev, call = marked(env, menu)
+    dev.dies = True
+    with pytest.raises(jl.JtagLoadError, match="NOT put back") as e:
+        call()
+    assert e.value.stage == "network" and "NOT RESTARTED" not in str(e.value)
+
+
+def test_another_device_answering_is_not_written_to(env, menu):
+    dev, call = marked(env, menu)
+    dev.after_boot = lambda d: (setattr(d, "uid", "DEF456"), setattr(d, "ram", 4))
+    with pytest.raises(jl.JtagLoadError) as e:
+        call()
+    assert e.value.stage == "identity" and dev.puts() == ["4"]
+
+
+def test_a_value_this_run_did_not_write_proves_nothing_and_is_left(env, menu):
+    dev, call = marked(env, menu)
+    dev.after_boot = lambda d: setattr(d, "ram", 9)
+    with pytest.raises(jl.JtagLoadError, match="neither") as e:
+        call()
+    assert e.value.stage == "restart" and dev.puts() == ["4"] and dev.ram == 9
+
+
+def test_a_restart_into_another_hash_is_not_success(env, menu):
+    dev, call = marked(env, menu, boots="a1b2c3d45")
+    with pytest.raises(jl.JtagLoadError, match="restarted") as e:
+        call()
+    assert e.value.stage == "network" and "a1b2c3d45" in str(e.value) and dev.puts() == ["4"]
+
+
+def test_an_unknown_hash_before_the_load_uses_the_marker(env, menu):
+    dev, call = marked(env, menu, running="")
+    assert call()["restart_proof"] == "marker" and dev.puts() == ["4"]
+
+
+def test_a_hash_changing_load_writes_no_config(env, menu):
+    """The hash proves that one, so a margin the user changed, or a device without the item, does not stop it."""
+    dev, call = marked(env, menu, running="a1b2c3d45", ram=7)
+    out = call()
+    assert (out["result"], out["restart_proof"]) == ("ok", "hash-change") and "marker" not in out
+    assert {path for _, path, _ in dev.requests} == {"/v1/info"} and dev.puts() == []
+
+
+@pytest.mark.parametrize("knobs", [{}, {"restarts": False}, {"dies": True}, {"lose_put_reply": True},
+                                   {"interrupt_after_run": True}, {"ram": 7}, {"lacks_item": True},
+                                   {"running": "a1b2c3d45"}],
+                         ids=["ok", "not-restarted", "dark", "lost-reply", "interrupt", "dirty", "no-item", "hash"])
+def test_no_path_sends_anything_but_info_and_the_one_ram_item(env, menu, knobs):
+    """No save to flash, no load from flash, no reset: through the harness's real client, on every way out."""
+    dev, call = marked(env, menu)
+    for k, v in knobs.items():
+        setattr(dev, k, v)
+    try:
+        call()
+    except (Exception, KeyboardInterrupt):
+        pass
+    assert dev.requests
+    assert {(m, p) for m, p, _ in dev.requests} <= {("GET", "/v1/info"), ("GET", ITEM_PATH), ("PUT", ITEM_PATH)}
+
+
+def test_the_cli_exits_2_and_records_what_happened_to_the_marker(env, tmp_path, monkeypatch, capsys):
+    def boom(*a, **kw):
+        e = RuntimeError("cut off")
+        e.ram_run_marker = "put back to 5"
+        raise e
+    monkeypatch.setattr(rr, "ram_run", boom)
+    record = tmp_path / "rec.jsonl"
+    assert rr.main(["run", "u64e", "x.u64", "--sha256", "0", "--expect-hash", EXPECT, "--record", str(record)]) == 2
+    assert json.loads(record.read_text())["marker"] == "put back to 5"
+    assert "marker: put back to 5" in capsys.readouterr().err
 
 
 # -- golden images: real files, when the environment names them (nothing binary is committed) ---------------
