@@ -67,8 +67,8 @@ leak-prone, including releases nobody measured. The firmware's cleanup is a
 cap of 10 managed files, only while `Temp Auto Cleanup`
 (`User Interface Settings`) is on, and it never tracks a file written to
 `/Temp` by path; the grade reads the version, not that setting, so a unit
-with it switched off is graded post-safe and is not protected (an open gap,
-#674). Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
+with it switched off is graded post-safe and is not protected, so keep it on
+(#674, closed as not planned). Only 1.1.0 is known to lack the fix and only 1.2.1 is measured to
 have it; releases between are unmeasured and merely *graded* leak-prone.
 Everything below applies as written to the leak-prone grades: C64 Ultimate
 below 1.2.1, and any Ultimate-line device still on 3.14.

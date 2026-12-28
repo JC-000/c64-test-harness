@@ -93,7 +93,7 @@ Summary: 13 ok, 3 missing, 1 skipped, 4 warn
 Overall: READY (with optional gaps)
 ```
 
-The `x64sc --version printed no version` note is expected: the Homebrew build's `x64sc --version` exits early, so the script falls back to Homebrew's metadata. The harness version is read from the installed package metadata. This sample's `0.11.3` came from a venv installed before the current `0.15.0` in `pyproject.toml`, and it needs `pip install -e .` again to report the right number.
+The `x64sc --version printed no version` note is expected: the Homebrew build's `x64sc --version` exits early, so the script falls back to Homebrew's metadata. The harness version is read from the installed package metadata. This sample's `0.11.3` came from a venv installed before the current `0.16.0` in `pyproject.toml`, and it needs `pip install -e .` again to report the right number.
 
 The VICE checks are **critical**, so a hardware-only machine without VICE reports NOT READY even though the Ultimate backend works. Options: `--quiet`, `--json`, `--no-u64`, `--u64-host HOST`, `--smoke`. Exit codes: `0` READY, `1` NOT READY, `2` script error. Details are in [docs/development.md](docs/development.md#quick-check-scriptsverify-dev-envsh).
 
@@ -173,7 +173,7 @@ Hardware reading, in order:
   - If FTP is off at that first sweep it enables FTP File Service once per process and retries. It refuses body-carrying calls, before sending anything, raising `Ultimate64TempHygieneError` (from `backends.ultimate64_client`; catch `Ultimate64Error` at the root), if the sweep still cannot run, or if this process does not hold the device's `DeviceLock`.
   - To turn FTP on yourself (for the `storage_*` helpers, say), call `enable_ftp_service(client)` while holding the `DeviceLock`. It writes only when FTP is off, verifies the write by read-back, logs a WARNING, and never saves to flash, so the setting lasts until power-on.
   - The pass is prevention only. Once the firmware has crashed, FTP is gone too, and only a physical power-cycle recovers the device.
-  - It stays disarmed on firmware that collects its own attachments (Ultimate-line ≥ 3.15, C64 Ultimate ≥ 1.2.1). The firmware's cleanup is a cap of 10 managed files, and only while `Temp Auto Cleanup` (`User Interface Settings`) is on; the grade reads the version, not that setting (open gap, #674).
+  - It stays disarmed on firmware that collects its own attachments (Ultimate-line ≥ 3.15, C64 Ultimate ≥ 1.2.1). The firmware's cleanup is a cap of 10 managed files, and only while `Temp Auto Cleanup` (`User Interface Settings`) is on; the grade reads the version, not that setting, so keep it on (#674, closed as not planned).
   - Env knobs `U64_AUTO_TEMP_GC`, `U64_TEMP_GC_BUDGET`, `U64_TEMP_GC_KEEP` and `U64_TEMP_GC_REQUIRED=0` are covered, with the mechanism, in [docs/u64_recovery.md](docs/u64_recovery.md).
 - **`Ultimate64Client` robustness:**
   - `send_text(text, *, finish_with_return=True)` waits for the KERNAL keyboard buffer to drain (`$C6 == 0`) before each chunk.
