@@ -93,7 +93,7 @@ CLI (a failure exits 2, a reload whose restart is not proven exits 3; --dry-run 
 
     volatile_load.py load    HOST IMAGE --sha256 H --expect-hash G [--bit F --bit-sha256 H]
                              [--jtag-image F --jtag-sha256 H] [--baseline-first] [--dry-run] [--record F]
-    volatile_load.py restore HOST [--dry-run] [--record F]
+    volatile_load.py restore HOST [--force] [--dry-run] [--record F]
 """
 from __future__ import annotations
 
