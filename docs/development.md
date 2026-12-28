@@ -303,20 +303,22 @@ Everything else is reported but does not fail the overall check: bridge, U64, sy
 
 > **Run on 26.04 on 2026-12-27: the installer passed, the test suite did not** (#512 stays open). A lima VM on an Apple Silicon Mac, so **arm64 only: x86_64 is not run**. Image `ubuntu-26.04-server-cloudimg-arm64` release 20260927 (Ubuntu 26.04.1, Python 3.14.4), no host mounts, no display, master at `f2d2681`.
 >
-> - `--dry-run`, then the real install: exit 0, all 34 apt packages, the VICE 3.10 source build, the venv on the distro `python3`, the bridge/TAP setup; verify READY (18 ok, 0 missing, 1 skipped).
-> - A second run: exit 0, READY; installed packages, `/usr/local`, the venv's files, the interfaces, iptables rules and the checkout unchanged.
+> - `--dry-run`: exit 1 (NOT READY, as the machine was still empty). The real install: exit 0, all 34 apt packages, the VICE 3.10 source build, the venv on the distro `python3`, the bridge/TAP setup; verify READY (18 ok, 0 missing, 1 skipped).
+> - A second run: exit 0, READY; installed packages, `/usr/local`, the venv's files, the interfaces, iptables rules and the checkout unchanged (apt did mark `git`, `curl` and `ca-certificates` as manually installed).
 > - `verify-dev-env.sh` and `verify-dev-env.sh --smoke`: READY.
 > - Full pytest suite: 11057 passed, 35 failed, 55 errors, 347 skipped, 2 xfailed. The count includes one module that failed to collect.
 >
 > What the failures are:
 >
-> - **`ViceConfig(ethernet=True)` does not work there** (11 errors). The generated vicerc activates the cartridge before it names the interface and driver; VICE then fails on its default interface, and with the default `-console` launch x64sc aborts (`Gtk-ERROR ... without a display connection`), under Xvfb too. With the activation moved last (a trial edit, not shipped) the 11 become 6 passed and 5 skipped for lack of `CAP_NET_RAW`.
+> - **`ViceConfig(ethernet=True)` does not work on Linux** (11 errors; seen on 26.04 arm64, other releases not tried). The generated vicerc activates the cartridge before it names the interface and driver; VICE then fails on its default interface, and with the default `-console` launch x64sc aborts (`Gtk-ERROR ... without a display connection`), under Xvfb too. With the activation moved last (a trial edit, not shipped) the 11 become 6 passed and 5 skipped for lack of `CAP_NET_RAW`.
 > - **Test defects on Linux or Python < 3.15** (47): the process-teardown tests copy `/bin/sleep`, a multicall binary on 26.04 (43, one of which also expects the macOS `lstart:` process stamp, and some of which need `ps -ww`); two script loaders skip `sys.modules` before running a `@dataclass` (3, the collection error among them); one ethernet-binary test assumes the `pcap` default driver (1).
 > - **No display** (26): the tests that read `x64sc -help`, and one vicerc test, pass under `xvfb-run`.
 > - **This VM** (2): no audio device, and lima lets ordinary users bind low ports.
 > - **Not reproduced** (4): Remote Menu and tape tests that passed when their modules were rerun; the host Mac was heavily loaded during the suite run.
 >
-> Not covered: x86_64, Ubuntu Desktop or any run with a display during install, any Ultimate hardware, and the bridge after a reboot.
+> **The bridge does not survive a reboot.** After the VM was restarted, `br-c64` and both TAPs were gone and `verify-dev-env.sh` said `READY (with optional gaps)` (15 ok, 3 missing). Re-running `sudo ./scripts/setup-bridge-tap.sh`, the script's printed remedy, restored 18 ok, 0 missing.
+>
+> Not covered: x86_64, Ubuntu Desktop or any run with a display during install, and any Ultimate hardware.
 >
 > **Earlier run, 2026-09-28 on 25.10: passed** (#500), in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off). The first run at `2654952` failed: VICE's `configure` stopped on missing flex, bison, dos2unix, xa65, libevdev and libcurl headers, and after those were added the headless GTK3 `x64sc --help` printed no options, so the probe reported "built without --enable-ethernet". With both fixed, a second fresh VM ran `--dry-run`, then the real install (`SETUP_EXIT=0`, verify READY, 18 ok, 0 missing, 1 skipped), then an idempotent re-run (every stage skipped, READY), then `verify-dev-env.sh --smoke` (READY, VICE launched, 8 bytes round-tripped, no `x64sc` left running). A server image is not Ubuntu Desktop: the desktop-only parts (a display for the GTK3 window) are not covered. The macOS branch's first recorded run is under [macOS (Homebrew)](#macos-homebrew).
 

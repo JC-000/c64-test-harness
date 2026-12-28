@@ -48,7 +48,7 @@ The Homebrew bottle already carries ethernet support, so you do not need a sourc
 
 ### Ubuntu 26.04 LTS: secondary
 
-> Ubuntu 26.04 LTS is the target (#512). **Run 2026-12-27** in an arm64 lima VM (server image, no display; **x86_64 is not run**): install, a second run, `verify-dev-env.sh` and `--smoke` all READY. **The pytest suite did not pass there**, and VICE ethernet (`ethernet=True`) does not work; [the record](docs/development.md#ubuntu-2604-lts-scriptssetup-dev-envsh) lists what failed. 25.04 and 25.10 (both past end of life) are refused without `--force`.
+> Ubuntu 26.04 LTS is the target (#512). **Run 2026-12-27** in an arm64 lima VM (server image, no display; **x86_64 is not run**): install, a second run, `verify-dev-env.sh` and `--smoke` all READY. **The pytest suite did not pass there**, and VICE ethernet (`ethernet=True`) does not work on Linux (seen on 26.04 arm64); [the record](docs/development.md#ubuntu-2604-lts-scriptssetup-dev-envsh) lists what failed. 25.04 and 25.10 (both past end of life) are refused without `--force`.
 
 > **Earlier run, 2026-09-28 on 25.10: passed** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): install, idempotent re-run and `verify-dev-env.sh --smoke` all READY. That run first found six missing VICE build dependencies and a headless `--help` probe failure, now fixed ([#500](https://github.com/JC-000/c64-test-harness/issues/500)). A display-backed Ubuntu Desktop run is not recorded.
 

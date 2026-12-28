@@ -552,7 +552,7 @@ Platform-dispatch module for bridge/ethernet tests. **Tests MUST import from her
 
 ### Constants (platform-dispatched at import time)
 
-| Name | macOS (primary) | Linux (last run 2026-04-10; not run since) |
+| Name | macOS (primary) | Linux (last passing run 2026-04-10; ethernet launch aborts, seen on 26.04 arm64 2026-12-27) |
 |------|-------|-------|
 | `IFACE_A` | `feth0` | `tap-c64-0` |
 | `IFACE_B` | `feth1` | `tap-c64-1` |
