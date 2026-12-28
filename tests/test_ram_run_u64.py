@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scr
 import jtag_load as jl  # noqa: E402
 import ram_run_u64 as rr  # noqa: E402
 from c64_test_harness.backends.device_lock import DeviceLock, held_by_this_process_in_any_dir  # noqa: E402
-from c64_test_harness.backends.ultimate64_client import Ultimate64Client  # noqa: E402
+from c64_test_harness.backends.ultimate64_client import (  # noqa: E402
+    Ultimate64Client, Ultimate64ConfigVerifyError)
 from c64_test_harness.backends.ultimate64_remote_menu import (  # noqa: E402
     RemoteMenuTiming, Ultimate64RemoteMenu)
 from lock_shell_fake import FORGED_IDS, FORGED_KW, fake_lock_shell, forge  # noqa: E402
@@ -494,6 +495,9 @@ class Device(Ultimate64Client):
         self.requests, self.old_reads, self.down, self.booted = [], 2, 2, False
         self.lacks_item, self.lose_put_reply, self.after_boot, self.uid = False, False, None, "ABC123"
         self.dies, self.interrupt_after_run = False, False
+        self.ignored_puts = set()       # values whose PUT is answered 200 and not applied
+        self.info_fails, self.put_fails = 0, 0          # reads of /v1/info, PUTs, that fail from now on
+        self.then = {}                  # knobs set once the lost reply has been raised: the put-back's trouble
 
     def factory(self, host, timeout=5.0):
         return self
@@ -508,6 +512,9 @@ class Device(Ultimate64Client):
         self.requests.append((method, path, (query or {}).get("value")))
         assert body is None
         if path == "/v1/info":
+            if self.info_fails:
+                self.info_fails -= 1
+                raise ConnectionError("no identity")
             if self._ran() and not self.booted:
                 if self.interrupt_after_run:
                     self.interrupt_after_run = False
@@ -530,9 +537,14 @@ class Device(Ultimate64Client):
                 "current": self.ram, "min": 0, "max": 69, "format": "%d", "default": 5}}
             return 200, json.dumps({"Printer Settings": items, "errors": []}).encode()
         assert method == "PUT"
-        self.ram = int(query["value"])
+        if self.put_fails:
+            self.put_fails -= 1
+            raise ConnectionError("put failed")
+        if query["value"] not in self.ignored_puts:
+            self.ram = int(query["value"])
         if self.lose_put_reply:
             self.lose_put_reply = False
+            self.__dict__.update(self.then)
             raise ConnectionError("reply lost")
         return 200, b'{"errors": []}'
 
@@ -594,6 +606,81 @@ def test_a_device_without_the_marker_item_refuses_before_any_write(env, menu):
         call()
     assert e.value.stage == "marker" and "Printer Settings" in str(e.value)
     assert dev.puts() == [] and [x[0] for x in env[0]] == ["acquire", "release"]
+
+
+def test_a_marker_write_that_is_answered_but_not_applied_proves_nothing(env, menu):
+    """Unverified, the item would still read its flash value and the first poll would "prove" a restart."""
+    dev, call = marked(env, menu, restarts=False)
+    dev.ignored_puts = {"4"}
+    with pytest.raises(Ultimate64ConfigVerifyError):
+        call()
+    assert dev.puts() == ["4"] and dev.ram == 5 and dev.fake.connect_attempts == 0
+
+
+def test_a_put_back_that_is_answered_but_not_applied_is_not_reported_as_done(env, menu):
+    dev, call = marked(env, menu, restarts=False)
+    dev.ignored_puts = {"5"}
+    with pytest.raises(jl.JtagLoadError, match="NOT put back") as e:
+        call()
+    assert e.value.stage == "restart" and dev.ram == 4
+
+
+def lost_reply(env, menu, then):
+    """A run that fails at the marker write (its reply is lost), with *then* breaking the put-back that follows."""
+    dev, call = marked(env, menu)
+    dev.lose_put_reply, dev.then = True, then
+    return dev, call
+
+
+def test_the_put_back_does_not_write_to_a_device_that_does_not_identify_itself(env, menu):
+    dev, call = lost_reply(env, menu, {"info_fails": 10 ** 6})      # the config route answers, /v1/info does not
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert e.value.ram_run_marker.startswith("NOT put back to 5: the device did not identify itself")
+    assert dev.puts() == ["4"] and dev.ram == 4
+
+
+@pytest.mark.parametrize("knob", ["info_fails", "put_fails"])
+def test_the_put_back_is_tried_again(env, menu, knob):
+    dev, call = lost_reply(env, menu, {knob: 2})
+    pauses = []
+    with pytest.raises(Exception, match="reply lost") as e:
+        call(sleep=pauses.append)
+    assert e.value.ram_run_marker == "put back to 5" and dev.ram == 5 and pauses == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("then,outcome", [
+    ({"lose_put_reply": True}, "put back to 5"),        # applied, reply lost: the next try finds it done
+    ({"info_fails": 1, "ram": 5}, "reads its flash value 5; nothing to put back"),      # this run wrote nothing back
+], ids=["this-run-wrote-it", "it-did-not"])
+def test_the_put_back_says_whether_this_run_wrote_the_value(env, menu, then, outcome):
+    dev, call = lost_reply(env, menu, then)
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert e.value.ram_run_marker == outcome and dev.ram == 5
+
+
+def test_the_put_back_gives_up_after_three_tries(env, menu):
+    dev, call = lost_reply(env, menu, {"put_fails": 3})
+    with pytest.raises(Exception, match="reply lost") as e:
+        call()
+    assert "NOT put back" in e.value.ram_run_marker and dev.ram == 4 and dev.put_fails == 0
+
+
+def test_the_marker_wait_covers_down_timeout_plus_up_timeout(env, menu):
+    dev, call = marked(env, menu)       # up_timeout 30, down_timeout 10, the clock a second per reading
+    dev.old_reads = 33
+    assert call()["restart_proof"] == "marker"
+
+
+def test_an_interrupt_still_logs_what_happened_to_the_marker(env, menu):
+    """main() does not catch an interrupt, so the log line is its only report."""
+    dev, call = marked(env, menu)
+    dev.interrupt_after_run = True
+    lines = []
+    with pytest.raises(KeyboardInterrupt):
+        call(log=lines.append)
+    assert any("put back to 5" in line for line in lines)
 
 
 def test_a_menu_failure_puts_the_marker_back(env, menu):

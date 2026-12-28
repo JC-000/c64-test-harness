@@ -31,8 +31,10 @@ never saved. A restarted firmware reads its config from flash again, so the item
 "marker"); an item still reading the marker means NOT RESTARTED, an error. The item must be at its flash value before
 the script touches it: REST cannot read flash without loading it over RAM, so the compiled default stands in for it
 (the bench keeps factory defaults in flash), and an item that differs from its default refuses the load before any
-write, as does a device without the item. A run that ends without the proof puts the item back and says so; a device
-that does not answer cannot be written, and reads its flash value after its next restart.
+write, as does a device without the item. So this proof needs the default in flash: a non-default margin saved there is
+not supported. A run that ends without the proof puts the item back and says so, in up to PUT_BACK_TRIES tries, writing
+only after /v1/info has named the bound device; a device that does not answer cannot be written, and reads its flash
+value after its next restart.
 
     ram_run_u64.py run HOST IMAGE --sha256 H --expect-hash G [--volume USB1] [--dry-run]
 """
@@ -60,6 +62,7 @@ PRODUCTS = ("Ultimate 64 Elite", "Ultimate 64")
 # the margin back would not undo.
 MARKER_CATEGORY = "Printer Settings"
 MARKER_ITEM = "Page top margin (default is 5)"
+PUT_BACK_TRIES = 3
 
 
 def bound_u64(host: str) -> str:
@@ -163,25 +166,23 @@ def marker_values(client) -> tuple[int, int]:
     device that lacks the item, and an item that differs from its flash value (its default, see the module doc)."""
     try:
         item = client.get_config_item(MARKER_CATEGORY, MARKER_ITEM)
-        current, default, low = (int(item[k]) for k in ("current", "default", "min"))
+        current, default = (int(item[k]) for k in ("current", "default"))
     except Exception as e:
         raise jl.JtagLoadError("marker", f"cannot read the marker item {MARKER_CATEGORY!r} / {MARKER_ITEM!r} "
                                f"({type(e).__name__}: {e}). A load onto a device already reporting this git hash, or "
                                "none, is proven by that item; nothing was written or uploaded") from e
     if current != default:
         raise jl.JtagLoadError("marker", f"{MARKER_CATEGORY!r} / {MARKER_ITEM!r} reads {current}, not its default "
-                               f"{default}: RAM differs from flash (unsaved, or saved on purpose), so it cannot serve "
-                               "as the restart marker. Set it back to what flash holds, or reload flash; nothing was "
-                               "written or uploaded")
-    return current, current - 1 if current > low else current + 1
+                               f"{default}, so it cannot serve as the restart marker: this proof needs the default in "
+                               "RAM and in flash. If the change is unsaved, set the item to its default or reload flash; "
+                               "a non-default margin saved to flash is not supported. Nothing was written or uploaded")
+    return current, current - 1        # the default is 5 and the minimum 0
 
 
 def _read_marker(host: str, client_factory) -> int | None:
     """The marker item's value, or None when it cannot be read (a device that is restarting)."""
     try:
         return int(client_factory(host).get_config_item(MARKER_CATEGORY, MARKER_ITEM)["current"])
-    except (jl.DeviceLockNotHeldError, jl.LockShellClaimError):
-        raise
     except Exception:
         return None
 
@@ -190,7 +191,9 @@ def wait_marker_cleared(host: str, uid: str, expect_git_hash: str, flash: int, m
                         client_factory, sleep, clock) -> dict:
     """Poll until the marker item reads its flash value again (the firmware restarted) and /v1/info reports the
     expected hash; return that /v1/info. The old application keeps answering, marker and all, while it reads the
-    file, so only the timeout can say NOT RESTARTED, and only when the last poll still read the marker."""
+    file, so only the timeout can say NOT RESTARTED, and only when the last poll still read the marker. *flash* is the
+    item's default: a device whose flash held another value would read that after a restart and be reported here as not
+    restarted or not proven, never as restarted."""
     end = clock() + timeout
     info = value = None
     while clock() < end:
@@ -203,33 +206,45 @@ def wait_marker_cleared(host: str, uid: str, expect_git_hash: str, flash: int, m
         sleep(2.0)
     if value == marker:
         raise jl.JtagLoadError("restart", f"NOT RESTARTED: {MARKER_ITEM!r} still reads the marker {marker} after "
-                               f"{timeout:.0f} s")
+                               f"{timeout:.0f} s (this takes flash to hold the default {flash}; a flash holding "
+                               f"{marker} would read the same after a restart)")
     if value == flash:
         raise jl.JtagLoadError("network", f"the firmware restarted but reports git hash "
                                f"{info.get('git_commit_hash')!r}, not {expect_git_hash}")
     if value is not None:
-        raise jl.JtagLoadError("restart", f"{MARKER_ITEM!r} reads {value}, neither the marker {marker} nor the flash "
-                               f"value {flash}: a restart is not proven")
+        raise jl.JtagLoadError("restart", f"{MARKER_ITEM!r} reads {value}, neither the marker {marker} nor the default "
+                               f"{flash}: a restart is not proven (a flash holding another margin would read so)")
     raise jl.JtagLoadError("network", f"the marker item could not be read within {timeout:.0f} s: a restart is not "
                            "proven")
 
 
-def put_marker_back(host: str, uid: str, flash: int, marker: int, client_factory) -> str:
+def put_marker_back(host: str, uid: str, flash: int, marker: int, client_factory, sleep) -> str:
     """Put the marker item back to its flash value after a run without proof; returns what happened, never raises
-    for a device failure. Writes only to the bound device, and only over the marker or an unreadable item."""
-    try:
-        info = jl.try_info(host, client_factory)
-        if info is not None and str(info.get("unique_id", "")).upper() != uid:
-            return "NOT put back: another device answers at this address, so nothing was written to it"
-        now = _read_marker(host, client_factory)
-        if now == flash:
-            return f"reads its flash value {flash}; nothing to put back"
-        if now is not None and now != marker:
-            return f"reads {now}, which this run did not write: left as it is"
-        client_factory(host).set_config_item(MARKER_CATEGORY, MARKER_ITEM, str(flash), verify=True)
-        return f"put back to {flash}"
-    except Exception as e:
-        return f"NOT put back to {flash} ({e!r}); it may read the marker {marker} until the next restart"
+    for a device failure. Writes only after /v1/info has named the bound device, and only over the marker or an
+    unreadable item. A try that fails is repeated, PUT_BACK_TRIES in all, each one identifying the device again."""
+    status, wrote = "", False      # wrote: a PUT of the flash value went out, answered or not
+    for attempt in range(PUT_BACK_TRIES):
+        if attempt:
+            sleep(2.0)
+        try:
+            info = jl.try_info(host, client_factory)
+            if info is None:
+                status = (f"NOT put back to {flash}: the device did not identify itself, so nothing was written to it; "
+                          f"it may read the marker {marker} until the next restart")
+                continue
+            if str(info.get("unique_id", "")).upper() != uid:
+                return "NOT put back: another device answers at this address, so nothing was written to it"
+            now = _read_marker(host, client_factory)
+            if now == flash:
+                return f"put back to {flash}" if wrote else f"reads its flash value {flash}; nothing to put back"
+            if now is not None and now != marker:
+                return f"reads {now}, which this run did not write: left as it is"
+            wrote = True
+            client_factory(host).set_config_item(MARKER_CATEGORY, MARKER_ITEM, str(flash), verify=True)
+            return f"put back to {flash}"
+        except Exception as e:
+            status = f"NOT put back to {flash} ({e!r}); it may read the marker {marker} until the next restart"
+    return status
 
 
 def ram_run(host: str, image, *, sha256: str, expect_git_hash: str, volume: str = "USB1", stem: str | None = None,
@@ -283,7 +298,7 @@ def ram_run(host: str, image, *, sha256: str, expect_git_hash: str, volume: str 
                                            sleep, clock, PRODUCTS)
         except BaseException as e:      # an interrupt too: the marker does not stay behind
             if marking:
-                status = put_marker_back(host, uid, flash, marker, client_factory)
+                status = put_marker_back(host, uid, flash, marker, client_factory, sleep)
                 e.ram_run_marker = status
                 if isinstance(e, jl.JtagLoadError):
                     e.args = (f"{e} [marker: {status}]",)

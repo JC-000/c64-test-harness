@@ -648,12 +648,17 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
       item's `default` stands in for it (this bench keeps factory defaults
       in flash). An item that differs from its default, and a device
       without the item, are refused before anything is written or
-      uploaded (stage `marker`).
+      uploaded (stage `marker`). So a non-default margin saved to flash is
+      not supported: the default has to be in flash. Were flash to hold
+      another value while RAM held the default, a restarted device would
+      read that value and be reported `NOT RESTARTED` or not proven, never
+      as restarted.
     - A run that ends without the proof writes the flash value back and
       says what happened (`[marker: ...]` in the message, a `marker:` line
-      from the CLI). It writes only to the bound device, and only over the
-      marker or an item it cannot read. A device that does not answer
-      reads its flash value after its next restart.
+      from the CLI). It writes only after `/v1/info` has named the bound
+      device, and only over the marker or an item it cannot read, in up to
+      three tries. A device that does not answer reads its flash value
+      after its next restart.
     - Measured on an Ultimate 64 Elite (core 1.51), reported on #570 by
       the firmware bench lane: the marker read its flash value after each
       of six same-hash RAM loads (Run Update and JTAG) and kept the marker
@@ -908,8 +913,9 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   device that already reports the baseline hash loads nothing without
   `force` and returns `ok` True, `loaded` False with `restart_proof`
   `none` (and a note): the hashes agree, and that the running image is the
-  baseline file is not proven. With `force=True`, which `baseline_first`
-  uses, it is loaded and proven by the marker.
+  baseline file is not proven. With `force=True` (`restore --force`), which
+  `baseline_first` and the session's exit restore use, it is loaded and
+  proven by the marker.
 - **The two products differ when the baseline is already running.** On a
   C64 Ultimate `volatile_restore` always performs the cold JTAG load, even
   when the device already reports the baseline: the load proves itself (the
@@ -948,7 +954,9 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
   `C64_BENCH_BINDINGS_FILE`. Every path here reads the file that variable
   names, so a run can keep its baseline in a private bindings file and
   leave the shared one unchanged. The session restores on the way out, also when the load or the
-  body raised. The body's exception propagates; a restore failure is then
+  body raised, and always loads the baseline file then: an image the
+  session ran may be another build of the baseline's commit, which the
+  hash cannot tell apart. The body's exception propagates; a restore failure is then
   kept in `session.restore_error` and logged, and is raised only after a
   clean body. A `KeyboardInterrupt` or `SystemExit` starts no restore
   (`session.restore_skipped` says so): the device keeps running what was
@@ -1002,7 +1010,7 @@ with volatile_session(host, image, baseline_first=True) as s:   # one DeviceLock
 ```
 volatile_load.py load    HOST IMAGE --sha256 H --expect-hash G [--bit F --bit-sha256 H]
                          [--jtag-image F --jtag-sha256 H] [--baseline-first] [--dry-run] [--record F]
-volatile_load.py restore HOST [--dry-run] [--record F]
+volatile_load.py restore HOST [--force] [--dry-run] [--record F]
 ```
 
 `--dry-run` prints the plan (the backend's own dry run included) and
