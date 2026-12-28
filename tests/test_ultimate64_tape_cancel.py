@@ -34,6 +34,7 @@ from c64_test_harness.backends.ultimate64_remote_menu import (
 )
 from c64_test_harness.backends.ultimate64_storage import StorageEntry
 
+import remote_menu_fake as rmf
 from remote_menu_fake import Entry, FakeUltimate
 
 FAST = RemoteMenuTiming(
@@ -118,6 +119,27 @@ def _closed(log) -> bool:
 
 def _names(fake, path=DIRECTORY + "/"):
     return [e.name for e in fake.tree[path]]
+
+
+# ---------------------------------------------------------------------------
+# A slow device
+# ---------------------------------------------------------------------------
+
+def test_a_slow_device_still_shows_the_prompt_closed_after_the_cancel_key(make, held,
+                                                                          monkeypatch):
+    """Every answer starts later than ``idle_gap``, on purpose (``_delay``, so
+    the driver's clock runs): the redraw after RUN/STOP is waited for."""
+    consume = rmf._Session._consume
+
+    def slow_input(self, buf):
+        self._delay(0.1)
+        return consume(self, buf)
+
+    fake, menu, storage = make()
+    menu.timing = RemoteMenuTiming(connect_timeout=2.0, first_byte_timeout=3.0, idle_gap=0.03,
+                                   max_drain=5.0, poll_interval=0.03, first_probe_delay=0.05)
+    monkeypatch.setattr(rmf._Session, "_consume", slow_input)
+    assert not ut.tape_capture_cancel(HOST, DIRECTORY, menu=menu).status.recording
 
 
 # ---------------------------------------------------------------------------
