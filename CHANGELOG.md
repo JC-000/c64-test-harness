@@ -23,7 +23,7 @@ never tagged and have no entries.
 
 Changes merged to `master` after `v0.16.0` that are not yet in a tag.
 
-## 0.16.0 (tag `v0.16.0`, 2026-12-27)
+## 0.16.0 (tag `v0.16.0`, 2026-12-28)
 
 Compared with `v0.15.0`. No public name was removed or renamed; the package
 root gained 99 names. Where an entry about an API that is itself new since
@@ -35,7 +35,7 @@ root gained 99 names. Where an entry about an API that is itself new since
 - **`scripts/ram_run_u64.py` loads an image whose git hash equals the running one, and proves the restart by a config marker (#570).** (PR #701)
   - *What changed:* it used to refuse such a load before the upload. It now sets `Printer Settings` / `Page top margin (default is 5)` one below its value in RAM (never saved), runs the image, and requires the item to read its flash value again; an item still reading the marker is the error `NOT RESTARTED`. The same applies to a device that reports no git hash before the load. Both cases now refuse (stage `marker`) a device whose item differs from its default or that lacks it. A run without the proof writes the value back (up to three tries, only after `/v1/info` has named the bound device). A non-default margin saved to flash is not supported. The record gains `restart_proof` (`hash-change` or `marker`). A load that changes the hash reads and writes no config, as before.
   - `scripts/volatile_load.py` follows: a same-hash or unknown-hash RAM-run now loads with `restart_proof` `marker` where it was refused, so `volatile_restore(force=True)` and `volatile_session(baseline_first=True)` work on a U64-line device already on the baseline. `volatile_session`'s exit restore now always loads the baseline file (an image it ran may be another build of the same commit), and `volatile_load.py restore` takes `--force`. A load failure that is not a `JtagLoadError` now carries the marker outcome in its message and result.
-  - *Who is affected:* anyone who relied on the same-hash refusal to mean "nothing was loaded". Not yet run on a device by this code.
+  - *Who is affected:* anyone who relied on the same-hash refusal to mean "nothing was loaded". Run once on a device (Ultimate 64 Elite, 3.15a, 2026-12-27, n=1): a same-hash load ended ok with proof "marker". Not run on a device: volatile_load.py restore --force beyond a dry run.
 
 - **`bench.toml` takes an optional `product` key, which `scripts/power_outlet.py` uses for a board that does not answer (#621).** (PR #699)
   - *What changed:* when `/v1/info` is silent before the cut, the key stands in for the product in the outcome and the hints: a silent Ultimate 64 board that stays silent now ends `off-awaiting-button` (exit 3) instead of exit 2 with a generic hint. It never permits a poweroff, and a board that answers is taken at its word, with a log line when the two disagree. A silent "C64 Ultimate (MK1)" board named by the key is accepted when it answers after the cycle. The cycle record gains `bound_product`, which `status` also prints when the key is set. Without the key, outcomes are unchanged; one record value differs: a board silent before the cut that answers afterwards as a U64-line board now has `expect_off_until_button` true (it was false). The message of the stay-off outcome now says not to press the button a second time.
@@ -49,7 +49,7 @@ root gained 99 names. Where an entry about an API that is itself new since
   - *What changed:* `test_read_framebuffer_returns_one_frame` already skipped on the HTTP 500 rejection of a stream start; it now also skips on this 404, with the device's error text in the skip reason. Official C64 Ultimate 1.2.1 answered stream starts this way soon after a cold load (3 of 3 loads, one device, 2026-12-24/25): three attempts over about 7 s all failed in one, and a start about 20 s later worked in the other two. Any other 404 still fails the test. The harness itself is unchanged.
   - *Who is affected:* anyone running that live module against that firmware.
 - **`tests/test_ultimate64_transport_live.py` now resets a `cbm`-graded device (official C64 Ultimate 1.x firmware) at entry, as the manager does (#675).** (PR #690)
-  - *What changed:* its `speed_baseline` fixture reset only a device graded `ultimate`. It now follows the manager's per-generation default, so `cbm` is reset too. `U64_BASELINE_ON_ENTRY=0` still opts out; an unidentified device is still never reset by this module. Not yet run on official 1.x firmware.
+  - *What changed:* its `speed_baseline` fixture reset only a device graded `ultimate`. It now follows the manager's per-generation default, so `cbm` is reset too. `U64_BASELINE_ON_ENTRY=0` still opts out; an unidentified device is still never reset by this module. Run twice on official C64 Ultimate 1.2.1 (2026-12-24): the reset ran by default and left no item off its default, and the opt-out left the config alone. The module's framebuffer test failed in the default arm of both runs (HTTP 404, #693; skipped since PR #695).
   - *Who is affected:* anyone running that live module with `U64_ALLOW_MUTATE=1` against official 1.x firmware.
   - *What to do:* set `U64_BASELINE_ON_ENTRY=0` to keep the device's config.
 - **`U64SyslogListener.configure_device` writes the firmware's real config item, `Network Settings` / `Log to Syslog Server`.** (PR #691) It wrote `Network` / `REMOTE_SYSLOG_SERVER`, which no upstream release defines. Restore code that reads the previous value should read the `Network Settings` category. v3.16 is the first release that applies the value at runtime (09dd9fce0); earlier releases read it only when the firmware starts. A `host` that is not a dotted IPv4 address, or is `0.0.0.0`, now raises `ValueError` before any request: the firmware leaves logging off for it.
@@ -64,7 +64,7 @@ root gained 99 names. Where an entry about an API that is itself new since
   - *What changed:* 26.04 passes the OS check cleanly; 25.04 and 25.10 (both past end of life) are now refused without `--force`, which still lets them through with an end-of-life caution; any other Ubuntu release is refused without `--force` as before. Stage 3 on Linux now tries plain `python3` before `python3.14` ... `python3.10`, so a stray versioned interpreter on PATH no longer beats the distro's.
   - *Who is affected:* Users on Ubuntu 25.04 / 25.10 (now need `--force`); Linux users of the installer whose PATH holds a newer `python3.1x` than the distro `python3`: the new venv is built on the distro's. An existing venv is reused as before.
   - *What to do:* on 25.04 / 25.10, move to 26.04 or pass `--force`; nothing else for a new install; to move an existing venv onto the distro python, delete it and re-run. Run on 26.04 arm64 since (the entry above).
-- **`extract_reu_contents(method="auto")` enables `Command Interface` for the save and puts it back (#678; the choice is the owner's to confirm).** (PR #683)
+- **`extract_reu_contents(method="auto")` enables `Command Interface` for the save and puts it back (#678).** (PR #683)
   - *What changed:* on Ultimate hardware, for a REU of 512 KB or more, a device whose `Command Interface` reads `Disabled` (the factory default, and what a manager with the entry baseline on leaves) no longer makes `auto` stage for that reason alone: once every other prerequisite has passed and just before the save, `auto` writes `Command Interface` = `Enabled` in RAM (a bodyless per-item PUT, read back) and after the save, finished, failed or interrupted, writes the value it read and reads it back. A failed put-back raises `Ultimate64ReuFileError` (or is noted on the exception already propagating); a failure after the enable keeps raising, there is no fallback to staging once the save has started. New `extract_reu_via_file(..., enable_command_interface=False)`; `method="file"` never enables it. The environment variable `C64TEST_REU_EXTRACT_STAGING` (`1`/`true`/`yes`/`on`, read at each call; `snapshot.REU_EXTRACT_STAGING_ENV`) makes `auto` always stage, whatever the device's state: it never takes the file path and writes no config. `method="file"` ignores it.
   - *Who is affected:* anything that extracts a 512 KB or larger REU on Ultimate hardware from the default state: it takes the file path now (one more transient config write, and the file path's C64-side effects listed below), where it staged before. Set `C64TEST_REU_EXTRACT_STAGING=1` to keep the old behaviour (staging) on every device state.
   - *Measured* (`tests/test_reu_extract_auto_live.py`, 3.15a development builds based on upstream master, from Command Interface Disabled, n=3 rounds per size with the first two arms alternating in order, bytes equal in every arm, `Command Interface`, the `C64 and Cartridge Settings` category and the volume's top-level listing equal after every arm; final head, 2026-12-22): at 512 KB `auto` 2.5-3.1 s against staging 4.2-4.3 s on an Ultimate 64 Elite, and 4.28-4.38 s against 4.35-4.48 s on C64 Ultimate hardware (a margin of 0-4%, file ahead in all three rounds, including the staging-first one, but not separated from noise or order at n=3); at 1 MB 3.6-4.9 s against 8.1-8.7 s (Elite) and 6.7-7.0 s against 8.6-8.8 s (C64 Ultimate); at 256 KB the file path is not faster (2.2-2.4 s against 2.2 s on the Elite, 3.0-3.1 s against 2.4 s on C64 Ultimate), so the 512 KB threshold stands. The opt-out arm staged in every round and wrote no config (4.3-4.4 s at 512 KB on the Elite, 4.4 s on C64 Ultimate).
@@ -158,7 +158,9 @@ root gained 99 names. Where an entry about an API that is itself new since
   - *Evidence:* one run on official 1.2.1 (n=1, over WiFi, the unmodified
     manager path with `U64_BASELINE_ON_ENTRY=1`): 12 items off default
     before, none after; the network, WiFi, SID socket and clock stores
-    byte-identical. Not measured: the flipped default itself on a device, a
+    byte-identical. The flipped default itself has since run on official
+    1.2.1 through the transport live test's fixture (#675, two runs,
+    2026-12-24), not through the manager. Not measured: the manager on a
     wired link, official 1.1.0.
 - **C64 Ultimate firmware 1.2.1 and later grades `writemem_post_safe=True` (#622).** (PR #672)
   - *What changed:* `_CBM_WRITEMEM_FIXED_FROM` is `(1, 2, 1)` instead of `None`.
@@ -177,9 +179,10 @@ root gained 99 names. Where an entry about an API that is itself new since
     version, not that setting, and files written to `/Temp` by path are never
     covered. Other routes and a flashed unit were not measured.
   - *Who is affected / what to do:* suites on a C64 Ultimate at 1.2.1+ lose the
-    harness's `/Temp` sweeps and gain the 48-byte POST path. There is no
-    supported way yet to force the harness hygiene on a post-safe grade;
-    that, and reading `Temp Auto Cleanup`, is tracked in #674.
+    harness's `/Temp` sweeps and gain the 48-byte POST path. Keep
+    `User Interface Settings` / `Temp Auto Cleanup` on: the harness does not
+    read it, and there is no supported way to force the full harness hygiene
+    on a post-safe grade (#674, closed as not planned).
 
 - **`DeviceLock(allow_nested=True)` joins a verified lock shell's hold instead of queueing behind it (#661).** (PR #670)
   - *What changed:* an `acquire` with `allow_nested=True` that finds no hold in
@@ -318,18 +321,6 @@ root gained 99 names. Where an entry about an API that is itself new since
 
 - **The SocketDMA write fast path verifies only bytes that read back as RAM (#649).** (PR #651) A span ending under BASIC or KERNAL ROM used to compare ROM contents against the tail, fail after `socket_dma_verify_timeout` (2 s) and rewrite over REST. The verify now takes the last up to 16 bytes that lie outside ROM and the I/O window; a span with no such byte is accepted on the in-band barrier alone (an INFO line says the read-back was skipped). Those bytes can lie well before the end of the span (a 44 KiB write at `$5000` verifies the bytes just below `$A000`), so the read-back is a sanity check on that part only and the IDENTIFY barrier is the proof of completion. A readable tail that mismatches still falls back to REST.
 
-- **New `Ultimate64Client.probe_readmem_zero_length()` fills `readmem_rejects_zero_length`.** (PR #653)
-  - *What changed:* the method sends a bodyless `readmem?length=0` itself (`read_mem`
-    refuses a zero length locally, so it never reached the device), maps HTTP 400 naming
-    the length to `True` and a 2xx to `False`, and stores a conclusive answer in the
-    cached grade. Anything else returns `None` and records nothing. Measured on an
-    Ultimate 64 Elite and on C64 Ultimate hardware, both on a 3.15a development build
-    based on upstream master: HTTP 400 `Invalid length` (n=1 per device, 2026-12-14/15,
-    unpaired; not repeated). An unknown grade (`firmware_version` `None`) is not
-    written onto: the value is returned uncached.
-  - *Who is affected:* callers of the new method only. (The version boundary added
-    for #644, below, now grades these fields from the string.)
-
 - **Three capabilities grade from the version string's letter and from behaviour (#644).** (PR #669)
   - *What changed:* `uci_socket_read_multiblock`, `uci_sockets_close_on_reset` and
     `readmem_rejects_zero_length` were `None` on every Ultimate 3.15+ string. Upstream
@@ -369,8 +360,9 @@ root gained 99 names. Where an entry about an API that is itself new since
   - *Who is affected:* callers that extract REU contents on hardware, directly
     or through `extract_snapshot(..., include_reu=True)`, while a program is
     running that writes in the window. Bring the machine to an idle state
-    first: `reset()`, wait for the new `READY.`, then settle about 5 s (the U64
-    has been observed to zero `$0801/$0802` 2-5 s after the banner, #216; on
+    first: `reset()`, wait for the new `READY.`, then settle about 5 s as a
+    conservative margin (`$0801/$0802` has been seen zeroed shortly after a
+    reset, #216, #664; on
     an Ultimate 64 Elite, a 3.15a development build based on upstream master,
     non-zero bytes written right after the new `READY.` were zeroed at 2.33 s
     after the reset call when written before that instant, 3 of 10 resets,
@@ -594,9 +586,10 @@ root gained 99 names. Where an entry about an API that is itself new since
     cannot be verified (another holder, no holder, not an ancestor, another
     host) is refused before anything is sent. The `flash_esp` CLI used to
     ignore such a claim and upload; it now exits 2 first.
-  - *Not changed:* `Ultimate64Client`'s `/Temp` hygiene, `flash_firmware`
-    and `save_config_item_to_flash` still need the lock held in this
-    process.
+  - *Not changed:* `flash_firmware` and `save_config_item_to_flash` still
+    need a lock this process took itself. `Ultimate64Client`'s `/Temp`
+    hygiene needs the lock held in this process, or a lock shell's hold
+    joined with `DeviceLock(allow_nested=True)` (PR #670, above).
   - *Who is affected:* wrappers that run these tools as children of a
     process holding the lock, and anything that sets `C64U_LOCK_PID` without
     holding it.
@@ -733,7 +726,7 @@ root gained 99 names. Where an entry about an API that is itself new since
   - *What changed:* `ViceProcess` writes its ethernet rc file under the user's temp directory (on macOS `/var/folders/.../T/`), while the root bridge scripts sweep only `/tmp`, so a launcher killed before `stop()` (the watchdog does not remove the file) left it for good. The scripts are unchanged, because root must not delete by path in a user-owned directory. The new user-side function (in `backends/vice_lifecycle.py`) and the opt-in CLI flag remove leftovers: regular files named `vice_eth_*.rc`, owned by the caller, at least 60 s old, not named on any running process's command line; it refuses to run as root and deletes nothing when the process listing fails or is empty.
   - *Who is affected:* nobody unless they call it (exit codes 4 and 5 of the flag are new); nothing runs it automatically.
 
-- `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. Not measured on C64 Ultimate hardware yet. (PR #656)
+- `c64_test_harness.input_tap_observer` (#605): a C64-side observer for the width and spacing of a firmware input tap. `build_tap_observer` assembles a 6502 routine that, with interrupts masked, stamps the falling and rising edge of a CIA1 line with CIA2 timers A+B (24-bit cycle counter, no zero page, state restored); `observe_taps` arms it, sends the taps through a callable, reads nothing while they play and decodes widths, gaps and an upper bound on request-to-edge time; `decode_tap_result` and `keyboard_matrix_line` are the pieces. Live module `tests/test_input_tap_observer_live.py` (`INPUT_ROUTE_LIVE=1`; resets the machine). Measured on an Ultimate 64 Elite on a 3.15a development build based on upstream master: joystick tap 0.19-18.4 ms, keyboard tap about 40 ms. The live module also passed on C64 Ultimate hardware (3.15a development build, 2026-12-16, 2 tests); its widths there are not recorded. (PR #656)
 - **`send_input_events` / `mouse_*` raise `Ultimate64InputMouseUnsupportedError`
   on firmware whose input route has no mouse events** (PR #662; #605). It is an
   `Ultimate64Error` subclass, exported from the package root (`status` 400),
@@ -774,8 +767,9 @@ root gained 99 names. Where an entry about an API that is itself new since
   established). `uci_get_device_time(transport)` reads the clock through UCI
   DOS `GET_TIME` (2026-12-14, 3.15a development builds: passed on a U64 Elite; on C64 Ultimate hardware it timed out once at an early head, then passed on both hardware models once the live test enabled the Command Interface, reset to BASIC and settled first (which of the two open causes it was is not established)). `save_time_zone_to_flash(client,
   zone, *, restart_from_flash, dry_run=False)` is a second, narrow exception
-  to "nothing saves to flash": the caller supplies the restart (the harness
-  has none); each restart is proven with a marker zone, the device's
+  to "nothing saves to flash": the caller supplies the restart
+  (`power_cycle_via_menu`, PR #696, is one where the device's menu has a
+  Power Cycle item); each restart is proven with a marker zone, the device's
   `unique_id` is checked after every wait, only bodyless config requests are
   sent, the `Network Settings` category alone is saved, and the zone is read
   back after a second observed restart. Failures after the save verb was
@@ -823,9 +817,11 @@ root gained 99 names. Where an entry about an API that is itself new since
   `UCI_REU_FILE_DIR`, `U64_ALLOW_MUTATE=1`): run on an Ultimate 64 Elite
   running upstream GideonZ/1541ultimate master 9709c50b2 unmodified (it
   reports 3.15a), 2026-11-30, n=2 runs, all passed and none skipped, with a
-  128 KB REU. Not run on a C64 Ultimate, on a released firmware build, at
-  another REU size or with a non-zero `REU Preload Offset`.
-  `extract_reu_contents` and `Snapshot` are unchanged. See
+  128 KB REU; later also on C64 Ultimate hardware (2026-12-19, 3.15a
+  development build), with sizes from 128 KB to 16 MB on the two devices
+  (#607). Not run on a released firmware build or with a non-zero
+  `REU Preload Offset`. `extract_reu_contents` and `extract_snapshot` use
+  this path by default since PR #677 (see "Behaviour changes"). See
   `docs/uci_networking.md` § "The REU to and from a file". (PR #610)
 - The firmware input route, `GET` / `POST /v1/machine:input` (PR #608, issue #605;
   upstream GideonZ/1541ultimate#698), on `Ultimate64Client`:
@@ -858,9 +854,13 @@ root gained 99 names. Where an entry about an API that is itself new since
   entry above. Live module `tests/test_input_route_live.py`
   (`INPUT_ROUTE_LIVE=1`): run on an Ultimate 64 Elite running upstream
   GideonZ/1541ultimate master 9709c50b2 unmodified (it reports 3.15a),
-  2026-11-30, n=2 runs, all passed and none skipped. Not run on a C64
-  Ultimate, on a released firmware build, with swapped ports, or against
-  a build without the route. `inject_joystick` is unchanged.
+  2026-11-30, n=2 runs, all passed and none skipped. Later runs: C64
+  Ultimate hardware on a 3.15a development build (2026-12-16, 41 passed, 1
+  skipped, PR #662), and the released v3.15a application loaded into RAM on
+  an Ultimate 64 Elite (2026-12-23, no failures; the mouse tests skip, PR
+  #689). Swapped ports were measured by hand on both (PR #660), not by this
+  module. Not run against a build without the route. `inject_joystick` is
+  unchanged.
 - `Ultimate64Client.get_menu_screen()` and `get_heap_stats()` (PR #609,
   landed through #608; issue #606): `GET /v1/machine:menu_screen` as a `MenuScreen` (the Ultimate
   menu's 40 by 25 character and colour cells, with decoded text rows), or
@@ -950,6 +950,18 @@ root gained 99 names. Where an entry about an API that is itself new since
   recorder must not follow a capture or cancel made over a Remote Menu
   session that has closed (GideonZ/1541ultimate#1166). See
   `docs/uci_networking.md`. (PR #596)
+
+- **New `Ultimate64Client.probe_readmem_zero_length()` fills `readmem_rejects_zero_length`.** (PR #653)
+  - *What changed:* the method sends a bodyless `readmem?length=0` itself (`read_mem`
+    refuses a zero length locally, so it never reached the device), maps HTTP 400 naming
+    the length to `True` and a 2xx to `False`, and stores a conclusive answer in the
+    cached grade. Anything else returns `None` and records nothing. Measured on an
+    Ultimate 64 Elite and on C64 Ultimate hardware, both on a 3.15a development build
+    based on upstream master: HTTP 400 `Invalid length` (n=1 per device, 2026-12-14/15,
+    unpaired; not repeated). An unknown grade (`firmware_version` `None`) is not
+    written onto: the value is returned uncached.
+  - *Who is affected:* callers of the new method only. (The version boundary added
+    for #644, above, now grades these fields from the string.)
 
 ### Not assessed
 
@@ -1161,8 +1173,8 @@ lists was not shown to be safe.
     (per the comment in `sid_player.py`: a BRK into the KERNAL's BRK
     handler, which calls RESTOR and so resets the IRQ vector; not
     reproduced for this file). The returned dict is unchanged. In this
-    release `A`/`X`/`Y` are not restored (a later change restores them;
-    see Unreleased), nothing is restored on a timeout, and a transport without
+    release `A`/`X`/`Y` are not restored (0.16.0 restores them, PR
+    #598), nothing is restored on a timeout, and a transport without
     `read_registers` is left as before.
   - *Who is affected:* tests that call `jsr()` into a running program and
     then expect the machine to be somewhere else, for example at the BASIC

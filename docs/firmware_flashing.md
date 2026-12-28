@@ -662,8 +662,9 @@ four are gated by `tests/test_u64_runner_script_gates.py`.
     - Measured on an Ultimate 64 Elite (core 1.51), reported on #570 by
       the firmware bench lane: the marker read its flash value after each
       of six same-hash RAM loads (Run Update and JTAG) and kept the marker
-      over 60 s with no load. That measurement used the value 7; the
-      script's own path has not been run on a device.
+      over 60 s with no load. That measurement used the value 7. The
+      script's own path was run once (Ultimate 64 Elite, 3.15a,
+      2026-12-27, n=1): a same-hash load, proof `marker`, exit 0.
 - **`jtag_load.py`** loads a `.bit` and an application image into a C64
   Ultimate over its P5 JTAG header (an ESP32 running esp-jtag), again with
   no flash write. It checks file SHA-256s, the bitstream's and the live
