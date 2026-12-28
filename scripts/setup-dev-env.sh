@@ -22,6 +22,9 @@
 #
 # Supported platforms:
 #   - Ubuntu 26.04 LTS: full apt-get + VICE source build path (target, #512).
+#     Run 2026-12-27 on an arm64 VM (server image, no display): install,
+#     re-run, verify and --smoke READY; x86_64 not run. The pytest suite
+#     did not pass there (docs/development.md).
 #     Ubuntu 25.04 / 25.10 are refused without --force (both are past end of
 #     life, so their stock apt sources may no longer resolve; last verified
 #     25.10, 2026-09-28); --force lets them through with a caution.
@@ -358,10 +361,10 @@ stage_system_packages() {
     # Package list derived from:
     #   - VICE 3.10 configure.ac requirements for --enable-ethernet +
     #     --enable-gtk3ui + audio codecs
-    #   - Ubuntu package names (26.04 lookups incomplete, #512; best-effort mapping -- some names may have
-    #     drifted from earlier Ubuntu releases). If apt-get install fails on a
-    #     specific package, grep for its base name with `apt-cache search` and
-    #     update the list below.
+    #   - Ubuntu package names: every one installed on 26.04 arm64 (2026-12-27,
+    #     #512); not checked on x86_64. If apt-get install fails on a specific
+    #     package, grep for its base name with `apt-cache search` and update
+    #     the list below.
     #
     # Each line tagged with a short rationale so a maintainer can swap in a
     # replacement if a package rename lands in a future Ubuntu.

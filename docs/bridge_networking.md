@@ -10,13 +10,10 @@ The primary bench is **macOS** (27.0, Apple Silicon) with Homebrew's VICE
 `HAVE_TUNTAP no` to `x64sc -features`: the bridge is a `feth` peer pair,
 VICE attaches with its `pcap` driver over BPF, and a stock ethernet VICE runs
 as root (the harness's patched build runs as you). Linux (TAP devices + a Linux bridge, VICE's `tuntap` driver) is also
-supported, but that path was **last run on Linux 2026-04-10** (the
-two-VICE demo, 10/10 in normal and warp mode). The Linux scripts changed
-after that run (`setup-bridge-tap.sh`, `teardown-bridge-tap.sh` and
-`cleanup-bridge-networking.sh` on 2026-04-11, `scripts/bridge_ping_demo.py` on 2026-08-15 and 2026-09-23)
-and no Linux run is recorded since, so treat it as unverified at the current
-head; see § "Linux (TAP +
-Linux bridge)".
+supported, but its **last passing run on Linux was 2026-04-10** (the
+two-VICE demo, 10/10 in normal and warp mode), and **ethernet VICE as the
+harness launches it aborts on Linux** (seen on Ubuntu 26.04 arm64,
+2026-12-27; other releases not tried); see § "Linux (TAP + Linux bridge)".
 
 The cross-platform dispatch module is `tests/bridge_platform.py`
 (constants `ETHERNET_DRIVER`, `IFACE_A`, `IFACE_B`, `BRIDGE_NAME`,
@@ -24,7 +21,7 @@ The cross-platform dispatch module is `tests/bridge_platform.py`
 
 ## Overview
 
-| | macOS | Linux (last run 2026-04-10; not run since) |
+| | macOS | Linux (last passing run 2026-04-10; see § "Linux") |
 |---|---|---|
 | L2 link between the two VICEs | `feth0` ⇄ `feth1` peer pair | `tap-c64-0` / `tap-c64-1` on bridge `br-c64` |
 | Host address `10.0.65.1/24` on | `bridge10` (no members) | `br-c64` |
@@ -56,7 +53,7 @@ cleanup there leaves `/tmp` alone; `ViceProcess.stop()` removes its own rc file.
 
    ```bash
    sudo scripts/setup-bridge-feth-macos.sh     # macOS
-   sudo scripts/setup-bridge-tap.sh            # Linux (last run 2026-04-10)
+   sudo scripts/setup-bridge-tap.sh            # Linux (ran on 26.04 arm64, 2026-12-27)
    ```
 
 2. **Acquire VICE instances** via the `bridge_vice_pair` pytest fixture
@@ -490,8 +487,9 @@ level. Regression test: `tests/test_bpf_attach_detection.py`, which
 launches a real elevated VICE and asserts the attach is seen.
 
 The same run (macOS, elevated, `pcap` on `feth0`, 2026-08-30) showed that
-the vicerc alone configures ethernet completely; the equivalent Linux
-`tuntap` launch has no recorded measurement. `ViceProcess` writes the real resource names
+the vicerc alone configures ethernet completely. The equivalent Linux
+`tuntap` launch fails (Ubuntu 26.04 arm64, 2026-12-27: VICE activates the
+cartridge before the rc has named the interface). `ViceProcess` writes the real resource names
 (`ETHERNET_INTERFACE`, `ETHERNET_DRIVER`) and still passes the
 `-ethernetioif` / `-ethernetiodriver` flags alongside; the earlier
 `EthernetIOIF` / `EthernetIODriver` keys are not VICE resources in any
@@ -500,10 +498,14 @@ Pinned by `tests/test_vice_ethernet_rc.py`.
 
 ## Linux (TAP + Linux bridge)
 
-**Last run on Linux 2026-04-10** (the two-VICE demo, 10/10 normal and
-warp). `setup-bridge-tap.sh`, `teardown-bridge-tap.sh` and
-`cleanup-bridge-networking.sh` changed on 2026-04-11, after that run, and no Linux run is recorded since; the current
-bench is macOS, so treat this section as unverified at the current head.
+**The last passing run on Linux was 2026-04-10** (the two-VICE demo, 10/10
+normal and warp). On 2026-12-27, in an Ubuntu 26.04 arm64 VM,
+`setup-bridge-tap.sh` ran and created the bridge and both TAPs, but
+**`ViceConfig(ethernet=True)` aborted x64sc at launch** (other releases not
+tried; cause and results in [development.md](development.md#ubuntu-2604-lts-scriptssetup-dev-envsh)).
+`teardown-bridge-tap.sh`, `cleanup-bridge-networking.sh` and
+`scripts/bridge_ping_demo.py` were not run there; all three changed after
+2026-04-10. The interfaces do not survive a reboot: re-run the setup script.
 
 Prerequisites:
 
@@ -1287,7 +1289,8 @@ Ultimate 64 TOD primitive test at 1 / 8 / 24 / 48 MHz turbo speeds
 * `scripts/setup-bridge-feth-macos.sh` /
   `scripts/teardown-bridge-feth-macos.sh` /
   `scripts/cleanup-bridge-feth-macos.sh` (macOS)
-* `scripts/setup-bridge-tap.sh` / `scripts/teardown-bridge-tap.sh` /
+* `scripts/setup-bridge-tap.sh` (Linux; ran on 26.04 arm64, 2026-12-27) /
+  `scripts/teardown-bridge-tap.sh` /
   `scripts/cleanup-bridge-networking.sh` (Linux; last run 2026-04-10, changed since)
 * `tests/bridge_platform.py` — cross-platform constants
   (`ETHERNET_DRIVER`, `IFACE_A`, `IFACE_B`, `BRIDGE_NAME`, `SETUP_HINT`,
