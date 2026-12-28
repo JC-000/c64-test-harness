@@ -97,6 +97,15 @@ What it models, and where each behaviour comes from:
 Knobs on :class:`FakeUltimate` reproduce the bench facts in #543: the mirror
 that does not redraw after ENTER, the modal "SID changed" dialog on a fresh
 session, the password prompt, the session cap.
+
+**The driver's redraw clock.** The driver ends a redraw on ``idle_gap`` of
+silence and gives up on a key after ``first_byte_timeout``; on a loaded
+machine the fake's threads stall for longer than the tests' short values.
+So, for a session connected to a running fake, the clock inside the
+driver's ``drain`` stands still while the fake still owes that session
+something (:func:`_owes`). ``drain`` itself runs unchanged, and delays the
+fake makes on purpose (``task_progress_s``, ``update_load_s``) count as
+ordinary time. Importing this module installs it (:func:`_install_clock`).
 """
 
 from __future__ import annotations
@@ -106,6 +115,8 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+
+from c64_test_harness.backends import ultimate64_remote_menu as menu_mod
 
 WIDTH = 60
 HEIGHT = 24
@@ -210,6 +221,10 @@ class SessionLog:
     handled: int = 0            # bytes of raw it has finished acting on
     ready: bool = False         # the first screen (and any queued popup) is out
     done: bool = False          # the connection's thread has finished
+    # -- for the driver's redraw clock --
+    paused: bool = False        # silent on purpose: a modelled delay, or waiting for the client
+    flooding: bool = False      # _flood is running: the screen is never quiet
+    drawing: bool = False       # another task's popup is being drawn
 
 
 class FakeUltimate:
@@ -508,12 +523,14 @@ class FakeUltimate:
         s.settimeout(0.05)
         self._sock = s
         self.address = s.getsockname()
+        _running.add(self)
         t = threading.Thread(target=self._accept_loop, daemon=True)
         t.start()
         self._threads.append(t)
         return "127.0.0.1", s.getsockname()[1]
 
     def stop(self) -> None:
+        _running.discard(self)
         self._stop.set()
         for c in list(self._conns):
             try:
@@ -747,6 +764,7 @@ class _Session:
         if dev.password is not None:
             self.send(b"Password: \xff\xfb\x01")
             self.conn.settimeout(5)
+            self.log.paused = True
             try:
                 self.conn.recv(64)
             except OSError:
@@ -795,11 +813,13 @@ class _Session:
         """Another task (the recorder's, with its error popup) draws a popup
         on this session, if one is waiting for it."""
         dev = self.dev
+        self.log.drawing = True     # set before the pop: _owes reads them in the other order
         with dev._lock:
             popup = dev._popups_for.pop(self.log.index, None)
         if popup is not None:
             self.popup = popup
             self.redraw()
+        self.log.drawing = False
 
     def _consume(self, buf: bytes) -> bytes:
         keys = {b"\x1b[A": "UP", b"\x1b[B": "DOWN", b"\x1b[C": "RIGHT",
@@ -1077,7 +1097,7 @@ class _Session:
         self.log.commits.append((f"{cat}/{label}", "tasks"))
         self.log.commit_times.append(time.monotonic())
         if dev.flood_after_commit:
-            threading.Thread(target=self._flood, daemon=True).start()
+            self._start_flood()
         if dev.refuse_after_commit:
             dev.refuse_sessions = True
         if dev.commit_takes_effect and cat == "Printer":
@@ -1088,7 +1108,7 @@ class _Session:
             elif label == "Flush/Eject" and dev.task_progress_s:
                 self.progress = "Flushing/Ejecting page..."
                 self.redraw()
-                time.sleep(dev.task_progress_s)
+                self._delay(dev.task_progress_s)
                 self.progress = None
                 if dev.flush_outlasts_wait:
                     self.progress_ghost = True
@@ -1101,7 +1121,7 @@ class _Session:
         self.log.commits.append((label, self.path))
         self.log.commit_times.append(time.monotonic())
         if dev.flood_after_commit:
-            threading.Thread(target=self._flood, daemon=True).start()
+            self._start_flood()
         if label == "Run Update":
             self.run_update()
             return
@@ -1162,11 +1182,22 @@ class _Session:
             "File is empty.", "File is truncated.", "Could not read file.")
         self.redraw()
 
+    def _delay(self, seconds: float) -> None:
+        """Time the modelled device takes: the driver's clock runs through it."""
+        self.log.paused = True
+        time.sleep(seconds)
+        self.log.paused = False
+
+    def _start_flood(self) -> None:
+        self.log.flooding = True
+        threading.Thread(target=self._flood, daemon=True).start()
+
     def _flood(self) -> None:
         end = time.monotonic() + 3.0
         while time.monotonic() < end and not self.dev._stop.is_set():
             self.send(b"\x1b[24;1H\x1b[0;36m\x1b[27m/ ")
             time.sleep(0.01)
+        self.log.flooding = False
 
     def run_update(self) -> None:
         dev = self.dev
@@ -1183,7 +1214,7 @@ class _Session:
         # updater. Only the first segment of that redraw ever left the
         # device in the transcripts (1460 B on the C64U).
         if dev.update_load_s:
-            time.sleep(dev.update_load_s)
+            self._delay(dev.update_load_s)
         data = self.redraw(full=True, emit=False)
         self.send(data[:1460])
         with dev._lock:
@@ -1352,6 +1383,103 @@ class _Session:
         if emit and out:
             self.send(bytes(out))
         return bytes(out)
+
+
+# -- the driver's redraw clock --------------------------------------------
+
+#: Fakes between start() and stop(): the only peers the clock applies to.
+_running: set = set()
+#: Longest one drain may be held before it is reported as a hang.
+_HANG_LIMIT = 60.0
+_drain = threading.local()   # the drain in progress on this thread
+
+
+def _owes(fake: FakeUltimate, name, written: int) -> bool:
+    """Whether *fake* still has something to do for the driver socket *name*,
+    which has sent *written* bytes."""
+    if fake not in _running:
+        return False            # stopped: nothing more will come
+    for log in list(fake.sessions):
+        if log.peer == name:
+            break
+    else:
+        return True             # connected, not yet accepted
+    if log.done or log.paused:
+        return False
+    return (not log.ready or log.handled < written or log.flooding
+            or log.index in fake._popups_for or log.drawing)
+
+
+class _DriverTime:
+    """``time`` for the driver: inside a drain on a fake, the drain's clock."""
+
+    def monotonic(self) -> float:
+        ctx = getattr(_drain, "ctx", None)
+        return time.monotonic() if ctx is None else ctx["now"]
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class _DriverSelect:
+    """``select`` for the driver. It is the drain's only wait, so the drain's
+    clock moves here and nowhere else: a stall of the driver's own thread
+    between two reads does not end a redraw either."""
+
+    def select(self, r, w, x, timeout=None):
+        ctx = getattr(_drain, "ctx", None)
+        if ctx is None:
+            return select.select(r, w, x, timeout)
+        fake, name, written = ctx["fake"], ctx["name"], ctx["written"]
+        start = time.monotonic()
+        owed = _owes(fake, name, written)
+        flood = False
+        while True:
+            result = select.select(r, w, x, timeout)
+            if result[0] or not owed or not _owes(fake, name, written):
+                break
+            if time.monotonic() - start > _HANG_LIMIT:
+                raise AssertionError(f"fake made no progress on {name}")
+        if owed:
+            flood = any(s.flooding for s in list(fake.sessions) if s.peer == name)
+        # A flood is the screen not going quiet, so max_drain runs through it.
+        if not owed or flood:
+            ctx["now"] += time.monotonic() - start
+        return result
+
+    def __getattr__(self, name):
+        return getattr(select, name)
+
+
+def _install_clock() -> None:
+    write = menu_mod._Session._write
+    drain = menu_mod._Session.drain
+
+    def counted_write(sess, data: bytes) -> None:
+        write(sess, data)
+        sess._fake_written = getattr(sess, "_fake_written", 0) + len(data)
+
+    def clocked_drain(sess, *, expect: bool, max_drain: float | None = None) -> int:
+        try:
+            peer, name = sess.sock.getpeername(), sess.sock.getsockname()
+        except OSError:
+            peer = None
+        fake = next((f for f in list(_running) if f.address == peer), None)
+        if fake is not None:
+            _drain.ctx = {"fake": fake, "name": name, "now": time.monotonic(),
+                          "written": getattr(sess, "_fake_written", 0)}
+        try:
+            return drain(sess, expect=expect, max_drain=max_drain)
+        finally:
+            _drain.ctx = None
+
+    menu_mod._Session._write = counted_write
+    menu_mod._Session.drain = clocked_drain
+    menu_mod.time = _DriverTime()
+    menu_mod.select = _DriverSelect()
+
+
+_install_clock()
 
 
 # -- lockstep ------------------------------------------------------------

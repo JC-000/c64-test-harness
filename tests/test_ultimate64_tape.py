@@ -358,6 +358,25 @@ def test_a_file_error_popup_is_reported_and_nothing_records(make, held):
     assert fake.orphaned_captures == [] and _OPENED[-1].state == "new"
 
 
+def test_a_slow_device_still_gets_its_popup_read_and_its_name_typed(make, held, monkeypatch):
+    """Every answer starts later than ``idle_gap``, on purpose (``_delay``, so
+    the driver's clock runs): the name is typed character by character and the
+    error popup after the ENTER is still seen."""
+    consume = rmf._Session._consume
+
+    def slow_input(self, buf):
+        self._delay(0.1)
+        return consume(self, buf)
+
+    fake, menu, storage = make(capture_error="DISK FULL")
+    menu.timing = RemoteMenuTiming(connect_timeout=2.0, first_byte_timeout=3.0, idle_gap=0.03,
+                                   max_drain=5.0, poll_interval=0.03, first_probe_delay=0.05)
+    monkeypatch.setattr(rmf._Session, "_consume", slow_input)
+    with pytest.raises(ut.TapeMenuRejectedError) as err:
+        _start(menu, "/USB1/Backups", "cap", verify_timeout=1.0)
+    assert err.value.popup == "DISK FULL"
+
+
 def test_a_lost_commit_is_a_verify_error_and_is_never_resent(make, held):
     fake, menu, storage = make(commit_takes_effect=False)
     with pytest.raises(RemoteMenuVerifyError, match="Not resent") as err:

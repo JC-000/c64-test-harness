@@ -674,6 +674,19 @@ Changes merged to `master` after `v0.15.0` that are not yet in a tag.
 
 ### Additions
 
+- **The other fake Remote Menu tests no longer depend on the machine's load
+  either.** Test code only. For a session connected to
+  `tests/remote_menu_fake.py`, the clock inside the driver's `drain` now stands
+  still while the fake still owes that session something, so a late fake thread
+  is no longer read as the end of a redraw. The driver's `drain` runs
+  unchanged. Four `run_update` probe tests in
+  `tests/test_ultimate64_remote_menu.py` also get a longer wall-clock budget,
+  or measure from the driver's ENTER. New tests stall the fake's threads on
+  purpose, so a clock that stops working fails the suite without any load, and
+  delay the fake's answers past `idle_gap`, so a driver that stops waiting up
+  to `first_byte_timeout` for one is caught. A stopped fake no longer counts as
+  owing a session anything.
+
 - **The ESP32 flash tests no longer depend on the machine's load.** Test
   code only; nothing in the package changed. `tests/test_flash_esp.py` now reads
   the fake Remote Menu in lockstep (`lockstep()` in `tests/remote_menu_fake.py`)
