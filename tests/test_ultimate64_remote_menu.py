@@ -503,7 +503,7 @@ def test_one_unanswered_connect_is_not_taken_as_started(make, held):
 
     menu._connector = flaky
     with pytest.raises(RemoteMenuVerifyError):
-        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=0.6)
+        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=PROBE_BUDGET)
     assert calls["n"] >= 3
     assert fake.all_commits() == [("Run Update", "/USB1/")]
 
@@ -581,6 +581,10 @@ def _after_commit(fake, action):
     return t
 
 
+#: Wall-clock verify time for tests that count probes: room for a slow fake.
+PROBE_BUDGET = 3.0
+
+
 def test_a_probe_after_the_lock_is_lost_refuses_without_connecting(make, held):
     fake, menu = make(update="ignore")
     t = _after_commit(fake, held.release)
@@ -604,7 +608,7 @@ def test_a_refused_probe_is_not_taken_as_started(make, held):
 
     menu._connector = refusing
     with pytest.raises(RemoteMenuVerifyError, match="refused"):
-        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=0.6)
+        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=PROBE_BUDGET)
     assert calls["n"] >= 3
 
 
@@ -622,19 +626,26 @@ def test_unanswered_answered_unanswered_is_not_started(make, held):
 
     menu._connector = alternating
     with pytest.raises(RemoteMenuVerifyError):
-        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=0.6)
+        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=PROBE_BUDGET)
     assert calls["n"] >= 5
 
 
-def test_the_first_probe_waits_the_named_delay(make, held):
+def test_the_first_probe_waits_the_named_delay(make, held, monkeypatch):
     fake, menu = make(update="ignore")
+    sent_at = []        # the driver's ENTER: the fake may handle it much later
+    real = rm._Once.enter
+
+    def timed(self, *args):
+        sent_at.append(time.monotonic())
+        real(self, *args)
+
+    monkeypatch.setattr(rm._Once, "enter", timed)
     menu.timing = RemoteMenuTiming(connect_timeout=2.0, first_byte_timeout=0.5, idle_gap=0.03,
                                    max_drain=5.0, poll_interval=0.05, first_probe_delay=0.5)
     with pytest.raises(RemoteMenuVerifyError):
-        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=1.0)
-    commit_at = fake.sessions[0].commit_times[0]
+        menu.run_update("/USB1/vf_ue.u64", confirm_device_powers_off=True, verify_timeout=PROBE_BUDGET)
     probe_at = fake.sessions[1].connected_at
-    assert probe_at - commit_at >= 0.45
+    assert probe_at - sent_at[0] >= 0.45
 
 
 def test_a_probe_records_the_popup_it_consumed(make, held):
