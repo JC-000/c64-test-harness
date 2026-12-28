@@ -46,11 +46,11 @@ The Homebrew bottle already carries ethernet support, so you do not need a sourc
 
 `scripts/setup-dev-env.sh` also has a macOS branch (`brew install vice python`, the venv, the feth bridge). Its first recorded run was on 2026-10-20, with `--no-system-packages --no-bridge --no-u64`, so its macOS stage 1 is still unrun: the venv was built and the harness installed into it. On macOS it builds the venv from Homebrew's `python3` (`$(brew --prefix)/bin/python3`, so `/opt/homebrew` on Apple Silicon and `/usr/local` on Intel; `BREW_PYTHON3` overrides it), whatever release that is, and stops if it is missing or older than 3.10. Moving to a new machine involves more than installing: state outside git, other projects' editable installs, shared devices. The order is in [docs/development.md § Bringing up a new machine](docs/development.md#bringing-up-a-new-machine).
 
-### Ubuntu 26.04 LTS: secondary, not yet run on 26.04
+### Ubuntu 26.04 LTS: secondary
 
-> Ubuntu 26.04 LTS is the target (#512) and has **not been run on a 26.04 machine yet**; the last real run is the 25.10 one below. 25.04 and 25.10 (both past end of life) are refused without `--force`. The 25.10 record follows.
+> Ubuntu 26.04 LTS is the target (#512). **Run 2026-12-27** in an arm64 lima VM (server image, no display; **x86_64 is not run**): install, a second run, `verify-dev-env.sh` and `--smoke` all READY. **The pytest suite did not pass there**, and VICE ethernet (`ethernet=True`) does not work; [the record](docs/development.md#ubuntu-2604-lts-scriptssetup-dev-envsh) lists what failed. 25.04 and 25.10 (both past end of life) are refused without `--force`.
 
-> **Last run 2026-09-28: passed** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): install, idempotent re-run and `verify-dev-env.sh --smoke` all READY. That run first found six missing VICE build dependencies and a headless `--help` probe failure, now fixed ([#500](https://github.com/JC-000/c64-test-harness/issues/500)). A display-backed Ubuntu Desktop run is not recorded.
+> **Earlier run, 2026-09-28 on 25.10: passed** in a fresh Ubuntu 25.10 aarch64 VM (lima, cloud image `ubuntu-25.10-server-cloudimg-arm64` 20260703, no host mounts, port forwarding off): install, idempotent re-run and `verify-dev-env.sh --smoke` all READY. That run first found six missing VICE build dependencies and a headless `--help` probe failure, now fixed ([#500](https://github.com/JC-000/c64-test-harness/issues/500)). A display-backed Ubuntu Desktop run is not recorded.
 
 ```bash
 ./scripts/setup-dev-env.sh --dry-run   # preview every action; changes nothing
@@ -58,7 +58,7 @@ The Homebrew bottle already carries ethernet support, so you do not need a sourc
                                        # venv + editable install, bridge/TAP setup, final verify
 ```
 
-Every stage is idempotent and can be skipped with a `--no-*` flag. The venv is mandatory on Ubuntu 23+, where PEP 668 blocks `pip install` against the system Python. Distro VICE packages usually lack `--enable-ethernet`, which is why the installer builds from source. Stage table, flags, recovery and the manual route are in [docs/development.md](docs/development.md#ubuntu-25-scriptssetup-dev-envsh).
+Every stage is idempotent and can be skipped with a `--no-*` flag. The venv is mandatory on Ubuntu 23+, where PEP 668 blocks `pip install` against the system Python. Distro VICE packages usually lack `--enable-ethernet`, which is why the installer builds from source. Stage table, flags, recovery and the manual route are in [docs/development.md](docs/development.md#ubuntu-2604-lts-scriptssetup-dev-envsh).
 
 ### Verifying your dev environment
 
