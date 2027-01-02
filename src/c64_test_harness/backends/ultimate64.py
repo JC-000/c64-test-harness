@@ -66,7 +66,9 @@ class Ultimate64Transport(HardwareTransportBase):
     ``writemem`` endpoints. The harness needs no CPU pause of its own, but
     the firmware stops the 6510 for each access and resumes it, so an
     access is not invisible to a running program (#573,
-    GideonZ/1541ultimate#1120).
+    GideonZ/1541ultimate#1120). On firmware with upstream
+    GideonZ/1541ultimate#1252 a default read no longer stops it, and is not
+    invisible either: see :meth:`read_memory_stopped` (#705).
     """
 
     #: Capability read by :func:`~c64_test_harness.memory.wait_for_memory`:
@@ -159,6 +161,21 @@ class Ultimate64Transport(HardwareTransportBase):
         if length <= 0:
             return b""
         return self._client.read_mem(addr, length)
+
+    def read_memory_stopped(self, addr: int, length: int) -> bytes:
+        """:meth:`read_memory` with the 6510 stopped for the copy.
+
+        For reads made while a program may be pushing bytes to the Command
+        Interface: on firmware with upstream GideonZ/1541ultimate#1252 a
+        default read can duplicate a pushed byte (#705). Not part of the
+        ``C64Transport`` protocol. It is the #573 read: not during IEC or
+        tape I/O. Rules and the older-firmware fallback are those of
+        :meth:`Ultimate64Client.read_mem` with ``mode="stop"``.
+        """
+        refuse_bool_address(addr, "read_memory_stopped address")
+        if length <= 0:
+            return b""
+        return self._client.read_mem(addr, length, mode="stop")
 
     def write_memory(
         self,
@@ -555,6 +572,11 @@ class Ultimate64Transport(HardwareTransportBase):
         total = self._screen_cols * self._screen_rows
         raw = self.read_memory(self._screen_base, total)
         return list(raw)
+
+    def _read_screen_codes_stopped(self) -> list[int]:
+        """:meth:`read_screen_codes` through :meth:`read_memory_stopped`."""
+        total = self._screen_cols * self._screen_rows
+        return list(self.read_memory_stopped(self._screen_base, total))
 
     def inject_keys(self, petscii_codes: list[int]) -> None:
         """Inject PETSCII codes into the KERNAL keyboard buffer at $0277.

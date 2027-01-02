@@ -1268,7 +1268,9 @@ stays correct on any core. The other `#573` tags on the Ultimate transport's
 and get reworded, not deleted, then.
 
 A REST memory read stops the 6510 inside the firmware while the CIA timers and
-the IEC processor keep running. A 1000-byte read halted it for 1.0-1.5 ms (U64E,
+the IEC processor keep running (on firmware with upstream #1252 a default read
+no longer does; `mode=stop` still does, and see the next rule for what
+the default read does instead, #705). A 1000-byte read halted it for 1.0-1.5 ms (U64E,
 n=20, the development builds named in #1120); smaller reads, writes and the C64U
 have not been timed. Treat every read as unsafe on every current core: that is
 policy until a fix ships, not a measurement of each core. It covers `read_memory`/`read_bytes`, every screen and memory waiter
@@ -1313,6 +1315,24 @@ never run (a dropped key, `?SYNTAX ERROR`) leaves the earlier LOAD's pointer.
 `MemoryArbiter` with an explicit zero-page `window=` (the default starts at
 `$0200`) and for the `MemoryPolicy.from_prg` overlap warning.
 Printing has no such check; compare the printer's output file.
+
+### Don't make a default REST read while a program pushes to the Command Interface (#705)
+
+On firmware with upstream GideonZ/1541ultimate#1252 a default `readmem` (the
+"live" read) issued while the 6510 is writing command bytes to `$DF1D` can
+duplicate one of them, with an OK status. Any address does it; longer reads do
+it more often, and a screen read is 1000 bytes. So while the program under
+test is pushing: no `read_memory`/`read_bytes`, no screen or memory waiter
+(`wait_for_text`, `wait_for_memory`, `ScreenGrid.from_transport`), no
+`watch_progress`. **Wait the push out, or read with
+`transport.read_memory_stopped(addr, length)`** (or
+`client.read_mem(..., mode="stop")`). The stopped read was clean in the 1-byte
+measurements; longer stopped reads during a push are untested, and it is the
+#573 read, so not during IEC or tape I/O.
+
+The `uci_*` helpers' own routines already poll with the stopped read. This
+rule is for your program and your reads. Numbers and evidence grades:
+`docs/uci_networking.md` § "Host reads while a program pushes to `$DF1D`".
 
 ### Tape on an Ultimate: capture, playback, stimulus (#584)
 

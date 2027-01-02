@@ -471,7 +471,8 @@ def _probe(host: str, password: str | None, timeout: float) -> int:
         sentinel = 0
         while time.time() < deadline:
             time.sleep(0.3)
-            data = transport.read_memory(RESULT_BASE + OFF_SENTINEL, 1)
+            # The routine may be pushing to $DF1D: stopped read (#705).
+            data = transport.read_memory_stopped(RESULT_BASE + OFF_SENTINEL, 1)
             sentinel = data[0]
             if sentinel == SENTINEL_VALUE:
                 break
@@ -499,7 +500,8 @@ def _probe(host: str, password: str | None, timeout: float) -> int:
 
 def _dump_results(transport: Ultimate64Transport) -> None:
     """Read and display probe results from C64 memory."""
-    result = transport.read_memory(RESULT_BASE, OFF_SENTINEL + 1)
+    # After a timeout the routine may still be pushing (#705).
+    result = transport.read_memory_stopped(RESULT_BASE, OFF_SENTINEL + 1)
 
     uci_id = result[OFF_UCI_ID]
     iface_count = result[OFF_IFACE_COUNT]

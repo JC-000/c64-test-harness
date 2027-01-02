@@ -142,9 +142,10 @@ Rules, checked before anything is sent:
 - **The Command Interface must be enabled.** Nothing here enables it; a slot
   that is off the bus raises `UCIInterfaceAbsentError` from the `$DF1D`
   pre-check.
-- **Not while disk or tape I/O is in progress.** The routine is uploaded and
-  polled with host memory writes and reads, each of which stops the 6510 for
-  a moment (#573), and it is started by typing `SYS` at a BASIC prompt.
+- **Not while disk or tape I/O is in progress.** The routine is uploaded with
+  host memory writes and polled with stopped reads (#705), each of which stops
+  the 6510 for a moment (#573), and it is started by typing `SYS` at a BASIC
+  prompt.
 - **Only `CTRL_CMD_IDENTIFY` by default.** Any other command is a
   `ValueError` unless `allow_unlisted=True` (the bool itself; another truthy
   value is refused). The other control-target commands have effects on the
@@ -414,6 +415,64 @@ PUSH while not idle sets only the error bit. It uses the old loop's bytes
 (mask and branch sense), so no routine changed size; like the other waits it
 is unbounded on the 6510 and bounded by the host timeout and reset above.
 A custom routine that polls bit 0 has the same race.
+
+## Host reads while a program pushes to `$DF1D` (#705)
+
+**On firmware with upstream GideonZ/1541ultimate#1252, do not make a default
+REST memory read while a program is pushing bytes to the Command Interface.**
+Wait the push out, or use a stopped read. A screen read is 1000 bytes.
+
+#1252 (contained in upstream commit d56825fde) changed `machine:readmem` on a
+running U64, U64-II or C64 Ultimate: by default it now reads byte by byte
+without stopping the 6510 (the "live" read), and `mode=stop` selects the
+stopped copy. A live read issued during a push can make one pushed byte arrive
+twice, with an OK status.
+
+What the harness does:
+
+- `_execute_uci_routine` uses the stopped read
+  (`Ultimate64Transport.read_memory_stopped`) for every read between releasing
+  the `SYS` and the sentinel reading done, including the screen read in a
+  timeout message. Its other reads happen when no routine of its own is
+  running and stay default. Other transports are unchanged.
+- `Ultimate64Client.read_mem(..., mode="stop")` adds `mode=stop`.
+- Your own reads are your business: `read_memory`, the screen and memory
+  waiters and `watch_progress` are default reads.
+
+**Firmware that does not declare `mode` refuses it with HTTP 400**
+(`Function readmem does not have parameter mode`): read in the route table and
+argument validation at upstream tags `v3.15` and `v3.16`
+(`software/api/route_machine.cc`, `routes.h`), and seen once on an Ultimate 64
+Elite running a build without #1252 (it reports 3.16; one request, 2027-01-02).
+Such a build has no live read, so the client repeats the read without `mode`,
+logs one WARNING, and for a 400 sends no `mode` again. The refusal therefore
+costs one extra request per client, not one per poll. Official C64 Ultimate
+1.x firmware's answer is unmeasured; the same fallback covers any 4xx other
+than 401/403.
+
+Evidence:
+
+- **Measured with the harness's own routine** (`uci_socket_write`, 890 bytes,
+  harness 80ceee7, C64 Ultimate, RAM-loaded upstream d56825fde, 2027-01-02),
+  before this change: at 1 MHz, back-to-back default reads gave 3 doubled
+  bytes in 200 writes; the 50 ms sentinel poll gave 0 in 200, and a first read
+  after 1 s 0 in 100. At 64 MHz 0 in 60 for each of the three. The 50 ms
+  result does not separate from the back-to-back one.
+- **Measured on builds without #1252** (same method, both bench products): 0
+  doubled bytes in 720 writes.
+- **Measured elsewhere, not re-measured by this project** (DOS `WRITE_DATA`,
+  890-byte chunks, 1 MHz, C64 Ultimate, images with #1252): live 1-byte reads
+  17 files with a doubled byte in 560, `mode=stop` 0 in 560 (p = 1.4e-5); the
+  address read did not matter; live 16-byte reads hit about 6 % of pushes and
+  256-byte reads 160 of 160. Default reads also duplicated on a U64 Elite with
+  such an image.
+- **Inferred:** the mechanism (a DMA cycle on the 6510's store to `$DF1D`
+  making it count twice). No bus trace exists.
+- **Not measured:** stopped reads longer than 1 byte during a push; the
+  harness with this change on an image that has #1252; other I/O registers.
+
+The stopped read is the one #573 is about: it can break an IEC transfer or a
+print job. The two reads are unsafe for different things.
 
 ## Datagram size limits
 
