@@ -433,8 +433,11 @@ What the harness does:
 - `_execute_uci_routine` uses the stopped read
   (`Ultimate64Transport.read_memory_stopped`) for every read between releasing
   the `SYS` and the sentinel reading done, including the screen read in a
-  timeout message. Its other reads happen when no routine of its own is
-  running and stay default. Other transports are unchanged.
+  timeout message. Its reads before the `SYS` and after done are default
+  reads. That assumes no earlier routine is still running: if a poll raises
+  (a transport error), or the reset after a timeout fails, nothing has stopped
+  that routine, and the next call begins with a default read of `$DF1D`.
+  Other transports are unchanged.
 - `Ultimate64Client.read_mem(..., mode="stop")` adds `mode=stop`.
 - Your own reads are your business: `read_memory`, the screen and memory
   waiters and `watch_progress` are default reads.
@@ -445,10 +448,14 @@ argument validation at upstream tags `v3.15` and `v3.16`
 (`software/api/route_machine.cc`, `routes.h`), and seen once on an Ultimate 64
 Elite running a build without #1252 (it reports 3.16; one request, 2027-01-02).
 Such a build has no live read, so the client repeats the read without `mode`,
-logs one WARNING, and for a 400 sends no `mode` again. The refusal therefore
-costs one extra request per client, not one per poll. Official C64 Ultimate
-1.x firmware's answer is unmeasured; the same fallback covers any 4xx other
-than 401/403.
+and if that succeeds logs one WARNING and sends no `mode` again. The refusal
+therefore costs one extra request per client, not one per poll. That memory is
+per client object and cleared only by `regrade_after_power_cycle`; after any
+other firmware change under a live client, make a new client.
+
+Only a 400 falls back. Every other status raises: firmware with #1252 can
+answer 423 when it is busy, and a plain read there would be a live one.
+Official C64 Ultimate 1.x firmware's answer is unmeasured.
 
 Evidence:
 

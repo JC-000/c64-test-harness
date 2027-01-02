@@ -23,6 +23,12 @@ never tagged and have no entries.
 
 Changes merged to `master` after `v0.16.0` that are not yet in a tag.
 
+### Behaviour changes
+
+- **UCI routines poll with a stopped read on an Ultimate (#705).** (PR #707)
+  - *What changed:* between releasing the `SYS` and the sentinel reading done, `_execute_uci_routine` (every `uci_*` helper) and `scripts/probe_uci_network.py` read with `readmem?mode=stop`. On firmware with upstream GideonZ/1541ultimate#1252 the default read made there can duplicate a byte the routine pushes (measured). Firmware that does not declare `mode` answers HTTP 400; the client then reads without it, logs one WARNING and does not send `mode` again. Only a 400 falls back; any other status raises.
+  - *Who is affected:* anyone using `uci_*` on an Ultimate: on firmware without #1252, expect one extra request and one WARNING per client. Fakes of `read_mem` behind an `Ultimate64Transport` must accept `mode`. Do not make default reads while your own program pushes to `$DF1D` (skill PATTERNS). Not yet run on a device whose firmware has #1252.
+
 ### Additions
 
 - `Ultimate64Client.read_mem(..., mode="stop")` and `Ultimate64Transport.read_memory_stopped(addr, length)` (#705). (PR #707)
@@ -36,10 +42,6 @@ root gained 99 names. Where an entry about an API that is itself new since
 `master`.
 
 ### Behaviour changes
-
-- **UCI routines poll with a stopped read on an Ultimate (#705).** (PR #707)
-  - *What changed:* between releasing the `SYS` and the sentinel reading done, `_execute_uci_routine` (every `uci_*` helper) and `scripts/probe_uci_network.py` read with `readmem?mode=stop`. On firmware with upstream GideonZ/1541ultimate#1252 the default read made there can duplicate a byte the routine pushes (measured). Firmware that does not declare `mode` answers HTTP 400; the client then reads without it, logs one WARNING and does not send `mode` again.
-  - *Who is affected:* anyone using `uci_*` on an Ultimate: on firmware without #1252, expect one extra request and one WARNING per client. Fakes of `read_mem` behind an `Ultimate64Transport` must accept `mode`. Do not make default reads while your own program pushes to `$DF1D` (skill PATTERNS). Not yet run on a device whose firmware has #1252.
 
 - **`scripts/ram_run_u64.py` loads an image whose git hash equals the running one, and proves the restart by a config marker (#570).** (PR #701)
   - *What changed:* it used to refuse such a load before the upload. It now sets `Printer Settings` / `Page top margin (default is 5)` one below its value in RAM (never saved), runs the image, and requires the item to read its flash value again; an item still reading the marker is the error `NOT RESTARTED`. The same applies to a device that reports no git hash before the load. Both cases now refuse (stage `marker`) a device whose item differs from its default or that lacks it. A run without the proof writes the value back (up to three tries, only after `/v1/info` has named the bound device). A non-default margin saved to flash is not supported. The record gains `restart_proof` (`hash-change` or `marker`). A load that changes the hash reads and writes no config, as before.

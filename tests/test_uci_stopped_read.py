@@ -29,6 +29,7 @@ from c64_test_harness.backends.ultimate64_client import (
     Ultimate64AuthError,
     Ultimate64Client,
     Ultimate64Error,
+    Ultimate64ProtocolError,
     Ultimate64TimeoutError,
 )
 from c64_test_harness.transport import TimeoutError as HarnessTimeout
@@ -128,6 +129,17 @@ def test_the_screen_read_on_a_timeout_is_stopped():
         {"address": "0400", "length": "1000", "mode": "stop"}]
 
 
+def test_the_stopped_screen_read_follows_the_screen_base():
+    wire = _Wire(polls=10**9)
+    t = Ultimate64Transport(host=_HOST, client=_client(wire), screen_base=0x8400)
+    t.reset = MagicMock()  # type: ignore[method-assign]
+    with pytest.raises(HarnessTimeout):
+        u._execute_uci_routine(t, CODE, timeout=0.01)
+    assert wire.reads(0x8400) == [
+        {"address": "8400", "length": "1000", "mode": "stop"}]
+    assert wire.reads(0x0400) == []
+
+
 def test_a_transport_without_the_stopped_read_is_unchanged():
     t = MagicMock()
     t.read_memory.side_effect = lambda a, n: (
@@ -218,14 +230,24 @@ def test_a_400_is_remembered_and_warned_once(caplog):
     assert len(_warnings(caplog)) == 1
 
 
-def test_another_4xx_degrades_without_being_remembered(caplog):
-    wire = _Wire(refuse=423)
+@pytest.mark.parametrize("status", [404, 423, 429])
+def test_another_4xx_raises_and_never_reads_live(status, caplog):
+    """423 is what #1252 firmware answers when the subsystem is busy: a plain
+    read there would be a live one, in the middle of a push."""
+    wire = _Wire(refuse=status)
     client = _client(wire)
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
-        client.read_mem(0x0400, 4, mode="stop")
-        client.read_mem(0x0400, 4, mode="stop")
-    assert [q.get("mode") for q in wire.reads()] == ["stop", None, "stop", None]
-    assert len(_warnings(caplog)) == 1
+        for _ in range(2):
+            with pytest.raises(Ultimate64Error):
+                client.read_mem(0x0400, 4, mode="stop")
+    assert [q.get("mode") for q in wire.reads()] == ["stop", "stop"]
+    assert _warnings(caplog) == []
+
+
+def test_a_short_stopped_read_is_a_protocol_error():
+    wire = MagicMock(return_value=(200, b"\x00"))
+    with pytest.raises(Ultimate64ProtocolError):
+        _client(wire).read_mem(0x0400, 2, mode="stop")
 
 
 def test_a_400_the_plain_read_shares_says_nothing_about_mode(caplog):

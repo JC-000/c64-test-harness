@@ -1000,7 +1000,6 @@ class Ultimate64Client:
         _forget_sid_address_choices(self)
         # The restart may have brought up other firmware (#705).
         self._readmem_mode_refused = False
-        self._readmem_mode_warned = False
         caps = None if info is None else DeviceCapabilities.from_info(info)
         if caps is None or caps.firmware_version is None:
             expected = str(
@@ -2818,10 +2817,8 @@ class Ultimate64Client:
         self._put_no_body("/v1/streams/debug:stop")
 
     # ----------------------------------------------------------------- memory
-    #: Set once this device refused ``mode=stop`` on ``readmem`` (#705), and
-    #: once the WARNING about a refusal has been logged.
+    #: Set once this device refused ``mode=stop`` on ``readmem`` (#705).
     _readmem_mode_refused = False
-    _readmem_mode_warned = False
 
     def read_mem(
         self, address: int, length: int, *, mode: str | None = None,
@@ -2849,12 +2846,18 @@ class Ultimate64Client:
 
         Firmware whose route does not declare ``mode`` answers HTTP 400
         (read at upstream tags ``v3.15`` and ``v3.16``; such a build has no
-        live read, so its default read is the stopped copy). On a 4xx other
-        than 401/403 to a ``mode=stop`` request the same span is read again
-        without ``mode``, and one WARNING per client says so. A 400 that the
-        plain read survives is remembered, so later ``"stop"`` reads send no
-        ``mode`` (until :meth:`regrade_after_power_cycle`). Official C64
-        Ultimate 1.x firmware's answer is unmeasured.
+        live read, so its default read is the stopped copy). On a 400 to a
+        ``mode=stop`` request, and on no other status, the same span is read
+        again without ``mode``. If that succeeds, one WARNING says so and
+        later ``"stop"`` reads send no ``mode``. Any other failure raises:
+        #1252 firmware can answer 423 when it is busy, and a plain read
+        there would be a live one. Official C64 Ultimate 1.x firmware's
+        answer is unmeasured.
+
+        What was remembered belongs to this client object and is cleared only
+        by :meth:`regrade_after_power_cycle`. After any other firmware change
+        under a live client (a reflash, a RAM load, a power cycle made some
+        other way), build a new client.
 
         :raises ValueError: *mode* is neither ``None`` nor ``"stop"``; before
             any request.
@@ -2891,25 +2894,22 @@ class Ultimate64Client:
                 "GET", "/v1/machine:readmem", query={**query, "mode": "stop"},
             )
             return data
-        except Ultimate64AuthError:
-            raise
         except Ultimate64Error as exc:
-            if exc.status is None or not 400 <= exc.status < 500:
+            # 400 only: any other status (#1252 firmware's 423, say) does
+            # not show that the build lacks a live read.
+            if exc.status != 400:
                 raise
-            refusal = exc
         # If the span itself is at fault this raises too, and nothing is
         # concluded about ``mode``.
         _, data = self._request("GET", "/v1/machine:readmem", query=query)
-        if refusal.status == 400:
-            self._readmem_mode_refused = True
-        if not self._readmem_mode_warned:
-            self._readmem_mode_warned = True
-            _log.warning(
-                "Ultimate device %s refused readmem mode=stop (HTTP %s); the "
-                "read was repeated without mode. A build that does not know "
-                "the argument reads with the 6510 stopped anyway. See #705.",
-                self.host, refusal.status,
-            )
+        self._readmem_mode_refused = True
+        _log.warning(
+            "Ultimate device %s answered readmem mode=stop with HTTP 400 and "
+            "the same read without mode with data, so this client sends no "
+            "mode from now on. Firmware that does not declare the argument "
+            "(upstream v3.15, v3.16) has no live read. See #705.",
+            self.host,
+        )
         return data
 
     def probe_readmem_zero_length(self) -> bool | None:
