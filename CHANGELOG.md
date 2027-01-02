@@ -23,6 +23,17 @@ never tagged and have no entries.
 
 Changes merged to `master` after `v0.16.0` that are not yet in a tag.
 
+### Behaviour changes
+
+- **UCI routines poll with a stopped read on an Ultimate (#705).** (PR #707)
+  - *What changed:* between releasing the `SYS` and the sentinel reading done, `_execute_uci_routine` (every `uci_*` helper) and `scripts/probe_uci_network.py` read with `readmem?mode=stop`. On firmware with upstream GideonZ/1541ultimate#1252 the default read made there can duplicate a byte the routine pushes (measured). Firmware that does not declare `mode` answers HTTP 400; the client then reads without it, logs one WARNING and does not send `mode` again. Only a 400 falls back; any other status raises.
+  - *Who is affected:* anyone using `uci_*` on an Ultimate: on firmware without #1252, expect one extra request and one WARNING per client. Fakes of `read_mem` behind an `Ultimate64Transport` must accept `mode`. Do not make default reads while your own program pushes to `$DF1D` (skill PATTERNS). Not yet run on a device whose firmware has #1252.
+
+### Additions
+
+- `Ultimate64Client.read_mem(..., mode="stop")` and `Ultimate64Transport.read_memory_stopped(addr, length)` (#705). (PR #707)
+- Docs: on the official 1.2.1 "Power & Reset" menu layout, the `power_cycle_via_menu` dry run has now passed (2027-01-02, C64 Ultimate, n=1); a real power cycle there is still untested. (PR #707)
+
 ## 0.16.0 (tag `v0.16.0`, 2026-12-28)
 
 Compared with `v0.15.0`. No public name was removed or renamed; the package

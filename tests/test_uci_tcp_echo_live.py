@@ -573,7 +573,8 @@ def test_uci_tcp_echo_roundtrip() -> None:
         last_progress = -1
         while time.time() < deadline:
             time.sleep(0.3)
-            status = transport.read_memory(RESULT_BASE + OFF_PROGRESS, 2)
+            # The routine may be pushing to $DF1D: stopped read (#705).
+            status = transport.read_memory_stopped(RESULT_BASE + OFF_PROGRESS, 2)
             progress = status[0]
             sentinel = status[1]  # OFF_SENTINEL = OFF_PROGRESS + 1
             if progress != last_progress:
@@ -664,7 +665,8 @@ def _detect_local_ip(target: str) -> str:
 
 def _dump_results(transport: Ultimate64Transport) -> None:
     """Read and display results from C64 memory."""
-    result = transport.read_memory(RESULT_BASE, 0xC1)
+    # After a timeout the routine may still be pushing (#705).
+    result = transport.read_memory_stopped(RESULT_BASE, 0xC1)
 
     print()
     print("--- C64 Memory Results ---")

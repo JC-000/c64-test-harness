@@ -167,8 +167,9 @@ flash again, and whatever was running ends. Nothing is written to flash.
 REST answering again does not mean every other service is up. This driver's
 own telnet navigation of the item has passed a dry run and one real power
 cycle on a C64 Ultimate on a 3.15a development build ("C64 Machine" layout,
-REST outage 12.0 s, n=1); the official 1.2.1 "Power & Reset" layout is
-untested.
+REST outage 12.0 s, n=1). On the official 1.2.1 "Power & Reset" layout the
+dry run has passed on a C64 Ultimate (2027-01-02, n=1, this repo's live test
+at 80ceee7); a real power cycle on that layout is untested.
 
 ### WiFi Disable and Enable
 

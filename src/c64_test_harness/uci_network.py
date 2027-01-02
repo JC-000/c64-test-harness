@@ -46,7 +46,7 @@ from .keyboard import SHIFT_RETURN
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -2448,13 +2448,35 @@ def _screen_tail_note(transport: C64Transport, rows: int = 4) -> str:
     try:
         from .screen import ScreenGrid
 
-        lines = [ln.rstrip() for ln in ScreenGrid.from_transport(transport).text_lines()]
+        # The routine that timed out may still be pushing (#705).
+        if getattr(type(transport), "_read_screen_codes_stopped", None) is None:
+            grid = ScreenGrid.from_transport(transport)
+        else:
+            grid = ScreenGrid.from_codes(
+                transport._read_screen_codes_stopped(),
+                transport.screen_cols, transport.screen_rows,
+            )
+        lines = [ln.rstrip() for ln in grid.text_lines()]
     except Exception:
         return ""
     tail = [ln for ln in lines if ln.strip()][-rows:]
     if not tail:
         return ""
     return "; screen rows at the timeout: " + " | ".join(ln.strip() for ln in tail)
+
+
+def _reader_while_routine_runs(
+    transport: C64Transport,
+) -> Callable[[int, int], bytes]:
+    """The memory read to use while a UCI routine may still be running.
+
+    ``read_memory_stopped`` where the transport's class offers it (#705: a
+    default read can duplicate a byte the routine pushes to ``$DF1D`` on
+    firmware with upstream GideonZ/1541ultimate#1252), else ``read_memory``.
+    """
+    if getattr(type(transport), "read_memory_stopped", None) is None:
+        return transport.read_memory
+    return transport.read_memory_stopped
 
 
 def _execute_uci_routine(
@@ -2489,7 +2511,9 @@ def _execute_uci_routine(
     3. Write the routine code to *code_addr*.
     4. Inject ``<SHIFT+RETURN>SYS<code_addr>\\r`` at $0277, set keyboard fill count
        at $00C6 to the command length.
-    5. Poll sentinel until set or *timeout* expires.
+    5. Poll sentinel until set or *timeout* expires. From the ``SYS`` until
+       the sentinel reads done, every host read uses the transport's stopped
+       read where it has one (#705, :func:`_reader_while_routine_runs`).
     6. Check error flag and raise UCIError with status if set.
 
     Routines dispatched this way MUST end with RTS, not JMP or BRK.
@@ -2584,10 +2608,11 @@ def _execute_uci_routine(
     transport.write_memory(0x0277, sys_cmd)
     transport.write_memory(0x00C6, bytes([len(sys_cmd)]))
 
-    # Poll sentinel
+    # Poll sentinel. The routine may be pushing to $DF1D right now (#705).
+    read_running = _reader_while_routine_runs(transport)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        val = transport.read_memory(sentinel_addr, 1)
+        val = read_running(sentinel_addr, 1)
         if val[0] == _SENTINEL_DONE:
             break
         time.sleep(_POLL_INTERVAL)

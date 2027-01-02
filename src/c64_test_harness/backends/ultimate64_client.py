@@ -998,6 +998,8 @@ class Ultimate64Client:
 
         _forget_cpu_speed_presets(self)
         _forget_sid_address_choices(self)
+        # The restart may have brought up other firmware (#705).
+        self._readmem_mode_refused = False
         caps = None if info is None else DeviceCapabilities.from_info(info)
         if caps is None or caps.firmware_version is None:
             expected = str(
@@ -2815,13 +2817,50 @@ class Ultimate64Client:
         self._put_no_body("/v1/streams/debug:stop")
 
     # ----------------------------------------------------------------- memory
-    def read_mem(self, address: int, length: int) -> bytes:
+    #: Set once this device refused ``mode=stop`` on ``readmem`` (#705).
+    _readmem_mode_refused = False
+
+    def read_mem(
+        self, address: int, length: int, *, mode: str | None = None,
+    ) -> bytes:
         """GET /v1/machine:readmem — read `length` bytes from C64 memory via DMA.
 
         Returns the raw byte payload. Address is formatted as bare
         uppercase hex (``NNNN``, no ``0x`` prefix) — the only form
         firmware carrying GideonZ/1541ultimate#884 accepts (issue #272).
 
+        *mode* selects how the firmware reads a running machine. It matters
+        on the U64, U64-II and C64 Ultimate; by upstream's route text the
+        other products stop the processor either way.
+
+        * ``None`` (default): no ``mode`` argument. Firmware without upstream
+          GideonZ/1541ultimate#1252 stops the 6510 for the whole copy, which
+          can break an IEC transfer or a print job in progress (#573).
+          Firmware with it reads byte by byte while the 6510 runs (the
+          "live" read); **while a program is pushing bytes to the Command
+          Interface (``$DF1D``) a live read can duplicate one of them, with
+          an OK status** (#705, measured).
+        * ``"stop"``: adds ``mode=stop``, the stopped copy. No duplicate was
+          seen with it during a push (measured with 1-byte reads only); it is
+          the #573 read, so not during IEC or tape I/O.
+
+        Firmware whose route does not declare ``mode`` answers HTTP 400
+        (read at upstream tags ``v3.15`` and ``v3.16``; such a build has no
+        live read, so its default read is the stopped copy). On a 400 to a
+        ``mode=stop`` request, and on no other status, the same span is read
+        again without ``mode``. If that succeeds, one WARNING says so and
+        later ``"stop"`` reads send no ``mode``. Any other failure raises:
+        #1252 firmware can answer 423 when it is busy, and a plain read
+        there would be a live one. Official C64 Ultimate 1.x firmware's
+        answer is unmeasured.
+
+        What was remembered belongs to this client object and is cleared only
+        by :meth:`regrade_after_power_cycle`. After any other firmware change
+        under a live client (a reflash, a RAM load, a power cycle made some
+        other way), build a new client.
+
+        :raises ValueError: *mode* is neither ``None`` nor ``"stop"``; before
+            any request.
         :raises Ultimate64ProtocolError: if the device returns a payload
             whose length differs from the requested `length`.  Without
             this check, downstream chunked readers would silently
@@ -2834,13 +2873,43 @@ class Ultimate64Client:
             raise ValueError(f"address out of range 0..0xFFFF: {address}")
         if not isinstance(length, int) or length <= 0:
             raise ValueError(f"length must be positive, got {length}")
+        if mode is not None and mode != "stop":
+            raise ValueError(f"mode must be None or 'stop', got {mode!r}")
         query = {"address": _wire_hex16(address), "length": "%d" % length}
-        _, data = self._request("GET", "/v1/machine:readmem", query=query)
+        if mode is None or self._readmem_mode_refused:
+            _, data = self._request("GET", "/v1/machine:readmem", query=query)
+        else:
+            data = self._read_mem_stop_or_plain(query)
         if len(data) != length:
             raise Ultimate64ProtocolError(
                 f"readmem at 0x{address:04X} returned {len(data)} bytes, "
                 f"expected {length}"
             )
+        return data
+
+    def _read_mem_stop_or_plain(self, query: dict[str, str]) -> bytes:
+        """``readmem`` with ``mode=stop``, or without it if refused (#705)."""
+        try:
+            _, data = self._request(
+                "GET", "/v1/machine:readmem", query={**query, "mode": "stop"},
+            )
+            return data
+        except Ultimate64Error as exc:
+            # 400 only: any other status (#1252 firmware's 423, say) does
+            # not show that the build lacks a live read.
+            if exc.status != 400:
+                raise
+        # If the span itself is at fault this raises too, and nothing is
+        # concluded about ``mode``.
+        _, data = self._request("GET", "/v1/machine:readmem", query=query)
+        self._readmem_mode_refused = True
+        _log.warning(
+            "Ultimate device %s answered readmem mode=stop with HTTP 400 and "
+            "the same read without mode with data, so this client sends no "
+            "mode from now on. Firmware that does not declare the argument "
+            "(upstream v3.15, v3.16) has no live read. See #705.",
+            self.host,
+        )
         return data
 
     def probe_readmem_zero_length(self) -> bool | None:
